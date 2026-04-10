@@ -20,6 +20,9 @@ CONFIGS = [AIFS_ENS]
 
 
 async def main():
+    import tqdm
+    from multiurl.base import NoBar
+    tqdm.tqdm = NoBar
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
