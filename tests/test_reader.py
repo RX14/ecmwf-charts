@@ -99,8 +99,8 @@ class TestMultipleRuns:
         models = set(t.model for t in result.traces)
         assert models == {"aifs-ens", "ifs"}
 
-    def test_only_ready_runs(self, store):
-        # Add a pending run
+    def test_reads_incomplete_runs(self, store):
+        # A pending run with only cf files — reader returns what's there
         run2 = Run("ifs", datetime(2026, 4, 10, 12), Status.PENDING)
         store.create_run(run2)
         for step in STEPS:
@@ -109,7 +109,7 @@ class TestMultipleRuns:
         reader = Reader(store)
         result = reader.read("2d", LAT, LON)
         models = set(t.model for t in result.traces)
-        assert models == {"aifs-ens"}
+        assert "ifs" in models
 
 
 class TestLocation:

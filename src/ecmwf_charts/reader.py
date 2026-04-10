@@ -94,7 +94,7 @@ class Reader:
     def read(self, param: str, lat: float, lon: float, runs: list[Run] | None = None) -> ParamData:
         """Read all traces for a param at a location across the given runs."""
         if runs is None:
-            runs = [r for r in self._store.list_runs() if r.status.value == "ready"]
+            runs = self._store.list_runs()
 
         offset, scale, unit = CONVERSIONS.get(param, (0.0, 1.0, ""))
 
