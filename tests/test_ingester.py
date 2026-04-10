@@ -210,6 +210,44 @@ class TestIngester:
         assert call_kwargs["target"].endswith(".tmp")
 
 
+    async def test_overwrites_partial_file_from_crashed_run(self, store, ingester):
+        """Simulate a crash: partial .grib2 on disk, no store record.
+        Re-submitting the job should overwrite and register correctly."""
+        run = make_run()
+        store.create_run(run)
+
+        # Simulate partial file left by a crash
+        target = (
+            store.grib_dir / "aifs-ens" / "2026041012" / "cf_000.grib2"
+        )
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"partial garbage from a crash")
+        assert target.exists()
+
+        # No store record — step looks undownloaded
+        assert store.get_grib_files(run, steps=[0]) == []
+
+        p_client, p_reencode = _patch_download()
+        with p_client as MockClient, p_reencode:
+            MockClient.return_value.retrieve.side_effect = (
+                lambda **kw: fake_retrieve(**kw)
+            )
+
+            await ingester.submit(DownloadJob(
+                run=run, step=0, member_type=MemberType.CF, params=["2t"],
+            ))
+            await ingester.queue.join()
+
+        # File overwritten with valid data
+        assert target.exists()
+        assert target.read_bytes() != b"partial garbage from a crash"
+
+        # Registered in store
+        files = store.get_grib_files(run, steps=[0])
+        assert len(files) == 1
+        assert files[0].status == Status.READY
+
+
 class TestReencodeGrib:
     """Test GRIB re-encoding using a CCSDS-packed fixture."""
 
