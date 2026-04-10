@@ -11,6 +11,7 @@ wheels/
 
 # GRIB data
 *.grib2
+!tests/fixtures/*.grib2
 *.idx
 grib/
 
