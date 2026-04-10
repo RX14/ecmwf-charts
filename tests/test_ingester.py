@@ -15,13 +15,13 @@ import pytest_asyncio
 import eccodes
 
 from ecmwf_charts.ingester import DownloadJob, Ingester, MAX_RETRIES, _reencode_grib
-from ecmwf_charts.store import MemberType, Run, Status, Store
+from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def make_run(model="aifs-ens", hour=12):
-    return Run(model=model, init_time=datetime(2026, 4, 10, hour), status=Status.PENDING)
+    return Run(model=model, init_time=datetime(2026, 4, 10, hour))
 
 
 @pytest.fixture
@@ -245,7 +245,8 @@ class TestIngester:
         # Registered in store
         files = store.get_grib_files(run, steps=[0])
         assert len(files) == 1
-        assert files[0].status == Status.READY
+        # File exists in store = ready to read
+        assert files[0].file_path.exists()
 
 
 class TestReencodeGrib:

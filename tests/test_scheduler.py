@@ -22,7 +22,7 @@ from ecmwf_charts.scheduler import (
     startup_init_time,
     step_release_time,
 )
-from ecmwf_charts.store import MemberType, Run, Status
+from ecmwf_charts.store import MemberType, Run
 
 
 # -- Helpers --
@@ -216,7 +216,7 @@ class TestDetect:
         scheduler = make_scheduler(mock_store, mock_ingester)
         scheduler._head = AsyncMock(return_value=200)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         dl = dt(hour=12, minute=40)
         stop = asyncio.Event()
 
@@ -229,7 +229,7 @@ class TestDetect:
         scheduler = make_scheduler(mock_store, mock_ingester, now=dt(hour=13))
         scheduler._head = AsyncMock(return_value=404)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         dl = dt(hour=12, minute=40)
         stop = asyncio.Event()
 
@@ -241,7 +241,7 @@ class TestDetect:
         scheduler = make_scheduler(mock_store, mock_ingester)
         scheduler._head = AsyncMock(return_value=404)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         dl = dt(hour=12, minute=40)
         stop = asyncio.Event()
         stop.set()
@@ -269,7 +269,7 @@ class TestChase:
         mock_store.get_grib_files.side_effect = fake_get_grib_files
         mock_store.get_available_steps.return_value = [0, 6]
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._chase(run, dt(hour=6, minute=40), dt(hour=12, minute=40), stop)
@@ -292,7 +292,7 @@ class TestChase:
             return 200
         scheduler._head = fake_head
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._chase(run, dt(hour=6, minute=40), dt(hour=12, minute=40), stop)
@@ -320,7 +320,7 @@ class TestChase:
             return 200
         scheduler._head = flaky_head
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._chase(run, dt(hour=6, minute=40), dt(hour=12, minute=40), stop)
@@ -347,7 +347,7 @@ class TestChase:
             return 404
         scheduler._head = partial_head
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         # Set stop after a tiny delay to break the retry loop's wait_for
@@ -368,36 +368,32 @@ class TestChase:
         assert 0 in sweep_call.args[1]
 
     @pytest.mark.asyncio
-    async def test_marks_failed_when_steps_missing(self, mock_store, mock_ingester):
+    async def test_deadline_exits_without_submitting(self, mock_store, mock_ingester):
         config = make_config(steps=[0, 6])
-        # Clock past deadline — main loop exits immediately, sweep is no-op
         scheduler = make_scheduler(mock_store, mock_ingester, config=config, now=dt(hour=13))
-        scheduler._head = AsyncMock(return_value=404)
-        mock_store.get_available_steps.return_value = []
+        scheduler._head = AsyncMock(return_value=200)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._chase(run, dt(hour=6, minute=40), dt(hour=12, minute=40), stop)
 
-        mock_store.update_run_status.assert_called_with(run, Status.FAILED)
+        mock_ingester.submit.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_complete_when_all_present(self, mock_store, mock_ingester):
+    async def test_all_available_steps_submitted(self, mock_store, mock_ingester):
         config = make_config(steps=[0, 6])
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._head = AsyncMock(return_value=200)
         scheduler._sweep_backburner = AsyncMock()
-        mock_store.get_available_steps.return_value = [0, 6]
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._chase(run, dt(hour=6, minute=40), dt(hour=12, minute=40), stop)
 
-        # Should NOT be marked as failed
-        for call in mock_store.update_run_status.call_args_list:
-            assert call.args[1] != Status.FAILED
+        submitted_steps = {call.args[0].step for call in mock_ingester.submit.call_args_list}
+        assert submitted_steps == {0, 6}
 
 
 class TestSweepBackburner:
@@ -407,7 +403,7 @@ class TestSweepBackburner:
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._head = AsyncMock(return_value=200)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._sweep_backburner(run, [0], dt(hour=12, minute=40), stop)
@@ -422,7 +418,7 @@ class TestSweepBackburner:
         scheduler = make_scheduler(mock_store, mock_ingester, config=config, now=dt(hour=13))
         scheduler._head = AsyncMock(return_value=404)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         # Should return immediately since clock > deadline
@@ -435,7 +431,7 @@ class TestSweepBackburner:
         config = make_config(steps=[0])
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
 
-        run = Run(model="test-model", init_time=dt(hour=0), status=Status.PENDING)
+        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
         await scheduler._sweep_backburner(run, [], dt(hour=12, minute=40), stop)

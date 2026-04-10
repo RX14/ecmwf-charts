@@ -25,7 +25,7 @@ from typing import Callable
 import httpx
 
 from ecmwf_charts.ingester import DownloadJob, Ingester
-from ecmwf_charts.store import MemberType, Run, Status, Store
+from ecmwf_charts.store import MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
@@ -160,7 +160,7 @@ class Scheduler:
             init_time = next_scheduled(init_time, self.config.run_hours)
 
     async def _process_run(self, init_time: datetime, stop: asyncio.Event):
-        run = Run(model=self.config.model, init_time=init_time, status=Status.PENDING)
+        run = Run(model=self.config.model, init_time=init_time)
         dl = deadline_for(init_time, self.config.run_hours, self.config.expected_delay_minutes)
         release = init_time + timedelta(minutes=self.config.expected_delay_minutes)
 
@@ -175,8 +175,6 @@ class Scheduler:
         if await self._detect(run, dl, stop):
             log.info("[%s] Chasing %s run", self.config.model, init_time.strftime("%Y-%m-%d %Hz"))
             await self._chase(run, release, dl, stop)
-        else:
-            self.store.update_run_status(run, Status.FAILED)
 
     # -- I/O helpers --
 
@@ -314,17 +312,7 @@ class Scheduler:
         # Retry backburned steps with logarithmic backoff
         await self._sweep_backburner(run, backburner, dl, stop)
 
-        # Report result
-        available = set(self.store.get_available_steps(run))
-        missing = set(self.config.steps) - available
-        if missing:
-            log.warning(
-                "[%s] Run %s: %d steps missing", self.config.model, run.init_time, len(missing),
-            )
-            self.store.update_run_status(run, Status.FAILED)
-        else:
-            self.store.update_run_status(run, Status.READY)
-            log.info("[%s] Run %s complete", self.config.model, run.init_time)
+        log.info("[%s] Run %s: all steps submitted", self.config.model, run.init_time)
 
     async def _sweep_backburner(
         self, run: Run, backburner: list[int], dl: datetime, stop: asyncio.Event,

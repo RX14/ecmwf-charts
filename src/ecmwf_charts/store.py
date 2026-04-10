@@ -11,12 +11,12 @@ Neither side knows about the other — they only share this module.
 Records
 -------
 Run: A single model forecast run (e.g. AIFS ENS 2026-04-10 12z).
-     Tracks model name, init time, and overall status.
+     Identified by (model, init_time). Existence means the scheduler saw it.
 
 GribFile: A single downloaded GRIB file within a run.
      Each file covers one forecast step and one member type (cf or pf),
      but may contain multiple parameters (batched for download efficiency).
-     The renderer uses cfgrib to filter by param/member within the file.
+     Existence means the file is downloaded, re-encoded, and ready to read.
 
 Design notes
 ------------
@@ -35,13 +35,6 @@ from datetime import datetime
 from pathlib import Path
 
 
-class Status(enum.Enum):
-    PENDING = "pending"
-    DOWNLOADING = "downloading"
-    READY = "ready"
-    FAILED = "failed"
-
-
 class MemberType(enum.Enum):
     CF = "cf"
     PF = "pf"
@@ -51,7 +44,6 @@ class MemberType(enum.Enum):
 class Run:
     model: str
     init_time: datetime
-    status: Status
 
     @property
     def _key(self):
@@ -65,7 +57,6 @@ class GribFile:
     member_type: MemberType
     file_path: Path
     params: list[str]
-    status: Status
 
 
 class Store:
@@ -83,7 +74,6 @@ class Store:
             CREATE TABLE IF NOT EXISTS runs (
                 model TEXT NOT NULL,
                 init_time TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
                 PRIMARY KEY (model, init_time)
             )
         """)
@@ -95,7 +85,6 @@ class Store:
                 member_type TEXT NOT NULL,
                 file_path TEXT NOT NULL,
                 params TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'pending',
                 PRIMARY KEY (model, init_time, step, member_type),
                 FOREIGN KEY (model, init_time) REFERENCES runs(model, init_time)
             )
@@ -106,8 +95,8 @@ class Store:
 
     def create_run(self, run: Run):
         self._conn.execute(
-            "INSERT OR IGNORE INTO runs (model, init_time, status) VALUES (?, ?, ?)",
-            (*run._key, run.status.value),
+            "INSERT OR IGNORE INTO runs (model, init_time) VALUES (?, ?)",
+            run._key,
         )
         self._conn.commit()
 
@@ -118,21 +107,13 @@ class Store:
         member_type: MemberType,
         file_path: Path,
         params: list[str],
-        status: Status = Status.READY,
     ):
         self._conn.execute(
             """INSERT OR REPLACE INTO grib_files
-               (model, init_time, step, member_type, file_path, params, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (model, init_time, step, member_type, file_path, params)
+               VALUES (?, ?, ?, ?, ?, ?)""",
             (*run._key, step, member_type.value, str(file_path),
-             json.dumps(params), status.value),
-        )
-        self._conn.commit()
-
-    def update_run_status(self, run: Run, status: Status):
-        self._conn.execute(
-            "UPDATE runs SET status = ? WHERE model = ? AND init_time = ?",
-            (status.value, *run._key),
+             json.dumps(params)),
         )
         self._conn.commit()
 
@@ -174,22 +155,20 @@ class Store:
             Run(
                 model=r["model"],
                 init_time=datetime.fromisoformat(r["init_time"]),
-                status=Status(r["status"]),
             )
             for r in rows
         ]
 
     def get_latest_run(self, model: str) -> Run | None:
         row = self._conn.execute(
-            "SELECT * FROM runs WHERE model = ? AND status = ? ORDER BY init_time DESC LIMIT 1",
-            (model, Status.READY.value),
+            "SELECT * FROM runs WHERE model = ? ORDER BY init_time DESC LIMIT 1",
+            (model,),
         ).fetchone()
         if not row:
             return None
         return Run(
             model=row["model"],
             init_time=datetime.fromisoformat(row["init_time"]),
-            status=Status(row["status"]),
         )
 
     def get_grib_files(
@@ -199,8 +178,8 @@ class Store:
         steps: list[int] | None = None,
         member_type: MemberType | None = None,
     ) -> list[GribFile]:
-        query = "SELECT * FROM grib_files WHERE model = ? AND init_time = ? AND status = ?"
-        args: list = [*run._key, Status.READY.value]
+        query = "SELECT * FROM grib_files WHERE model = ? AND init_time = ?"
+        args: list = [*run._key]
 
         if param:
             query += " AND EXISTS (SELECT 1 FROM json_each(params) WHERE value = ?)"
@@ -224,15 +203,14 @@ class Store:
                 member_type=MemberType(r["member_type"]),
                 file_path=Path(r["file_path"]),
                 params=json.loads(r["params"]),
-                status=Status(r["status"]),
             )
             for r in rows
         ]
 
     def get_available_steps(self, run: Run) -> list[int]:
         rows = self._conn.execute(
-            "SELECT DISTINCT step FROM grib_files WHERE model = ? AND init_time = ? AND status = ? ORDER BY step",
-            (*run._key, Status.READY.value),
+            "SELECT DISTINCT step FROM grib_files WHERE model = ? AND init_time = ? ORDER BY step",
+            run._key,
         ).fetchall()
         return [r["step"] for r in rows]
 

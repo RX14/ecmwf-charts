@@ -2,7 +2,7 @@ import pytest
 from datetime import datetime
 from pathlib import Path
 
-from ecmwf_charts.store import Store, Run, Status, MemberType
+from ecmwf_charts.store import Store, Run, MemberType
 from ecmwf_charts.reader import Reader, Trace, ParamData
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -14,12 +14,11 @@ LAT, LON = 52.5, 13.5
 @pytest.fixture
 def store(tmp_path):
     s = Store(tmp_path / "test.db", tmp_path / "gribs")
-    run = Run("aifs-ens", datetime(2026, 4, 10, 12), Status.PENDING)
+    run = Run("aifs-ens", datetime(2026, 4, 10, 12))
     s.create_run(run)
     for step in STEPS:
         s.register_grib(run, step, MemberType.CF, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d", "2t"])
         s.register_grib(run, step, MemberType.PF, FIXTURE_DIR / f"pf_{step:03d}.grib2", ["2d", "2t"])
-    s.update_run_status(run, Status.READY)
     yield s
     s.close()
 
@@ -86,13 +85,11 @@ class TestRead:
 
 class TestMultipleRuns:
     def test_multiple_runs_produce_separate_traces(self, store):
-        # Add a second run
-        run2 = Run("ifs", datetime(2026, 4, 10, 12), Status.PENDING)
+        run2 = Run("ifs", datetime(2026, 4, 10, 12))
         store.create_run(run2)
         for step in STEPS:
             store.register_grib(run2, step, MemberType.CF, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d"])
             store.register_grib(run2, step, MemberType.PF, FIXTURE_DIR / f"pf_{step:03d}.grib2", ["2d"])
-        store.update_run_status(run2, Status.READY)
 
         reader = Reader(store)
         result = reader.read("2d", LAT, LON)
@@ -100,8 +97,7 @@ class TestMultipleRuns:
         assert models == {"aifs-ens", "ifs"}
 
     def test_reads_incomplete_runs(self, store):
-        # A pending run with only cf files — reader returns what's there
-        run2 = Run("ifs", datetime(2026, 4, 10, 12), Status.PENDING)
+        run2 = Run("ifs", datetime(2026, 4, 10, 12))
         store.create_run(run2)
         for step in STEPS:
             store.register_grib(run2, step, MemberType.CF, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d"])

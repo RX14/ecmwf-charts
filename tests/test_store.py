@@ -2,11 +2,11 @@ import pytest
 from datetime import datetime
 from pathlib import Path
 
-from ecmwf_charts.store import Store, Status, MemberType, Run
+from ecmwf_charts.store import Store, MemberType, Run
 
 
-def make_run(model="aifs-ens", hour=12, status=Status.PENDING):
-    return Run(model=model, init_time=datetime(2026, 4, 10, hour), status=status)
+def make_run(model="aifs-ens", hour=12):
+    return Run(model=model, init_time=datetime(2026, 4, 10, hour))
 
 
 @pytest.fixture
@@ -42,11 +42,6 @@ class TestCreateRun:
         store.create_run(make_run(model="ifs"))
         assert len(store.list_runs()) == 2
 
-    def test_initial_status_is_pending(self, store):
-        store.create_run(make_run())
-        runs = store.list_runs()
-        assert runs[0].status == Status.PENDING
-
 
 class TestRegisterGrib:
     def test_registers_and_retrieves(self, store):
@@ -69,12 +64,11 @@ class TestRegisterGrib:
         assert files[0].file_path == Path("new.grib2")
         assert files[0].params == ["2d", "2t"]
 
-    def test_default_status_is_ready(self, store):
+    def test_registered_grib_is_immediately_queryable(self, store):
         run = make_run()
         store.create_run(run)
         store.register_grib(run, 24, MemberType.CF, Path("cf.grib2"), ["2d"])
-        files = store.get_grib_files(run)
-        assert files[0].status == Status.READY
+        assert len(store.get_grib_files(run)) == 1
 
 
 class TestParamFilter:
@@ -129,11 +123,11 @@ class TestAvailableSteps:
         steps = store.get_available_steps(run_with_data)
         assert steps == [0, 6, 12, 24]
 
-    def test_excludes_non_ready(self, store):
+    def test_unregistered_steps_not_available(self, store):
         run = make_run()
         store.create_run(run)
         store.register_grib(run, 0, MemberType.CF, Path("a.grib2"), ["2d"])
-        store.register_grib(run, 6, MemberType.CF, Path("b.grib2"), ["2d"], status=Status.DOWNLOADING)
+        # Step 6 never registered
         assert store.get_available_steps(run) == [0]
 
 
@@ -159,23 +153,11 @@ class TestListRuns:
 
 
 class TestGetLatestRun:
-    def test_returns_latest_ready(self, store):
-        r1 = make_run(hour=0)
-        r2 = make_run(hour=12)
-        store.create_run(r1)
-        store.create_run(r2)
-        store.update_run_status(r1, Status.READY)
-        store.update_run_status(r2, Status.READY)
+    def test_returns_most_recent(self, store):
+        store.create_run(make_run(hour=0))
+        store.create_run(make_run(hour=12))
         run = store.get_latest_run("aifs-ens")
         assert run.init_time == datetime(2026, 4, 10, 12)
-
-    def test_skips_pending(self, store):
-        r1 = make_run(hour=0)
-        store.create_run(r1)
-        store.update_run_status(r1, Status.READY)
-        store.create_run(make_run(hour=12))  # stays pending
-        run = store.get_latest_run("aifs-ens")
-        assert run.init_time == datetime(2026, 4, 10, 0)
 
     def test_returns_none_when_empty(self, store):
         assert store.get_latest_run("aifs-ens") is None
@@ -183,7 +165,7 @@ class TestGetLatestRun:
 
 class TestRetention:
     def test_deletes_old_runs(self, store):
-        run = Run(model="aifs-ens", init_time=datetime(2026, 4, 8, 0), status=Status.PENDING)
+        run = Run(model="aifs-ens", init_time=datetime(2026, 4, 8, 0))
         store.create_run(run)
         grib_path = store.grib_dir / "old.grib2"
         grib_path.write_bytes(b"fake grib")
