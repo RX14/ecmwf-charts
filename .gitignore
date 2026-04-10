@@ -1,0 +1,18 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# GRIB data
+*.grib2
+*.idx
+grib/
+
+# Prototype outputs
+*.png
