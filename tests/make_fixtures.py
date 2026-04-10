@@ -51,6 +51,22 @@ def write_message(f, param: str, base: float, step: int, member: int | None = No
     eccodes.codes_release(msgid)
 
 
+def reencode_to_ccsds(src: Path, dst: Path):
+    """Re-encode a grid_simple file to CCSDS packing for testing the reverse."""
+    with open(src, "rb") as fin, open(dst, "wb") as fout:
+        while True:
+            msgid = eccodes.codes_grib_new_from_file(fin)
+            if msgid is None:
+                break
+            try:
+                vals = eccodes.codes_get_values(msgid)
+                eccodes.codes_set(msgid, "packingType", "grid_ccsds")
+                eccodes.codes_set_values(msgid, vals)
+                eccodes.codes_write(msgid, fout)
+            finally:
+                eccodes.codes_release(msgid)
+
+
 def main():
     FIXTURE_DIR.mkdir(exist_ok=True)
 
@@ -69,6 +85,11 @@ def main():
                 for member in PF_MEMBERS:
                     write_message(f, param, base, step, member)
         print(f"wrote {pf_path} ({pf_path.stat().st_size} bytes)")
+
+    # CCSDS-encoded variant of cf_000 for re-encoding tests
+    ccsds_path = FIXTURE_DIR / "cf_000_ccsds.grib2"
+    reencode_to_ccsds(FIXTURE_DIR / "cf_000.grib2", ccsds_path)
+    print(f"wrote {ccsds_path} ({ccsds_path.stat().st_size} bytes)")
 
 
 if __name__ == "__main__":
