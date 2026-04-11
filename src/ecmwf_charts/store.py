@@ -38,6 +38,8 @@ from pathlib import Path
 class MemberType(enum.Enum):
     CF = "cf"
     PF = "pf"
+    EF = "ef"
+    FC = "fc"
 
 
 @dataclass(frozen=True)
