@@ -1,27 +1,36 @@
 """Integration tests for the ingester.
 
-Uses a real Store (SQLite on tmp_path) with a mocked ecmwf-opendata Client.
+Uses a real Store (SQLite on tmp_path) with a mocked downloader.
 Tests the full chain: submit job → worker downloads → store registration.
 """
 
 import asyncio
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 
 import eccodes
 
-from ecmwf_charts.ingester import DownloadJob, Ingester, MAX_RETRIES, _reencode_grib
+from ecmwf_charts.downloader import GribRef
+from ecmwf_charts.ingester import DownloadJob, Ingester, _reencode_grib
 from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
+FAKE_REF = GribRef("aifs-ens", "enfo", datetime(2026, 4, 10, 12), 24, "cf")
 
 
 def make_run(model="aifs-ens", hour=12):
     return Run(model=model, init_time=datetime(2026, 4, 10, hour))
+
+
+def make_job(run, step=24, member_type=MemberType.CF, params=None):
+    return DownloadJob(
+        run=run, step=step, member_type=member_type,
+        params=params or ["2t", "2d"], ref=FAKE_REF,
+    )
 
 
 @pytest.fixture
@@ -39,9 +48,9 @@ async def ingester(store):
     await ing.stop()
 
 
-def fake_retrieve(target, **kwargs):
-    """Write a fake grib file to the target path."""
-    Path(target).write_bytes(b"fake grib data")
+async def fake_download_step(http, url, params, target):
+    """Write fake grib data to the target path."""
+    target.write_bytes(b"fake grib data")
 
 
 def fake_reencode(src, dst):
@@ -50,9 +59,9 @@ def fake_reencode(src, dst):
 
 
 def _patch_download():
-    """Patch both Client and _reencode_grib for tests."""
+    """Patch both download_step and _reencode_grib for tests."""
     return (
-        patch("ecmwf_charts.ingester.Client"),
+        patch("ecmwf_charts.ingester.download_step", side_effect=fake_download_step),
         patch("ecmwf_charts.ingester._reencode_grib", side_effect=fake_reencode),
     )
 
@@ -63,16 +72,9 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = (
-                lambda **kw: fake_retrieve(**kw)
-            )
-
-            job = DownloadJob(
-                run=run, step=24, member_type=MemberType.CF, params=["2t", "2d"],
-            )
-            await ingester.submit(job)
+        p_dl, p_reencode = _patch_download()
+        with p_dl, p_reencode:
+            await ingester.submit(make_job(run, step=24, params=["2t", "2d"]))
             await ingester.queue.join()
 
         files = store.get_grib_files(run, steps=[24])
@@ -86,16 +88,9 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = (
-                lambda **kw: fake_retrieve(**kw)
-            )
-
-            job = DownloadJob(
-                run=run, step=6, member_type=MemberType.PF, params=["2t"],
-            )
-            await ingester.submit(job)
+        p_dl, p_reencode = _patch_download()
+        with p_dl, p_reencode:
+            await ingester.submit(make_job(run, step=6, member_type=MemberType.PF, params=["2t"]))
             await ingester.queue.join()
 
         files = store.get_grib_files(run, steps=[6])
@@ -106,19 +101,12 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = (
-                lambda **kw: fake_retrieve(**kw)
-            )
-
-            await ingester.submit(DownloadJob(
-                run=run, step=0, member_type=MemberType.CF, params=["2t"],
-            ))
+        p_dl, p_reencode = _patch_download()
+        with p_dl, p_reencode:
+            await ingester.submit(make_job(run, step=0, params=["2t"]))
             await ingester.queue.join()
 
         files = store.get_grib_files(run, steps=[0])
-        # Final file exists, .tmp does not
         assert files[0].file_path.exists()
         assert not files[0].file_path.with_suffix(".tmp").exists()
 
@@ -126,89 +114,54 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = (
-                lambda **kw: fake_retrieve(**kw)
-            )
-
+        p_dl, p_reencode = _patch_download()
+        with p_dl, p_reencode:
             for step in [0, 6, 12]:
                 for mt in [MemberType.CF, MemberType.PF]:
-                    await ingester.submit(DownloadJob(
-                        run=run, step=step, member_type=mt, params=["2t"],
-                    ))
+                    await ingester.submit(make_job(run, step=step, member_type=mt, params=["2t"]))
             await ingester.queue.join()
 
         files = store.get_grib_files(run)
         assert len(files) == 6  # 3 steps × 2 types
 
-    async def test_retries_on_failure(self, store, ingester):
+    async def test_failure_does_not_crash_worker(self, store, ingester):
         run = make_run()
         store.create_run(run)
 
-        call_count = 0
-
-        def flaky_retrieve(**kw):
-            nonlocal call_count
-            call_count += 1
-            if call_count <= 2:
-                raise ConnectionError("server hiccup")
-            fake_retrieve(**kw)
-
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = flaky_retrieve
-
-            await ingester.submit(DownloadJob(
-                run=run, step=0, member_type=MemberType.CF, params=["2t"],
-            ))
+        with (
+            patch("ecmwf_charts.ingester.download_step", side_effect=ConnectionError("down")),
+            patch("ecmwf_charts.ingester._reencode_grib", side_effect=fake_reencode),
+        ):
+            await ingester.submit(make_job(run, step=0, params=["2t"]))
             await ingester.queue.join()
 
-        # Should have succeeded after retries
-        files = store.get_grib_files(run, steps=[0])
-        assert len(files) == 1
-        assert call_count == 3  # 2 failures + 1 success
+        # Nothing registered, but worker survives for next job
+        assert store.get_grib_files(run, steps=[0]) == []
 
-    async def test_gives_up_after_max_retries(self, store, ingester):
+        p_dl, p_reencode = _patch_download()
+        with p_dl, p_reencode:
+            await ingester.submit(make_job(run, step=6, params=["2t"]))
+            await ingester.queue.join()
+
+        assert len(store.get_grib_files(run, steps=[6])) == 1
+
+    async def test_download_step_called_with_correct_args(self, store, ingester):
         run = make_run()
         store.create_run(run)
 
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = ConnectionError("down")
-
-            await ingester.submit(DownloadJob(
-                run=run, step=0, member_type=MemberType.CF, params=["2t"],
-            ))
+        mock_dl = AsyncMock(side_effect=fake_download_step)
+        with (
+            patch("ecmwf_charts.ingester.download_step", mock_dl),
+            patch("ecmwf_charts.ingester._reencode_grib", side_effect=fake_reencode),
+        ):
+            await ingester.submit(make_job(run, step=24, params=["2t", "tp"]))
             await ingester.queue.join()
 
-        # Should have given up — nothing registered
-        files = store.get_grib_files(run, steps=[0])
-        assert len(files) == 0
-
-    async def test_client_called_with_correct_args(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
-
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            mock_client = MockClient.return_value
-            mock_client.retrieve.side_effect = lambda **kw: fake_retrieve(**kw)
-
-            await ingester.submit(DownloadJob(
-                run=run, step=24, member_type=MemberType.PF, params=["2t", "tp"],
-            ))
-            await ingester.queue.join()
-
-        MockClient.assert_called_with(source="ecmwf", model="aifs-ens")
-        call_kwargs = mock_client.retrieve.call_args.kwargs
-        assert call_kwargs["step"] == 24
-        assert call_kwargs["type"] == "pf"
-        assert call_kwargs["param"] == ["2t", "tp"]
-        assert call_kwargs["time"] == 12
-        # Download target should be .tmp
-        assert call_kwargs["target"].endswith(".tmp")
-
+        call_args = mock_dl.call_args
+        assert call_args.args[1] == FAKE_REF
+        assert call_args.args[2] == ["2t", "tp"]
+        # Target should be .tmp
+        assert str(call_args.args[3]).endswith(".tmp")
 
     async def test_overwrites_partial_file_from_crashed_run(self, store, ingester):
         """Simulate a crash: partial .grib2 on disk, no store record.
@@ -216,36 +169,22 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        # Simulate partial file left by a crash
-        target = (
-            store.grib_dir / "aifs-ens" / "2026041012" / "cf_000.grib2"
-        )
+        target = store.grib_dir / "aifs-ens" / "2026041012" / "cf_000.grib2"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"partial garbage from a crash")
         assert target.exists()
-
-        # No store record — step looks undownloaded
         assert store.get_grib_files(run, steps=[0]) == []
 
-        p_client, p_reencode = _patch_download()
-        with p_client as MockClient, p_reencode:
-            MockClient.return_value.retrieve.side_effect = (
-                lambda **kw: fake_retrieve(**kw)
-            )
-
-            await ingester.submit(DownloadJob(
-                run=run, step=0, member_type=MemberType.CF, params=["2t"],
-            ))
+        p_dl, p_reencode = _patch_download()
+        with p_dl, p_reencode:
+            await ingester.submit(make_job(run, step=0, params=["2t"]))
             await ingester.queue.join()
 
-        # File overwritten with valid data
         assert target.exists()
         assert target.read_bytes() != b"partial garbage from a crash"
 
-        # Registered in store
         files = store.get_grib_files(run, steps=[0])
         assert len(files) == 1
-        # File exists in store = ready to read
         assert files[0].file_path.exists()
 
 

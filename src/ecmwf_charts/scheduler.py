@@ -28,12 +28,11 @@ from typing import Callable
 
 import httpx
 
+from ecmwf_charts.downloader import GribRef
 from ecmwf_charts.ingester import DownloadJob, Ingester
 from ecmwf_charts.store import MemberType, Run, Store
 
 log = logging.getLogger(__name__)
-
-ECMWF_BASE = "https://data.ecmwf.int/forecasts"
 
 
 # -- ProductConfig --
@@ -107,13 +106,10 @@ def build_url(
     config: ProductConfig, init_time: datetime, step: int, url_type: str,
 ) -> str:
     """Construct the ECMWF data URL for a GRIB file."""
-    date = init_time.strftime("%Y%m%d")
-    hour = init_time.strftime("%H")
-    dt = init_time.strftime("%Y%m%d%H%M%S")
-    return (
-        f"{ECMWF_BASE}/{date}/{hour}z/{config.model}/0p25/{config.stream}/"
-        f"{dt}-{step}h-{config.stream}-{url_type}.grib2"
-    )
+    return GribRef(
+        model=config.model, stream=config.stream,
+        init_time=init_time, step=step, member_type=url_type,
+    ).url
 
 
 # -- Scheduler --
@@ -138,12 +134,13 @@ class Scheduler:
         self.clock = clock
         self._http = httpx.AsyncClient(timeout=10)
 
-    async def run(self, stop: asyncio.Event):
+    async def run(self):
+        stop = asyncio.Event()
         init_time = startup_init_time(
             self.clock(), self.config.run_hours, self.config.earliest_release_minutes,
         )
 
-        while not stop.is_set():
+        while True:
             try:
                 await self._process_run(init_time, stop)
             except Exception:
@@ -188,7 +185,7 @@ class Scheduler:
         try:
             return (await self._http.head(url)).status_code
         except httpx.HTTPError as e:
-            log.debug("[%s] HEAD %s failed: %s", self.config.model, url, e)
+            log.warning("[%s] HEAD failed: %s", self.config.model, e)
             return 0
 
     def _step_already_downloaded(self, run: Run, step: int) -> bool:
@@ -208,16 +205,22 @@ class Scheduler:
         for mt_name in self.config.member_types:
             if mt_name in existing_types:
                 continue
-            url = build_url(self.config, run.init_time, step, mt_name)
-            if await self._head(url) == 200:
+            ref = GribRef(
+                model=self.config.model, stream=self.config.stream,
+                init_time=run.init_time, step=step, member_type=mt_name,
+            )
+            status = await self._head(ref.url)
+            if status == 200:
                 log.info("[%s] Submitting step %d %s", self.config.model, step, mt_name)
                 await self.ingester.submit(DownloadJob(
                     run=run,
                     step=step,
                     member_type=MemberType(mt_name),
                     params=self.config.params,
+                    ref=ref,
                 ))
             else:
+                log.info("[%s] Step %d %s not ready (%d)", self.config.model, step, mt_name, status)
                 all_handled = False
         return all_handled
 
@@ -229,9 +232,11 @@ class Scheduler:
         interval = self.config.detect_interval_seconds
 
         while not stop.is_set() and self.clock() < dl:
-            if await self._head(url) == 200:
+            status = await self._head(url)
+            if status == 200:
                 log.info("[%s] Detected step 0", self.config.model)
                 return True
+            log.info("[%s] Polling step 0: %d", self.config.model, status)
 
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)

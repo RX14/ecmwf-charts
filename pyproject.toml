@@ -7,8 +7,8 @@ requires-python = ">=3.14"
 dependencies = [
     "cfgrib>=0.9.15.1",
     "eccodes>=2.46.0",
-    "ecmwf-opendata>=0.3.26",
     "httpx>=0.28.1",
+    "httpx-retries>=0.4.6",
     "matplotlib>=3.10.8",
     "xarray>=2026.2.0",
 ]

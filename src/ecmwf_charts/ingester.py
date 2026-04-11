@@ -1,8 +1,8 @@
 """Download worker pool — fetches GRIB files and registers them in the store.
 
 The ingester owns no state of its own. The scheduler submits DownloadJob
-objects; workers pull from the queue, download via ecmwf-opendata, and
-register the result in the store.
+objects; workers pull from the queue, download via httpx byte-range
+requests, re-encode from CCSDS to grid_simple, and register in the store.
 """
 
 import asyncio
@@ -11,13 +11,20 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import eccodes
-from ecmwf.opendata import Client
+import httpx
+from httpx_retries import Retry, RetryTransport
 
+from ecmwf_charts.downloader import GribRef, download_step
 from ecmwf_charts.store import MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
-MAX_RETRIES = 3
+RETRY = Retry(
+    total=5,
+    backoff_factor=15,
+    max_backoff_wait=600,
+    status_forcelist=[429, 500, 502, 503, 504],
+)
 
 
 def _reencode_grib(src: Path, dst: Path):
@@ -48,12 +55,16 @@ class DownloadJob:
     step: int
     member_type: MemberType
     params: list[str]
-    attempt: int = 0
+    ref: GribRef
 
 
 class Ingester:
     def __init__(self, store: Store, max_workers: int = 4):
         self.store = store
+        self.http = httpx.AsyncClient(
+            transport=RetryTransport(retry=RETRY),
+            timeout=httpx.Timeout(10.0, read=300.0),
+        )
         self.max_workers = max_workers
         self.queue: asyncio.Queue[DownloadJob | None] = asyncio.Queue()
         self._workers: list[asyncio.Task] = []
@@ -64,51 +75,36 @@ class Ingester:
         log.info("Ingester started with %d workers", self.max_workers)
 
     async def stop(self):
-        for _ in self._workers:
-            await self.queue.put(None)
+        for task in self._workers:
+            task.cancel()
         await asyncio.gather(*self._workers, return_exceptions=True)
         self._workers.clear()
+        await self.http.aclose()
         log.info("Ingester stopped")
 
     async def submit(self, job: DownloadJob):
         await self.queue.put(job)
 
     async def _worker(self, worker_id: int):
-        client = None
         while True:
             job = await self.queue.get()
             if job is None:
                 self.queue.task_done()
                 break
             try:
-                client = await self._download(job, client)
+                await self._download(job)
             except Exception:
-                log.exception(
-                    "Worker %d: failed step=%d %s (attempt %d/%d)",
-                    worker_id, job.step, job.member_type.value,
-                    job.attempt + 1, MAX_RETRIES,
-                )
-                client = None
-                if job.attempt < MAX_RETRIES:
-                    await self.queue.put(DownloadJob(
-                        run=job.run, step=job.step, member_type=job.member_type,
-                        params=job.params, attempt=job.attempt + 1,
-                    ))
+                log.exception("Worker %d: failed %s", worker_id, job.ref.label)
             finally:
                 self.queue.task_done()
 
-    async def _download(self, job: DownloadJob, client: Client | None) -> Client:
+    async def _download(self, job: DownloadJob) -> None:
         target = self._target_path(job)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".tmp")
 
-        log.info(
-            "Downloading %s step=%d %s → %s",
-            job.run.model, job.step, job.member_type.value, target,
-        )
-
         try:
-            client = await asyncio.to_thread(self._sync_download, job, tmp, client)
+            await download_step(self.http, job.ref, job.params, tmp)
             _reencode_grib(tmp, target)
         finally:
             tmp.unlink(missing_ok=True)
@@ -116,21 +112,7 @@ class Ingester:
         self.store.register_grib(
             job.run, job.step, job.member_type, target, job.params,
         )
-        log.info("Registered %s step=%d %s", job.run.model, job.step, job.member_type.value)
-        return client
-
-    def _sync_download(self, job: DownloadJob, target: Path, client: Client | None) -> Client:
-        if client is None:
-            client = Client(source="ecmwf", model=job.run.model)
-        client.retrieve(
-            date=job.run.init_time,
-            time=job.run.init_time.hour,
-            step=job.step,
-            type=job.member_type.value,
-            param=job.params,
-            target=str(target),
-        )
-        return client
+        log.info("Registered %s", job.ref.label)
 
     def _target_path(self, job: DownloadJob) -> Path:
         init = job.run.init_time
