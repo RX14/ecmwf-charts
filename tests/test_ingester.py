@@ -100,7 +100,7 @@ class TestIngester:
             await ingester.queue.join()
 
         files = store.get_grib_files(run, steps=[6])
-        expected = store.grib_dir / "aifs-ens" / "2026041012" / "pf_006.grib2"
+        expected = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "pf_006.grib2"
         assert files[0].file_path == expected
 
     async def test_tmp_file_cleaned_up(self, store, ingester):
@@ -166,7 +166,7 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        target = store.grib_dir / "aifs-ens" / "2026041012" / "cf_000.grib2"
+        target = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "cf_000.grib2"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"partial garbage from a crash")
         assert target.exists()

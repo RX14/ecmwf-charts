@@ -129,6 +129,6 @@ class Ingester:
         return (
             self.store.grib_dir
             / job.run.model
-            / f"{init:%Y%m%d%H}"
+            / f"{init:%Y-%m-%d-%Hz}"
             / f"{job.member_type.value}_{job.step:03d}.grib2"
         )
