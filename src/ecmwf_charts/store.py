@@ -28,17 +28,11 @@ Design notes
 """
 
 import json
-import logging
-import re
 import sqlite3
 import enum
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-
-import eccodes
-
-log = logging.getLogger(__name__)
 
 
 class MemberType(enum.Enum):
@@ -220,69 +214,5 @@ class Store:
         ).fetchall()
         return [r["step"] for r in rows]
 
-    def rebuild(self):
-        """Rebuild the DB index by scanning the grib directory.
-
-        Path convention: {grib_dir}/{model}/{yyyy-mm-dd-hhz}/{mt}_{step:03d}.grib2
-        Params are read from the GRIB file via eccodes.
-        """
-        pattern = re.compile(
-            r"^(?P<mt>cf|pf)_(?P<step>\d{3})\.grib2$"
-        )
-        date_pattern = re.compile(
-            r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})-(?P<h>\d{2})z$"
-        )
-
-        count = 0
-        for model_dir in sorted(self.grib_dir.iterdir()):
-            if not model_dir.is_dir():
-                continue
-            model = model_dir.name
-
-            for run_dir in sorted(model_dir.iterdir()):
-                if not run_dir.is_dir():
-                    continue
-                dm = date_pattern.match(run_dir.name)
-                if not dm:
-                    log.warning("Skipping unrecognised run dir: %s", run_dir)
-                    continue
-
-                init_time = datetime(
-                    int(dm["y"]), int(dm["m"]), int(dm["d"]), int(dm["h"]),
-                )
-                run = Run(model=model, init_time=init_time)
-                self.create_run(run)
-
-                for grib_path in sorted(run_dir.iterdir()):
-                    fm = pattern.match(grib_path.name)
-                    if not fm:
-                        continue
-
-                    member_type = MemberType(fm["mt"])
-                    step = int(fm["step"])
-                    params = _read_params(grib_path)
-
-                    self.register_grib(run, step, member_type, grib_path, params)
-                    count += 1
-
-        log.info("Rebuilt index: %d grib files registered", count)
-
     def close(self):
         self._conn.close()
-
-
-def _read_params(grib_path: Path) -> list[str]:
-    """Read unique shortName values from a GRIB file."""
-    params = []
-    with open(grib_path, "rb") as f:
-        while True:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            if msgid is None:
-                break
-            try:
-                name = eccodes.codes_get(msgid, "shortName")
-                if name not in params:
-                    params.append(name)
-            finally:
-                eccodes.codes_release(msgid)
-    return params

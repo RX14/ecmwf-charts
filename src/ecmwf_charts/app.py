@@ -64,7 +64,7 @@ def _data_dir() -> Path:
     return Path(os.environ.get("ECMWF_DATA_DIR", "data"))
 
 
-def rebuild():
+def _run_cli(fn):
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
@@ -73,7 +73,7 @@ def rebuild():
     data_dir = _data_dir()
     store = Store(data_dir / "index.db", data_dir / "grib")
     try:
-        store.rebuild()
+        fn(store)
     finally:
         store.close()
 
