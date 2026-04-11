@@ -16,7 +16,7 @@ from pathlib import Path
 import eccodes
 import numpy as np
 
-from ecmwf_charts.store import GribFile, MemberType, Run, Store
+from ecmwf_charts.store import GribFile, Run, Store
 
 
 # (offset, scale, unit) — result = (raw + offset) * scale
@@ -142,36 +142,31 @@ class Reader:
             if not steps:
                 continue
 
-            for member_type in [MemberType.CF, MemberType.PF]:
-                # member_number -> {step -> value}
-                member_data: dict[int, dict[int, float]] = {}
+            # (member_type, member_number) -> {step -> value}
+            member_data: dict[tuple[str, int], dict[int, float]] = {}
 
-                for step in steps:
-                    files = self._store.get_grib_files(
-                        run, param=param, steps=[step], member_type=member_type,
-                    )
-                    if not files:
-                        continue
-
-                    gf = files[0]
+            for step in steps:
+                files = self._store.get_grib_files(run, param=param, steps=[step])
+                for gf in files:
                     idx, actual_lat, actual_lon = self._grid_index(gf, lat, lon)
                     values = _extract_values(str(gf.file_path), param, idx)
 
                     for member_num, val in values.items():
-                        if member_num not in member_data:
-                            member_data[member_num] = {}
-                        member_data[member_num][step] = (val + offset) * scale
+                        key = (gf.member_type.value, member_num)
+                        if key not in member_data:
+                            member_data[key] = {}
+                        member_data[key][step] = (val + offset) * scale
 
-                for member_num, step_vals in sorted(member_data.items()):
-                    sorted_steps = sorted(step_vals.keys())
-                    all_traces.append(Trace(
-                        model=run.model,
-                        init_time=run.init_time.isoformat(),
-                        member_type=member_type.value,
-                        member=member_num,
-                        steps=sorted_steps,
-                        values=[step_vals[s] for s in sorted_steps],
-                    ))
+            for (mt, member_num), step_vals in sorted(member_data.items()):
+                sorted_steps = sorted(step_vals.keys())
+                all_traces.append(Trace(
+                    model=run.model,
+                    init_time=run.init_time.isoformat(),
+                    member_type=mt,
+                    member=member_num,
+                    steps=sorted_steps,
+                    values=[step_vals[s] for s in sorted_steps],
+                ))
 
         return ParamData(
             param=param,

@@ -83,6 +83,23 @@ class TestRead:
         assert cf_2t.values[0] > cf_2d.values[0] + 5
 
 
+class TestFcMemberType:
+    """FC (deterministic forecast) files have no ensemble members — same structure as CF."""
+
+    def test_fc_traces_returned(self, tmp_path):
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-single", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+        for step in STEPS:
+            store.register_grib(run, step, MemberType.FC, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d", "2t"])
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        assert len(result.traces) == 1
+        assert result.traces[0].member_type == "fc"
+        assert result.traces[0].steps == STEPS
+        store.close()
+
+
 class TestMultipleRuns:
     def test_multiple_runs_produce_separate_traces(self, store):
         run2 = Run("ifs", datetime(2026, 4, 10, 12))
