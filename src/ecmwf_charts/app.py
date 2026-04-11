@@ -26,7 +26,7 @@ async def main():
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    data_dir = Path(os.environ.get("ECMWF_DATA_DIR", "data"))
+    data_dir = _data_dir()
     store = Store(data_dir / "index.db", data_dir / "grib")
     ingester = Ingester(store)
     await ingester.start()
@@ -41,6 +41,24 @@ async def main():
     finally:
         log.info("Shutting down...")
         await ingester.stop()
+        store.close()
+
+
+def _data_dir() -> Path:
+    return Path(os.environ.get("ECMWF_DATA_DIR", "data"))
+
+
+def rebuild():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(name)s %(levelname)s %(message)s",
+        datefmt="%H:%M:%S",
+    )
+    data_dir = _data_dir()
+    store = Store(data_dir / "index.db", data_dir / "grib")
+    try:
+        store.rebuild()
+    finally:
         store.close()
 
 
