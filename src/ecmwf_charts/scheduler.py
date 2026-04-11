@@ -60,7 +60,7 @@ AIFS_ENS = ProductConfig(
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=360,       # 6h
+    earliest_release_minutes=330,       # 5h30m
     initial_detect_interval_seconds=300, # flat 5 min — data arrives unpredictably
     detect_interval_seconds=300,
 )
