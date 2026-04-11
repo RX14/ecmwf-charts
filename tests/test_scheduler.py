@@ -6,7 +6,7 @@ Scheduler class methods use an injectable clock and mocked HTTP/store.
 
 import asyncio
 from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -143,6 +143,7 @@ def make_config(**overrides):
         steps=[0, 6, 12],
         run_hours=[0, 12],
         earliest_release_minutes=300,
+        initial_detect_interval_seconds=300,
         detect_interval_seconds=300,
         stream="enfo",
         member_types=["cf", "pf"],
@@ -170,8 +171,7 @@ def mock_ingester():
 def make_scheduler(store, ingester, config=None, now=None):
     config = config or make_config()
     clock_time = now or dt(hour=7)
-    scheduler = Scheduler(store, ingester, config, clock=lambda: clock_time)
-    scheduler._http = MagicMock()
+    scheduler = Scheduler(store, ingester, config, http=MagicMock(), clock=lambda: clock_time)
     return scheduler
 
 
@@ -212,6 +212,79 @@ class TestDetect:
 
         result = await scheduler._detect(run, dl, stop)
         assert result is False
+
+
+    @pytest.mark.asyncio
+    async def test_exponential_backoff(self, mock_store, mock_ingester):
+        """Interval doubles from initial until it hits detect_interval_seconds."""
+        config = make_config(initial_detect_interval_seconds=30, detect_interval_seconds=300)
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+
+        # 404 four times, then 200 on the fifth
+        scheduler._head = AsyncMock(side_effect=[404, 404, 404, 404, 200])
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        dl = dt(hour=11)
+        stop = asyncio.Event()
+
+        with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError) as mock_wait:
+            result = await scheduler._detect(run, dl, stop)
+
+        assert result is True
+        # Intervals: 30, 60, 120, 240 (four waits before the fifth HEAD returns 200)
+        timeouts = [call.kwargs.get("timeout") or call.args[1] for call in mock_wait.call_args_list]
+        assert timeouts == [30, 60, 120, 240]
+
+    @pytest.mark.asyncio
+    async def test_backoff_caps_at_detect_interval(self, mock_store, mock_ingester):
+        """Once doubled past detect_interval_seconds, it stays capped."""
+        config = make_config(initial_detect_interval_seconds=100, detect_interval_seconds=300)
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+
+        scheduler._head = AsyncMock(side_effect=[404, 404, 404, 404, 200])
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        dl = dt(hour=11)
+        stop = asyncio.Event()
+
+        with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError) as mock_wait:
+            result = await scheduler._detect(run, dl, stop)
+
+        assert result is True
+        # 100, 200, 300 (capped), 300 (capped)
+        timeouts = [call.kwargs.get("timeout") or call.args[1] for call in mock_wait.call_args_list]
+        assert timeouts == [100, 200, 300, 300]
+
+    @pytest.mark.asyncio
+    async def test_flat_interval_when_initial_equals_max(self, mock_store, mock_ingester):
+        """AIFS-style: initial == max means no backoff."""
+        config = make_config(initial_detect_interval_seconds=300, detect_interval_seconds=300)
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+
+        scheduler._head = AsyncMock(side_effect=[404, 404, 200])
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        dl = dt(hour=11)
+        stop = asyncio.Event()
+
+        with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError) as mock_wait:
+            result = await scheduler._detect(run, dl, stop)
+
+        assert result is True
+        timeouts = [call.kwargs.get("timeout") or call.args[1] for call in mock_wait.call_args_list]
+        assert timeouts == [300, 300]
+
+
+class TestStepsFor:
+    def test_list_returns_same_for_any_hour(self):
+        config = make_config(steps=[0, 6, 12])
+        assert config.steps_for(0) == [0, 6, 12]
+        assert config.steps_for(12) == [0, 6, 12]
+
+    def test_dict_returns_per_hour(self):
+        config = make_config(steps={0: [0, 6, 12], 6: [0, 6]})
+        assert config.steps_for(0) == [0, 6, 12]
+        assert config.steps_for(6) == [0, 6]
 
 
 class TestChase:

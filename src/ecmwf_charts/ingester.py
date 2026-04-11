@@ -67,10 +67,15 @@ class DownloadJob:
 
 
 class Ingester:
-    def __init__(self, store: Store, max_workers: int = 4):
+    def __init__(self, store: Store, max_workers: int = 2):
         self.store = store
         self.http = httpx.AsyncClient(
-            transport=RetryTransport(retry=RETRY),
+            transport=RetryTransport(
+                transport=httpx.AsyncHTTPTransport(
+                    limits=httpx.Limits(max_connections=max_workers),
+                ),
+                retry=RETRY,
+            ),
             timeout=httpx.Timeout(10.0, read=300.0),
         )
         self.max_workers = max_workers

@@ -41,12 +41,18 @@ log = logging.getLogger(__name__)
 class ProductConfig:
     model: str
     params: list[str]
-    steps: list[int]
+    steps: list[int] | dict[int, list[int]]  # plain list or keyed by run hour
     run_hours: list[int]
-    earliest_release_minutes: int   # init time → earliest we'd expect data
-    detect_interval_seconds: int    # polling interval during detect phase
+    earliest_release_minutes: int   # init time → sleep until this, then start polling
+    initial_detect_interval_seconds: int  # starting interval, doubles until detect_interval_seconds
+    detect_interval_seconds: int          # max polling interval during detect phase
     stream: str = "enfo"
     member_types: list[str] = field(default_factory=lambda: ["cf", "pf"])
+
+    def steps_for(self, hour: int) -> list[int]:
+        if isinstance(self.steps, dict):
+            return self.steps[hour]
+        return self.steps
 
 
 AIFS_ENS = ProductConfig(
@@ -54,8 +60,36 @@ AIFS_ENS = ProductConfig(
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=300,   # 5h — conservatively early
-    detect_interval_seconds=300,    # 5 min — slow poll, data arrives unpredictably
+    earliest_release_minutes=360,       # 6h
+    initial_detect_interval_seconds=300, # flat 5 min — data arrives unpredictably
+    detect_interval_seconds=300,
+)
+
+_IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
+_IFS_STEPS_SHORT = list(range(0, 147, 3))
+
+IFS_ENS = ProductConfig(
+    model="ifs",
+    params=["2t", "2d", "10u", "10v", "tp", "tcc"],
+    steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
+           12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes=460,       # 7h40m
+    initial_detect_interval_seconds=30,  # fast poll, release time is predictable
+    detect_interval_seconds=300,
+    member_types=["ef"],
+)
+
+AIFS_SINGLE = ProductConfig(
+    model="aifs-single",
+    params=["2t", "2d", "10u", "10v", "tp", "tcc"],
+    steps=list(range(0, 366, 6)),
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes=300,       # 5h
+    initial_detect_interval_seconds=300, # flat 5 min — data arrives unpredictably
+    detect_interval_seconds=300,
+    stream="oper",
+    member_types=["fc"],
 )
 
 
@@ -126,13 +160,14 @@ class Scheduler:
         store: Store,
         ingester: Ingester,
         config: ProductConfig,
+        http: httpx.AsyncClient,
         clock: Callable[[], datetime] = _default_clock,
     ):
         self.store = store
         self.ingester = ingester
         self.config = config
+        self._http = http
         self.clock = clock
-        self._http = httpx.AsyncClient(timeout=10)
 
     async def run(self):
         stop = asyncio.Event()
@@ -227,9 +262,9 @@ class Scheduler:
     # -- Detect --
 
     async def _detect(self, run: Run, dl: datetime, stop: asyncio.Event) -> bool:
-        """Poll for step 0 at fixed interval until found or deadline."""
-        url = build_url(self.config, run.init_time, step=0, url_type="cf")
-        interval = self.config.detect_interval_seconds
+        """Poll for step 0 with exponential backoff until found or deadline."""
+        url = build_url(self.config, run.init_time, step=0, url_type=self.config.member_types[0])
+        interval = self.config.initial_detect_interval_seconds
 
         while not stop.is_set() and self.clock() < dl:
             status = await self._head(url)
@@ -243,6 +278,7 @@ class Scheduler:
                 return False
             except asyncio.TimeoutError:
                 pass
+            interval = min(interval * 2, self.config.detect_interval_seconds)
 
         log.warning("[%s] Gave up detecting %s", self.config.model, run.init_time)
         return False
@@ -251,8 +287,9 @@ class Scheduler:
 
     async def _chase(self, run: Run, dl: datetime, stop: asyncio.Event):
         backburner: list[int] = []
+        steps = self.config.steps_for(run.init_time.hour)
 
-        for i, step in enumerate(self.config.steps):
+        for i, step in enumerate(steps):
             if stop.is_set() or self.clock() > dl:
                 break
 
@@ -266,9 +303,9 @@ class Scheduler:
                     continue  # all types handled
 
                 # Some types missing — check if next step leapfrogged
-                if i + 1 < len(self.config.steps):
+                if i + 1 < len(steps):
                     next_url = build_url(
-                        self.config, run.init_time, self.config.steps[i + 1], "cf",
+                        self.config, run.init_time, steps[i + 1], "cf",
                     )
                     if await self._head(next_url) == 200:
                         log.info("[%s] Step %d partially missing, backburning", self.config.model, step)
