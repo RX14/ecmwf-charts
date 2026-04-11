@@ -63,11 +63,15 @@ def rebuild(store: Store):
 
 
 def validate(store: Store) -> list[str]:
-    """Check that all steps in each run have the same message count as step 0.
+    """Check GRIB files and indexes.
 
-    Returns a list of error descriptions for bad files.
+    - Verifies each step has the same message count as step 0.
+    - Deletes stale .gidx indexes that eccodes can't read.
+
+    Returns a list of error descriptions.
     """
     errors = []
+    bad_indexes = 0
     for run in store.list_runs():
         files = store.get_grib_files(run)
         run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
@@ -75,6 +79,17 @@ def validate(store: Store) -> list[str]:
         by_type: dict[str, dict[int, GribFile]] = {}
         for f in files:
             by_type.setdefault(f.member_type.value, {})[f.step] = f
+
+            # Check .gidx
+            index_path = f.file_path.with_suffix(".gidx")
+            if index_path.exists():
+                try:
+                    idx = eccodes.codes_index_read(str(index_path))
+                    eccodes.codes_index_release(idx)
+                except eccodes.GribInternalError:
+                    log.warning("[validate] Deleting stale index: %s", index_path)
+                    index_path.unlink()
+                    bad_indexes += 1
 
         for mt, step_files in by_type.items():
             if 0 not in step_files:
@@ -100,11 +115,32 @@ def validate(store: Store) -> list[str]:
                 log.warning("[validate] %s %s: %d/%d steps bad",
                             run_label, mt, bad, len(step_files))
 
+    if bad_indexes:
+        log.info("[validate] Deleted %d stale indexes", bad_indexes)
     if not errors:
         log.info("[validate] All files valid")
     else:
         log.warning("[validate] %d bad files found", len(errors))
     return errors
+
+
+def reindex(store: Store):
+    """Build .gidx indexes for any GRIB files missing one."""
+    created = 0
+    for run in store.list_runs():
+        for gf in store.get_grib_files(run):
+            index_path = gf.file_path.with_suffix(".gidx")
+            if index_path.exists():
+                continue
+            if not gf.file_path.exists():
+                log.warning("[reindex] Missing: %s", gf.file_path)
+                continue
+            idx = eccodes.codes_index_new_from_file(str(gf.file_path), ["shortName"])
+            eccodes.codes_index_write(idx, str(index_path))
+            eccodes.codes_index_release(idx)
+            created += 1
+
+    log.info("[reindex] Created %d indexes", created)
 
 
 def _count_messages(grib_path: Path) -> int:
