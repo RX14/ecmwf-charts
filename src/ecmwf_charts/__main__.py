@@ -9,6 +9,8 @@ def main():
             app._run_cli(cli.rebuild)
         case ["validate"]:
             app._run_cli(cli.validate)
+        case ["reindex"]:
+            app._run_cli(cli.reindex)
         case _:
             import asyncio
             asyncio.run(app.main())
