@@ -38,7 +38,7 @@ async def main():
         timeout=10,
     )
     ingester = Ingester(store)
-    await ingester.start()
+    ingester.start()
 
     app = make_app(store)
     server = uvicorn.Server(uvicorn.Config(
@@ -55,7 +55,7 @@ async def main():
                 tg.create_task(scheduler.run())
     finally:
         log.info("Shutting down...")
-        await ingester.stop()
+        ingester.stop()
         await scheduler_http.aclose()
         store.close()
 

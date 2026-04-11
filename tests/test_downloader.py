@@ -1,10 +1,8 @@
 """Tests for the downloader module.
 
-Pure functions tested directly. Async HTTP functions tested with
+Pure functions tested directly. HTTP functions tested with
 httpx.MockTransport and crafted multipart responses.
 """
-
-import io
 
 import httpx
 import pytest
@@ -102,48 +100,29 @@ SAMPLE_INDEX = (
 
 
 class TestFetchIndex:
-    @pytest.mark.asyncio
-    async def test_filters_by_param(self):
-        def handler(request):
-            return httpx.Response(200, text=SAMPLE_INDEX)
-
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            parts = await fetch_index(http, "https://x.com/test.index", ["2t", "2d"])
-
+    def test_filters_by_param(self):
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
+        with httpx.Client(transport=transport) as http:
+            parts = fetch_index(http, "https://x.com/test.index", ["2t", "2d"])
         assert parts == [(0, 100), (300, 150)]
 
-    @pytest.mark.asyncio
-    async def test_merges_contiguous_params(self):
-        # 2t ends at 100, q starts at 100 — contiguous if both requested
-        def handler(request):
-            return httpx.Response(200, text=SAMPLE_INDEX)
-
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
-            parts = await fetch_index(http, "https://x.com/test.index", ["2t", "q"])
-
+    def test_merges_contiguous_params(self):
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
+        with httpx.Client(transport=transport) as http:
+            parts = fetch_index(http, "https://x.com/test.index", ["2t", "q"])
         assert parts == [(0, 300)]
 
-    @pytest.mark.asyncio
-    async def test_raises_on_no_match(self):
-        def handler(request):
-            return httpx.Response(200, text=SAMPLE_INDEX)
-
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
+    def test_raises_on_no_match(self):
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
+        with httpx.Client(transport=transport) as http:
             with pytest.raises(ValueError, match="No index entries"):
-                await fetch_index(http, "https://x.com/test.index", ["msl"])
+                fetch_index(http, "https://x.com/test.index", ["msl"])
 
-    @pytest.mark.asyncio
-    async def test_raises_on_http_error(self):
-        def handler(request):
-            return httpx.Response(404)
-
-        transport = httpx.MockTransport(handler)
-        async with httpx.AsyncClient(transport=transport) as http:
+    def test_raises_on_http_error(self):
+        transport = httpx.MockTransport(lambda r: httpx.Response(404))
+        with httpx.Client(transport=transport) as http:
             with pytest.raises(httpx.HTTPStatusError):
-                await fetch_index(http, "https://x.com/test.index", ["2t"])
+                fetch_index(http, "https://x.com/test.index", ["2t"])
 
 
 # -- _parse_multipart --
@@ -171,22 +150,17 @@ class MockStreamResponse:
 
     def __init__(self, data: bytes, chunk_size: int = 0):
         self._data = data
-        self._chunk_size = chunk_size  # 0 = use caller's chunk_size
+        self._chunk_size = chunk_size
 
-    def aiter_bytes(self, chunk_size=1024):
+    def iter_bytes(self, chunk_size=1024):
         cs = self._chunk_size or chunk_size
         data = self._data
-
-        async def gen():
-            for i in range(0, len(data), cs):
-                yield data[i:i + cs]
-
-        return gen()
+        for i in range(0, len(data), cs):
+            yield data[i:i + cs]
 
 
 class TestParseMultipart:
-    @pytest.mark.asyncio
-    async def test_two_parts(self, tmp_path):
+    def test_two_parts(self, tmp_path):
         boundary = "test_boundary_123"
         part1 = b"A" * 100
         part2 = b"B" * 50
@@ -197,12 +171,11 @@ class TestParseMultipart:
 
         target = tmp_path / "test.grib2"
         with open(target, "wb") as f:
-            await _parse_multipart(response, boundary, parts, f)
+            _parse_multipart(response, boundary, parts, f)
 
         assert target.read_bytes() == part1 + part2
 
-    @pytest.mark.asyncio
-    async def test_single_part(self, tmp_path):
+    def test_single_part(self, tmp_path):
         boundary = "b"
         data = b"X" * 200
         parts = [(500, 200)]
@@ -212,12 +185,11 @@ class TestParseMultipart:
 
         target = tmp_path / "test.grib2"
         with open(target, "wb") as f:
-            await _parse_multipart(response, boundary, parts, f)
+            _parse_multipart(response, boundary, parts, f)
 
         assert target.read_bytes() == data
 
-    @pytest.mark.asyncio
-    async def test_small_chunks(self, tmp_path):
+    def test_small_chunks(self, tmp_path):
         """Multipart parsing works even with very small chunk sizes."""
         boundary = "chunked_test"
         part1 = b"C" * 80
@@ -225,17 +197,15 @@ class TestParseMultipart:
         parts = [(0, 80), (200, 40)]
 
         body = build_multipart_body(boundary, [(0, part1), (200, part2)])
-        # Force tiny chunks to stress the buffer logic
         response = MockStreamResponse(body, chunk_size=17)
 
         target = tmp_path / "test.grib2"
         with open(target, "wb") as f:
-            await _parse_multipart(response, boundary, parts, f)
+            _parse_multipart(response, boundary, parts, f)
 
         assert target.read_bytes() == part1 + part2
 
-    @pytest.mark.asyncio
-    async def test_leading_crlf(self, tmp_path):
+    def test_leading_crlf(self, tmp_path):
         """Some servers start the response with \\r\\n before the first boundary."""
         boundary = "b"
         data = b"Z" * 50
@@ -246,7 +216,7 @@ class TestParseMultipart:
 
         target = tmp_path / "test.grib2"
         with open(target, "wb") as f:
-            await _parse_multipart(response, boundary, parts, f)
+            _parse_multipart(response, boundary, parts, f)
 
         assert target.read_bytes() == data
 
@@ -254,8 +224,7 @@ class TestParseMultipart:
 # -- download_parts --
 
 class TestDownloadParts:
-    @pytest.mark.asyncio
-    async def test_single_range(self, tmp_path):
+    def test_single_range(self, tmp_path):
         """Single byte range — no multipart, just Content-Range response."""
         payload = b"GRIB_DATA_HERE"
 
@@ -268,13 +237,12 @@ class TestDownloadParts:
 
         transport = httpx.MockTransport(handler)
         target = tmp_path / "test.grib2"
-        async with httpx.AsyncClient(transport=transport) as http:
-            await download_parts(http, REF, [(0, 14)], target)
+        with httpx.Client(transport=transport) as http:
+            download_parts(http, REF, [(0, 14)], target)
 
         assert target.read_bytes() == payload
 
-    @pytest.mark.asyncio
-    async def test_multipart_range(self, tmp_path):
+    def test_multipart_range(self, tmp_path):
         """Multiple byte ranges — multipart/byteranges response."""
         boundary = "ecmwf_boundary"
         part1 = b"A" * 100
@@ -291,13 +259,13 @@ class TestDownloadParts:
 
         transport = httpx.MockTransport(handler)
         target = tmp_path / "test.grib2"
-        async with httpx.AsyncClient(transport=transport) as http:
-            await download_parts(http, REF, [(0, 100), (200, 50)], target)
+        with httpx.Client(transport=transport) as http:
+            download_parts(http, REF, [(0, 100), (200, 50)], target)
 
         assert target.read_bytes() == part1 + part2
 
 
-# -- download_step --
+# -- GribRef + download_step --
 
 class TestGribRef:
     def test_url(self):
@@ -317,8 +285,7 @@ class TestGribRef:
 
 
 class TestDownloadStep:
-    @pytest.mark.asyncio
-    async def test_end_to_end(self, tmp_path):
+    def test_end_to_end(self, tmp_path):
         """Fetches index, then downloads byte ranges."""
         index_text = (
             '{"param": "2t", "_offset": 0, "_length": 100}\n'
@@ -346,7 +313,7 @@ class TestDownloadStep:
 
         transport = httpx.MockTransport(handler)
         target = tmp_path / "output.grib2"
-        async with httpx.AsyncClient(transport=transport) as http:
-            await download_step(http, ref, ["2t", "2d"], target)
+        with httpx.Client(transport=transport) as http:
+            download_step(http, ref, ["2t", "2d"], target)
 
         assert target.read_bytes() == grib_part1 + grib_part2

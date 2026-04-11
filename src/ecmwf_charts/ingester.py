@@ -3,10 +3,16 @@
 The ingester owns no state of its own. The scheduler submits DownloadJob
 objects; workers pull from the queue, download via httpx byte-range
 requests, re-encode from CCSDS to grid_simple, and register in the store.
+
+Each worker is a long-running thread. Downloads, re-encoding, index
+building, and store registration all happen in the worker thread —
+nothing blocks the asyncio event loop.
 """
 
-import asyncio
 import logging
+import queue
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -69,9 +75,9 @@ class DownloadJob:
 class Ingester:
     def __init__(self, store: Store, max_workers: int = 2):
         self.store = store
-        self.http = httpx.AsyncClient(
+        self.http = httpx.Client(
             transport=RetryTransport(
-                transport=httpx.AsyncHTTPTransport(
+                transport=httpx.HTTPTransport(
                     limits=httpx.Limits(max_connections=max_workers),
                 ),
                 retry=RETRY,
@@ -79,48 +85,51 @@ class Ingester:
             timeout=httpx.Timeout(10.0, read=300.0),
         )
         self.max_workers = max_workers
-        self.queue: asyncio.Queue[DownloadJob | None] = asyncio.Queue()
-        self._workers: list[asyncio.Task] = []
+        self._queue: queue.Queue[DownloadJob | None] = queue.Queue()
+        self._threads: list[threading.Thread] = []
 
-    async def start(self):
+    def start(self):
         for i in range(self.max_workers):
-            self._workers.append(asyncio.create_task(self._worker(i)))
+            t = threading.Thread(target=self._worker, args=(i,), daemon=True)
+            t.start()
+            self._threads.append(t)
         log.info("Ingester started with %d workers", self.max_workers)
 
-    async def stop(self):
-        for task in self._workers:
-            task.cancel()
-        await asyncio.gather(*self._workers, return_exceptions=True)
-        self._workers.clear()
-        await self.http.aclose()
+    def stop(self):
+        for _ in self._threads:
+            self._queue.put(None)
+        for t in self._threads:
+            t.join()
+        self._threads.clear()
+        self.http.close()
         log.info("Ingester stopped")
 
-    async def submit(self, job: DownloadJob):
-        await self.queue.put(job)
+    def submit(self, job: DownloadJob):
+        self._queue.put(job)
 
     MAX_RETRIES = 3
 
-    async def _worker(self, worker_id: int):
+    def _worker(self, worker_id: int):
         while True:
-            job = await self.queue.get()
+            job = self._queue.get()
             if job is None:
-                self.queue.task_done()
+                self._queue.task_done()
                 break
             try:
-                await self._download(job)
+                self._download(job)
             except Exception:
                 log.exception("Worker %d: failed %s", worker_id, job.ref.label)
             finally:
-                self.queue.task_done()
+                self._queue.task_done()
 
-    async def _download(self, job: DownloadJob) -> None:
+    def _download(self, job: DownloadJob) -> None:
         target = self._target_path(job)
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".tmp")
 
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
-                await download_step(self.http, job.ref, job.params, tmp)
+                download_step(self.http, job.ref, job.params, tmp)
                 _reencode_grib(tmp, target)
                 break
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
@@ -131,7 +140,7 @@ class Ingester:
                 delay = 60 * attempt
                 log.warning("Attempt %d/%d failed for %s, retrying in %ds",
                             attempt, self.MAX_RETRIES, job.ref.label, delay)
-                await asyncio.sleep(delay)
+                time.sleep(delay)
             finally:
                 tmp.unlink(missing_ok=True)
 

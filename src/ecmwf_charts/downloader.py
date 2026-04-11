@@ -1,6 +1,6 @@
-"""Async GRIB downloader — fetches specific params via index-based byte-range requests.
+"""GRIB downloader — fetches specific params via index-based byte-range requests.
 
-Replaces ecmwf-opendata + multiurl with native httpx async HTTP.
+Replaces ecmwf-opendata + multiurl with native httpx.
 Index parsing adapted from ecmwf-opendata (Apache 2.0).
 Multipart response parsing adapted from multiurl (Apache 2.0).
 
@@ -9,6 +9,9 @@ Data flow:
   2. Merge contiguous byte ranges
   3. Build Range header, GET the GRIB URL
   4. Parse multipart/byteranges response, write chunks directly to disk
+
+All I/O is synchronous (httpx.Client). The ingester runs each worker
+in its own thread, so blocking is fine.
 """
 
 import json
@@ -58,8 +61,8 @@ class GribRef:
         return f"{self.model} step={self.step} {self.member_type}"
 
 
-async def fetch_index(
-    http: httpx.AsyncClient, index_url: str, params: list[str],
+def fetch_index(
+    http: httpx.Client, index_url: str, params: list[str],
 ) -> list[tuple[int, int]]:
     """Fetch .index file, return compressed (offset, length) pairs for matching params.
 
@@ -68,7 +71,7 @@ async def fetch_index(
     Index files are scoped to a single step and member type, so filtering
     by param alone is sufficient.
     """
-    r = await http.get(index_url)
+    r = http.get(index_url)
     r.raise_for_status()
 
     parts = []
@@ -121,8 +124,8 @@ def split_parts(parts: list[tuple[int, int]]) -> list[list[tuple[int, int]]]:
     return split_parts(parts[:mid]) + split_parts(parts[mid:])
 
 
-async def download_parts(
-    http: httpx.AsyncClient, ref: GribRef,
+def download_parts(
+    http: httpx.Client, ref: GribRef,
     parts: list[tuple[int, int]], target: Path,
 ) -> None:
     """Download specific byte ranges from a GRIB file to disk."""
@@ -130,7 +133,7 @@ async def download_parts(
     with open(target, "wb") as f:
         for group in groups:
             range_header = build_range_header(group)
-            async with http.stream(
+            with http.stream(
                 "GET", ref.url, headers={"Range": range_header},
             ) as r:
                 r.raise_for_status()
@@ -138,17 +141,16 @@ async def download_parts(
                 content_type = r.headers.get("content-type", "")
                 if "multipart/byteranges" in content_type:
                     boundary = content_type.split("boundary=")[1]
-                    await _parse_multipart(r, boundary, group, f)
+                    _parse_multipart(r, boundary, group, f)
                 else:
-                    async for chunk in r.aiter_bytes(1024 * 1024):
+                    for chunk in r.iter_bytes(1024 * 1024):
                         f.write(chunk)
 
 
-async def _parse_multipart(response, boundary: str, parts, f) -> None:
+def _parse_multipart(response, boundary: str, parts, f) -> None:
     """Parse multipart/byteranges response, writing payload to f.
 
     Adapted from multiurl.multipart.MultiPartStreamer (Apache 2.0).
-    Made async: ``next(iter_content)`` → ``await anext(aiter)``.
     """
     marker = f"--{boundary}\r\n".encode()
     end_marker = f"--{boundary}--".encode()
@@ -156,13 +158,13 @@ async def _parse_multipart(response, boundary: str, parts, f) -> None:
     end_data = b"\r\n"
 
     buf = b""
-    aiter = response.aiter_bytes(1024 * 1024)
+    it = response.iter_bytes(1024 * 1024)
 
-    async def fill():
+    def fill():
         nonlocal buf
-        buf += await anext(aiter)
+        buf += next(it)
 
-    await fill()
+    fill()
 
     # Some servers start with \r\n
     if buf[:2] == end_data:
@@ -172,7 +174,7 @@ async def _parse_multipart(response, boundary: str, parts, f) -> None:
     while True:
         # Ensure enough data for marker check
         while len(buf) < max(len(marker), len(end_marker)):
-            await fill()
+            fill()
 
         if buf.startswith(end_marker):
             break
@@ -183,7 +185,7 @@ async def _parse_multipart(response, boundary: str, parts, f) -> None:
 
         # Read until end of headers
         while (pos := buf.find(end_header)) == -1:
-            await fill()
+            fill()
 
         header_text = buf[:pos].decode()
         buf = buf[pos + len(end_header):]
@@ -208,7 +210,7 @@ async def _parse_multipart(response, boundary: str, parts, f) -> None:
         remaining = size
         while remaining > 0:
             if not buf:
-                await fill()
+                fill()
             take = min(remaining, len(buf))
             f.write(buf[:take])
             buf = buf[take:]
@@ -216,22 +218,22 @@ async def _parse_multipart(response, boundary: str, parts, f) -> None:
 
         # Skip trailing \r\n between parts
         while len(buf) < len(end_data):
-            await fill()
+            fill()
         if buf.startswith(end_data):
             buf = buf[len(end_data):]
 
         part_idx += 1
 
 
-async def download_step(
-    http: httpx.AsyncClient, ref: GribRef,
+def download_step(
+    http: httpx.Client, ref: GribRef,
     params: list[str], target: Path,
 ) -> None:
     """High-level: fetch index, resolve byte ranges, download to file."""
-    parts = await fetch_index(http, ref.index_url, params)
+    parts = fetch_index(http, ref.index_url, params)
     groups = split_parts(parts)
     total_mb = sum(length for _, length in parts) / 1024 / 1024
     log.info("Downloading %s (%.1fMB, %d ranges, %d %s)",
              ref.label, total_mb, len(parts),
              len(groups), "request" if len(groups) == 1 else "requests")
-    await download_parts(http, ref, parts, target)
+    download_parts(http, ref, parts, target)

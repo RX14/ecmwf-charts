@@ -247,7 +247,7 @@ class Scheduler:
             status = await self._head(ref.url)
             if status == 200:
                 log.debug("[%s] Submitting step %d %s", self.config.model, step, mt_name)
-                await self.ingester.submit(DownloadJob(
+                self.ingester.submit(DownloadJob(
                     run=run,
                     step=step,
                     member_type=MemberType(mt_name),

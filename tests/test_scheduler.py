@@ -163,9 +163,7 @@ def mock_store():
 
 @pytest.fixture
 def mock_ingester():
-    ingester = MagicMock()
-    ingester.submit = AsyncMock()
-    return ingester
+    return MagicMock()
 
 
 def make_scheduler(store, ingester, config=None, now=None):
