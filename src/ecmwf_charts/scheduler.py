@@ -164,8 +164,8 @@ class Scheduler:
         dl = deadline_for(init_time, self.config.run_hours, self.config.expected_delay_minutes)
         release = init_time + timedelta(minutes=self.config.expected_delay_minutes)
 
-        # Sleep until shortly before expected release
-        if not await self._sleep_until(release - timedelta(minutes=5), stop):
+        # Sleep until just before expected release
+        if not await self._sleep_until(release - timedelta(seconds=30), stop):
             return
 
         # Detect + chase
