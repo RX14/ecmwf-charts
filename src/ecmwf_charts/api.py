@@ -10,13 +10,15 @@ Two endpoints:
 
 from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from ecmwf_charts.reader import Reader
 from ecmwf_charts.store import Run, Store
@@ -47,10 +49,13 @@ def make_app(store: Store) -> Starlette:
         data = reader.read(param, lat, lon, runs=[run])
         return JSONResponse(asdict(data))
 
+    web_dir = Path(__file__).resolve().parent.parent.parent / "web"
+
     return Starlette(
         routes=[
-            Route("/runs", list_runs),
-            Route("/traces", get_traces),
+            Route("/api/runs", list_runs),
+            Route("/api/traces", get_traces),
+            Mount("/", StaticFiles(directory=web_dir, html=True)),
         ],
         middleware=[
             Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"]),

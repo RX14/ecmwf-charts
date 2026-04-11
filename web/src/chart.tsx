@@ -1,0 +1,211 @@
+import { useRef, useEffect } from 'react'
+import * as echarts from 'echarts'
+import SunCalc from 'suncalc3'
+import type { ParamData, ParamConfig } from './types.js'
+
+const MODEL_STYLE: Record<string, { label: string; color: string }> = {
+  'aifs-ens':    { label: 'AIFS', color: '#2563eb' },
+  'aifs-single': { label: 'AIFS', color: '#2563eb' },
+  'ifs':         { label: 'IFS',  color: '#d97706' },
+}
+
+const LAT = 52.5257
+const LON = 13.5697
+
+function deaccumulate(values: number[]): number[] {
+  return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))
+}
+
+function computeRanges(datasets: ParamData[], isBar: boolean) {
+  let yMin = Infinity, yMax = -Infinity, xMin = Infinity, xMax = -Infinity
+  for (const d of datasets) {
+    if (!d.traces.length) continue
+    const init = new Date(d.traces[0].init_time + 'Z').getTime()
+    for (const t of d.traces) {
+      const vals = isBar ? deaccumulate(t.values) : t.values
+      for (let i = 0; i < t.steps.length; i++) {
+        const x = init + t.steps[i] * 3600_000
+        if (x < xMin) xMin = x
+        if (x > xMax) xMax = x
+        if (vals[i] < yMin) yMin = vals[i]
+        if (vals[i] > yMax) yMax = vals[i]
+      }
+    }
+  }
+  // Round to nice intervals
+  const yRange = yMax - yMin || 1
+  const step = Math.pow(10, Math.floor(Math.log10(yRange))) / 2
+  return {
+    xMin, xMax,
+    yMin: Math.floor(yMin / step) * step,
+    yMax: Math.ceil(yMax / step) * step,
+  }
+}
+
+function nightBands(xMin: number, xMax: number): [number, number][] {
+  const bands: [number, number][] = []
+  const d = new Date(xMin)
+  d.setUTCHours(12, 0, 0, 0)
+  d.setUTCDate(d.getUTCDate() - 1) // start day before to catch initial night
+
+  while (d.getTime() < xMax) {
+    const times = SunCalc.getSunTimes(d, LAT, LON)
+    const sunset = times.sunsetEnd.value.getTime()
+    // Next day's sunrise
+    const next = new Date(d)
+    next.setUTCDate(next.getUTCDate() + 1)
+    const nextTimes = SunCalc.getSunTimes(next, LAT, LON)
+    const sunrise = nextTimes.sunriseStart.value.getTime()
+
+    if (sunrise > xMin && sunset < xMax) {
+      bands.push([Math.max(sunset, xMin), Math.min(sunrise, xMax)])
+    }
+    d.setUTCDate(d.getUTCDate() + 1)
+  }
+  return bands
+}
+
+export function Chart({ data, config, compareData }: {
+  data: ParamData; config: ParamConfig; compareData: ParamData | null
+}) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<echarts.ECharts | null>(null)
+
+  useEffect(() => {
+    if (!containerRef.current) return
+    const chart = echarts.init(containerRef.current)
+    chart.group = 'ecmwf'
+    chartRef.current = chart
+
+    const onResize = () => chart.resize()
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      chart.dispose()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!chartRef.current || !data.traces.length) return
+
+    const initTime = new Date(data.traces[0].init_time + 'Z').getTime()
+    const isBar = config.chartType === 'bar'
+    const lock = compareData?.traces.length
+
+    const range = lock
+      ? computeRanges([data, compareData!], isBar)
+      : null
+
+    // Compute x extent for night bands
+    let xMin = Infinity, xMax = -Infinity
+    for (const t of data.traces) {
+      for (const s of t.steps) {
+        const x = initTime + s * 3600_000
+        if (x < xMin) xMin = x
+        if (x > xMax) xMax = x
+      }
+    }
+    const nights = nightBands(range?.xMin ?? xMin, range?.xMax ?? xMax)
+
+    const series: echarts.SeriesOption[] = data.traces.map(trace => {
+      const isCF = trace.member_type === 'cf' || trace.member_type === 'fc'
+      const vals = isBar ? deaccumulate(trace.values) : trace.values
+      const points = trace.steps.map((s, i) => [initTime + s * 3600_000, vals[i]])
+
+      if (isBar && isCF) {
+        return {
+          type: 'bar' as const,
+          data: points,
+          itemStyle: { color: 'rgba(100, 149, 237, 0.6)' },
+          barWidth: '60%',
+          z: 5,
+        }
+      }
+
+      return {
+        type: 'line' as const,
+        data: points,
+        lineStyle: {
+          width: isCF ? 2.5 : 0.8,
+          color: isCF ? '#ff6b6b' : 'rgba(70, 120, 220, 0.37)',
+        },
+        itemStyle: { color: isCF ? '#ff6b6b' : 'rgba(70, 120, 220, 0.37)' },
+        showSymbol: false,
+        z: isCF ? 10 : 1,
+        silent: !isCF,
+      }
+    })
+
+    // Invisible series for night shading
+    if (nights.length) {
+      series.push({
+        type: 'line',
+        data: [],
+        markArea: {
+          silent: true,
+          itemStyle: { color: 'rgba(0, 0, 50, 0.05)' },
+          data: nights.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
+        },
+      } as echarts.SeriesOption)
+    }
+
+    const model = data.traces[0]?.model ?? ''
+    const ms = MODEL_STYLE[model] ?? { label: model, color: '#888' }
+
+    chartRef.current.setOption({
+      animation: false,
+      useUTC: false,
+      backgroundColor: 'transparent',
+      graphic: {
+        type: 'text',
+        right: 20,
+        top: 8,
+        style: {
+          text: ms.label,
+          fontSize: 28,
+          fontWeight: 'bold',
+          fill: ms.color,
+          opacity: 0.8,
+        },
+      },
+      grid: { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
+      xAxis: {
+        type: 'time',
+        min: range?.xMin,
+        max: range?.xMax,
+        splitLine: { show: false },
+      },
+      yAxis: {
+        type: 'value',
+        name: data.unit,
+        nameLocation: 'middle',
+        nameGap: 40,
+        min: range?.yMin,
+        max: range?.yMax,
+        splitLine: { lineStyle: { color: '#eee' } },
+      },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'line' },
+        formatter: (params: unknown) => {
+          const ps = params as { value: [number, number] }[]
+          if (!ps?.length) return ''
+          const t = new Date(ps[0].value[0])
+          const time = t.toLocaleDateString('en-GB', {
+            weekday: 'short', day: 'numeric', month: 'short',
+            hour: '2-digit', minute: '2-digit', hour12: false,
+          })
+          const vals = ps.map(p => p.value[1]).filter(v => v != null)
+          const min = Math.min(...vals)
+          const max = Math.max(...vals)
+          const unit = data.unit || ''
+          if (vals.length === 1) return `${time}<br/><b>${vals[0].toFixed(1)}${unit}</b>`
+          return `${time}<br/><b>${min.toFixed(1)} – ${max.toFixed(1)}${unit}</b>`
+        },
+      },
+      series,
+    }, true)
+  }, [data, config, compareData])
+
+  return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+}

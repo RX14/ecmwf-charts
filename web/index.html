@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ECMWF Charts</title>
+  <script type="importmap">
+  {
+    "imports": {
+      "react": "https://esm.sh/react@19",
+      "react/jsx-runtime": "https://esm.sh/react@19/jsx-runtime",
+      "react-dom/client": "https://esm.sh/react-dom@19/client",
+      "echarts": "https://esm.sh/echarts@5",
+      "suncalc3": "https://esm.sh/suncalc3"
+    }
+  }
+  </script>
+  <style>
+    * { box-sizing: border-box; }
+    html, body, #root { height: 100%; margin: 0; }
+    body { font-family: system-ui, sans-serif; background: #fff; color: #222; }
+    .page { display: flex; flex-direction: column; height: 100%; padding: 12px; }
+    .chart-area { flex: 1; min-height: 0; }
+    .controls { display: flex; gap: 8px; flex-shrink: 0; padding: 8px 0 4px; }
+    select {
+      flex: 1; background: #f5f5f5; color: #222; border: 1px solid #ccc;
+      padding: 8px 12px; border-radius: 6px; font-size: 0.9rem;
+    }
+    .toggle-btn {
+      background: #e8e8f0; color: #444; border: 1px solid #ccc;
+      padding: 8px 12px; border-radius: 6px; font-size: 0.85rem;
+      cursor: pointer; white-space: nowrap;
+    }
+    .toggle-btn:hover { background: #ddd; }
+    .loading { display: flex; align-items: center; justify-content: center; height: 100%; color: #999; }
+    .error { padding: 16px; text-align: center; color: #c0392b; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="dist/app.js"></script>
+</body>
+</html>

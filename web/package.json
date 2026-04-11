@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "devDependencies": {
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "echarts": "^5",
+    "suncalc3": "^2.0.5",
+    "typescript": "^5"
+  }
+}

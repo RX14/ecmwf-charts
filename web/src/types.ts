@@ -1,0 +1,36 @@
+export interface RunInfo {
+  model: string
+  init_time: string
+}
+
+export interface Trace {
+  model: string
+  init_time: string
+  member_type: string
+  member: number
+  steps: number[]
+  values: number[]
+}
+
+export interface ParamData {
+  param: string
+  unit: string
+  lat: number
+  lon: number
+  traces: Trace[]
+}
+
+export interface ParamConfig {
+  key: string
+  label: string
+  chartType: 'line' | 'bar'
+}
+
+export const PARAMS: ParamConfig[] = [
+  { key: '2t', label: '2m Temperature', chartType: 'line' },
+  { key: '2d', label: '2m Dewpoint', chartType: 'line' },
+  { key: '10u', label: '10m U-Wind', chartType: 'line' },
+  { key: '10v', label: '10m V-Wind', chartType: 'line' },
+  { key: 'tp', label: 'Total Precipitation', chartType: 'bar' },
+  { key: 'tcc', label: 'Total Cloud Cover', chartType: 'line' },
+]

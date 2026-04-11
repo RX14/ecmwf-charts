@@ -36,7 +36,7 @@ def client(store):
 
 class TestListRuns:
     def test_returns_all_runs(self, client):
-        resp = client.get("/runs")
+        resp = client.get("/api/runs")
         assert resp.status_code == 200
         runs = resp.json()
         assert len(runs) == 1
@@ -44,14 +44,14 @@ class TestListRuns:
         assert runs[0]["init_time"] == "2026-04-10T12:00:00"
 
     def test_filters_by_model(self, client):
-        resp = client.get("/runs", params={"model": "nonexistent"})
+        resp = client.get("/api/runs", params={"model": "nonexistent"})
         assert resp.status_code == 200
         assert resp.json() == []
 
 
 class TestGetTraces:
     def test_returns_traces(self, client):
-        resp = client.get("/traces", params={
+        resp = client.get("/api/traces", params={
             "model": "aifs-ens",
             "init_time": "2026-04-10T12:00:00",
             "param": "2d",
@@ -70,11 +70,11 @@ class TestGetTraces:
             assert len(trace["values"]) == 3
 
     def test_missing_required_param_returns_400(self, client):
-        resp = client.get("/traces", params={"model": "aifs-ens"})
+        resp = client.get("/api/traces", params={"model": "aifs-ens"})
         assert resp.status_code == 400
 
     def test_nonexistent_run_returns_empty(self, client):
-        resp = client.get("/traces", params={
+        resp = client.get("/api/traces", params={
             "model": "aifs-ens",
             "init_time": "2099-01-01T00:00:00",
             "param": "2d",
@@ -85,7 +85,7 @@ class TestGetTraces:
         assert resp.json()["traces"] == []
 
     def test_bad_lat_returns_400(self, client):
-        resp = client.get("/traces", params={
+        resp = client.get("/api/traces", params={
             "model": "aifs-ens",
             "init_time": "2026-04-10T12:00:00",
             "param": "2d",
