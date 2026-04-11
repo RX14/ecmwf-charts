@@ -128,6 +128,8 @@ def reindex(store: Store):
     """Build .gidx indexes for any GRIB files missing one."""
     created = 0
     for run in store.list_runs():
+        run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
+        run_created = 0
         for gf in store.get_grib_files(run):
             index_path = gf.file_path.with_suffix(".gidx")
             if index_path.exists():
@@ -138,7 +140,10 @@ def reindex(store: Store):
             idx = eccodes.codes_index_new_from_file(str(gf.file_path), ["shortName"])
             eccodes.codes_index_write(idx, str(index_path))
             eccodes.codes_index_release(idx)
-            created += 1
+            run_created += 1
+        if run_created:
+            log.info("[reindex] %s: %d indexes created", run_label, run_created)
+        created += run_created
 
     log.info("[reindex] Created %d indexes", created)
 
