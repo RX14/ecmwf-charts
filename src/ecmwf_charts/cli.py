@@ -22,44 +22,50 @@ def rebuild(store: Store):
     file_pattern = re.compile(r"^(?P<mt>cf|pf|ef|fc)_(?P<step>\d{3})\.grib2$")
     date_pattern = re.compile(r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})-(?P<h>\d{2})z$")
 
-    count = 0
+    # Collect all (model, run_dir, init_time) tuples, then sort newest-first
+    # across all models so each model's latest run gets indexed early.
+    all_runs = []
     for model_dir in sorted(store.grib_dir.iterdir()):
         if not model_dir.is_dir():
             continue
         model = model_dir.name
-
-        for run_dir in sorted(model_dir.iterdir()):
+        for run_dir in model_dir.iterdir():
             if not run_dir.is_dir():
                 continue
             dm = date_pattern.match(run_dir.name)
             if not dm:
                 log.warning("Skipping unrecognised run dir: %s", run_dir)
                 continue
-
             init_time = datetime(
                 int(dm["y"]), int(dm["m"]), int(dm["d"]), int(dm["h"]),
             )
-            run = Run(model=model, init_time=init_time)
-            store.create_run(run)
+            all_runs.append((model, run_dir, init_time))
 
-            run_count = 0
-            for grib_path in sorted(run_dir.iterdir()):
-                fm = file_pattern.match(grib_path.name)
-                if not fm:
-                    continue
+    all_runs.sort(key=lambda x: x[2], reverse=True)
 
-                member_type = MemberType(fm["mt"])
-                step = int(fm["step"])
-                messages = _scan_messages(grib_path)
-                params = sorted(set(m.param for m in messages))
-                log.info("[rebuild] %s %s %s step %d: %s (%d messages)",
-                         model, run_dir.name, fm["mt"], step, params, len(messages))
+    count = 0
+    for model, run_dir, init_time in all_runs:
+        run = Run(model=model, init_time=init_time)
+        store.create_run(run)
 
-                store.register_grib(run, step, member_type, grib_path, messages)
-                run_count += 1
+        run_count = 0
+        for grib_path in sorted(run_dir.iterdir()):
+            fm = file_pattern.match(grib_path.name)
+            if not fm:
+                continue
 
-            log.info("[rebuild] %s %s: %d files", model, run_dir.name, run_count)
-            count += run_count
+            member_type = MemberType(fm["mt"])
+            step = int(fm["step"])
+            messages = _scan_messages(grib_path)
+            params = sorted(set(m.param for m in messages))
+            log.info("[rebuild] %s %s %s step %d: %s (%d messages)",
+                     model, run_dir.name, fm["mt"], step, params, len(messages))
+
+            store.register_grib(run, step, member_type, grib_path, messages)
+            run_count += 1
+
+        log.info("[rebuild] %s %s: %d files", model, run_dir.name, run_count)
+        count += run_count
 
     log.info("[rebuild] Done: %d files registered", count)
 
