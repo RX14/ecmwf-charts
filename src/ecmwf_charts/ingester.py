@@ -21,7 +21,7 @@ import httpx
 from httpx_retries import Retry, RetryTransport
 
 from ecmwf_charts.downloader import GribRef, download_step
-from ecmwf_charts.store import MemberType, Run, Store
+from ecmwf_charts.store import GribMessage, MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
@@ -33,12 +33,22 @@ RETRY = Retry(
 )
 
 
-def _build_index(grib_path: Path):
-    """Build an eccodes index file alongside the GRIB for fast param lookups."""
-    index_path = grib_path.with_suffix(".gidx")
-    idx = eccodes.codes_index_new_from_file(str(grib_path), ["shortName"])
-    eccodes.codes_index_write(idx, str(index_path))
-    eccodes.codes_index_release(idx)
+def _scan_messages(grib_path: Path) -> list[GribMessage]:
+    """Scan a GRIB file and return byte offsets for each message."""
+    messages = []
+    with open(grib_path, "rb") as f:
+        while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
+            try:
+                param = eccodes.codes_get(msgid, "shortName")
+                offset = int(eccodes.codes_get(msgid, "offset"))
+                try:
+                    member = eccodes.codes_get(msgid, "number")
+                except eccodes.KeyValueNotFoundError:
+                    member = 0
+                messages.append(GribMessage(param=param, member=member, offset=offset))
+            finally:
+                eccodes.codes_release(msgid)
+    return messages
 
 
 def _reencode_grib(src: Path, dst: Path):
@@ -144,10 +154,10 @@ class Ingester:
             finally:
                 tmp.unlink(missing_ok=True)
 
-        _build_index(target)
+        messages = _scan_messages(target)
 
         self.store.register_grib(
-            job.run, job.step, job.member_type, target, job.params,
+            job.run, job.step, job.member_type, target, messages,
         )
         log.info("Registered %s", job.ref.label)
 

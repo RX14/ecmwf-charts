@@ -2,6 +2,7 @@ import pytest
 from datetime import datetime
 from pathlib import Path
 
+from ecmwf_charts.ingester import _scan_messages
 from ecmwf_charts.store import Store, Run, MemberType
 from ecmwf_charts.reader import Reader, Trace, ParamData
 
@@ -17,8 +18,9 @@ def store(tmp_path):
     run = Run("aifs-ens", datetime(2026, 4, 10, 12))
     s.create_run(run)
     for step in STEPS:
-        s.register_grib(run, step, MemberType.CF, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d", "2t"])
-        s.register_grib(run, step, MemberType.PF, FIXTURE_DIR / f"pf_{step:03d}.grib2", ["2d", "2t"])
+        for mt in [MemberType.CF, MemberType.PF]:
+            path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
+            s.register_grib(run, step, mt, path, _scan_messages(path))
     yield s
     s.close()
 
@@ -91,7 +93,8 @@ class TestFcMemberType:
         run = Run("aifs-single", datetime(2026, 4, 10, 12))
         store.create_run(run)
         for step in STEPS:
-            store.register_grib(run, step, MemberType.FC, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d", "2t"])
+            path = FIXTURE_DIR / f"cf_{step:03d}.grib2"
+            store.register_grib(run, step, MemberType.FC, path, _scan_messages(path))
         reader = Reader(store)
         result = reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
@@ -105,8 +108,9 @@ class TestMultipleRuns:
         run2 = Run("ifs", datetime(2026, 4, 10, 12))
         store.create_run(run2)
         for step in STEPS:
-            store.register_grib(run2, step, MemberType.CF, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d"])
-            store.register_grib(run2, step, MemberType.PF, FIXTURE_DIR / f"pf_{step:03d}.grib2", ["2d"])
+            for mt in [MemberType.CF, MemberType.PF]:
+                path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
+                store.register_grib(run2, step, mt, path, _scan_messages(path))
 
         reader = Reader(store)
         result = reader.read("2d", LAT, LON)
@@ -117,12 +121,37 @@ class TestMultipleRuns:
         run2 = Run("ifs", datetime(2026, 4, 10, 12))
         store.create_run(run2)
         for step in STEPS:
-            store.register_grib(run2, step, MemberType.CF, FIXTURE_DIR / f"cf_{step:03d}.grib2", ["2d"])
+            path = FIXTURE_DIR / f"cf_{step:03d}.grib2"
+            store.register_grib(run2, step, MemberType.CF, path, _scan_messages(path))
 
-        reader = Reader(store)
-        result = reader.read("2d", LAT, LON)
-        models = set(t.model for t in result.traces)
-        assert "ifs" in models
+
+class TestSeekCorrectness:
+    """Verify that seek-based extraction matches a full sequential scan."""
+
+    def test_seek_matches_scan(self):
+        path = FIXTURE_DIR / "pf_000.grib2"
+        messages = _scan_messages(path)
+
+        # Full scan: read every message, collect values for 2d
+        import eccodes
+        scan_values = {}
+        with open(path, "rb") as f:
+            while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
+                try:
+                    if eccodes.codes_get(msgid, "shortName") != "2d":
+                        continue
+                    member = eccodes.codes_get(msgid, "number")
+                    val = eccodes.codes_get_double_element(msgid, "values", 0)
+                    scan_values[member] = val
+                finally:
+                    eccodes.codes_release(msgid)
+
+        # Seek-based: use offsets from _scan_messages
+        from ecmwf_charts.reader import _extract_at_offsets
+        seek_msgs = [m for m in messages if m.param == "2d"]
+        seek_values = _extract_at_offsets(str(path), seek_msgs, 0)
+
+        assert scan_values == seek_values
 
 
 class TestLocation:

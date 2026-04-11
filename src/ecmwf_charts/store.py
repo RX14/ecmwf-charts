@@ -15,19 +15,21 @@ Run: A single model forecast run (e.g. AIFS ENS 2026-04-10 12z).
 
 GribFile: A single downloaded GRIB file within a run.
      Each file covers one forecast step and one member type (cf or pf),
-     but may contain multiple parameters (batched for download efficiency).
+     containing multiple parameters and members.
      Existence means the file is downloaded, re-encoded, and ready to read.
+
+GribMessage: Byte offset of a single GRIB message within a file.
+     Keyed by (file identity + param + member). The reader uses these
+     offsets to seek directly to the messages it needs.
 
 Design notes
 ------------
 - SQLite with WAL mode — safe for concurrent reads while the ingester writes.
 - GRIB files are the source of truth for weather data; the DB is just an index.
   If the DB is lost, it can be rebuilt by scanning the GRIB directory.
-- Params are stored as a JSON list. The param filter uses json_each for exact matching.
 - Retention is handled by delete_runs_before, which removes both DB rows and files.
 """
 
-import json
 import sqlite3
 import enum
 from dataclasses import dataclass
@@ -58,7 +60,21 @@ class GribFile:
     step: int
     member_type: MemberType
     file_path: Path
-    params: list[str]
+
+
+@dataclass
+class GribMessage:
+    param: str
+    member: int
+    offset: int
+
+
+@dataclass
+class FileMessages:
+    file_path: Path
+    step: int
+    member_type: MemberType
+    messages: list[GribMessage]
 
 
 class Store:
@@ -86,10 +102,26 @@ class Store:
                 step INTEGER NOT NULL,
                 member_type TEXT NOT NULL,
                 file_path TEXT NOT NULL,
-                params TEXT NOT NULL,
                 PRIMARY KEY (model, init_time, step, member_type),
                 FOREIGN KEY (model, init_time) REFERENCES runs(model, init_time)
             )
+        """)
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS grib_messages (
+                model TEXT NOT NULL,
+                init_time TEXT NOT NULL,
+                step INTEGER NOT NULL,
+                member_type TEXT NOT NULL,
+                param TEXT NOT NULL,
+                member INTEGER NOT NULL,
+                offset INTEGER NOT NULL,
+                FOREIGN KEY (model, init_time, step, member_type)
+                    REFERENCES grib_files(model, init_time, step, member_type)
+            )
+        """)
+        self._conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_grib_messages_lookup
+            ON grib_messages (model, init_time, step, member_type, param)
         """)
         self._conn.commit()
 
@@ -108,14 +140,25 @@ class Store:
         step: int,
         member_type: MemberType,
         file_path: Path,
-        params: list[str],
+        messages: list[GribMessage],
     ):
+        file_key = (*run._key, step, member_type.value)
         self._conn.execute(
             """INSERT OR REPLACE INTO grib_files
-               (model, init_time, step, member_type, file_path, params)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (*run._key, step, member_type.value, str(file_path),
-             json.dumps(params)),
+               (model, init_time, step, member_type, file_path)
+               VALUES (?, ?, ?, ?, ?)""",
+            (*file_key, str(file_path)),
+        )
+        self._conn.execute(
+            """DELETE FROM grib_messages
+               WHERE model = ? AND init_time = ? AND step = ? AND member_type = ?""",
+            file_key,
+        )
+        self._conn.executemany(
+            """INSERT INTO grib_messages
+               (model, init_time, step, member_type, param, member, offset)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            [(*file_key, m.param, m.member, m.offset) for m in messages],
         )
         self._conn.commit()
 
@@ -134,6 +177,9 @@ class Store:
                 p = Path(f["file_path"])
                 if p.exists():
                     p.unlink()
+            self._conn.execute(
+                "DELETE FROM grib_messages WHERE model = ? AND init_time = ?", key,
+            )
             self._conn.execute(
                 "DELETE FROM grib_files WHERE model = ? AND init_time = ?", key,
             )
@@ -184,7 +230,14 @@ class Store:
         args: list = [*run._key]
 
         if param:
-            query += " AND EXISTS (SELECT 1 FROM json_each(params) WHERE value = ?)"
+            query += """ AND EXISTS (
+                SELECT 1 FROM grib_messages m
+                WHERE m.model = grib_files.model
+                  AND m.init_time = grib_files.init_time
+                  AND m.step = grib_files.step
+                  AND m.member_type = grib_files.member_type
+                  AND m.param = ?
+            )"""
             args.append(param)
 
         if steps:
@@ -204,10 +257,55 @@ class Store:
                 step=r["step"],
                 member_type=MemberType(r["member_type"]),
                 file_path=Path(r["file_path"]),
-                params=json.loads(r["params"]),
             )
             for r in rows
         ]
+
+    def get_message_offsets(
+        self,
+        run: Run,
+        step: int,
+        member_type: MemberType,
+        param: str,
+    ) -> list[GribMessage]:
+        rows = self._conn.execute(
+            """SELECT param, member, offset FROM grib_messages
+               WHERE model = ? AND init_time = ? AND step = ? AND member_type = ? AND param = ?""",
+            (*run._key, step, member_type.value, param),
+        ).fetchall()
+        return [GribMessage(param=r["param"], member=r["member"], offset=r["offset"]) for r in rows]
+
+    def get_files_with_messages(self, run: Run, param: str) -> list[FileMessages]:
+        """Get all GRIB files for a run+param with their message offsets.
+
+        Returns one FileMessages per file, ordered by step then member_type.
+        Single query — replaces the per-step get_grib_files + get_message_offsets pattern.
+        """
+        rows = self._conn.execute(
+            """SELECT f.file_path, f.step, f.member_type, m.member, m.offset
+               FROM grib_files f
+               JOIN grib_messages m USING (model, init_time, step, member_type)
+               WHERE f.model = ? AND f.init_time = ? AND m.param = ?
+               ORDER BY f.step, f.member_type, m.member""",
+            (*run._key, param),
+        ).fetchall()
+
+        result: list[FileMessages] = []
+        current_key = None
+        for r in rows:
+            key = (r["file_path"], r["step"], r["member_type"])
+            if key != current_key:
+                result.append(FileMessages(
+                    file_path=Path(r["file_path"]),
+                    step=r["step"],
+                    member_type=MemberType(r["member_type"]),
+                    messages=[],
+                ))
+                current_key = key
+            result[-1].messages.append(GribMessage(
+                param=param, member=r["member"], offset=r["offset"],
+            ))
+        return result
 
     def get_available_steps(self, run: Run) -> list[int]:
         rows = self._conn.execute(

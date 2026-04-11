@@ -63,6 +63,29 @@ def _drain(ingester):
     ingester._queue.join()
 
 
+class TestScanMessages:
+    def test_cf_fixture(self):
+        """CF fixture has 2 params (2d, 2t), 1 member each."""
+        from ecmwf_charts.ingester import _scan_messages
+        msgs = _scan_messages(FIXTURES / "cf_000.grib2")
+        params = sorted(set(m.param for m in msgs))
+        assert params == ["2d", "2t"]
+        assert all(m.member == 0 for m in msgs)
+        assert all(m.offset >= 0 for m in msgs)
+        # Offsets should be distinct
+        assert len(set(m.offset for m in msgs)) == len(msgs)
+
+    def test_pf_fixture(self):
+        """PF fixture has 2 params × 3 members = 6 messages."""
+        from ecmwf_charts.ingester import _scan_messages
+        msgs = _scan_messages(FIXTURES / "pf_000.grib2")
+        params = sorted(set(m.param for m in msgs))
+        assert params == ["2d", "2t"]
+        members = sorted(set(m.member for m in msgs))
+        assert members == [1, 2, 3]
+        assert len(msgs) == 6  # 2 params × 3 members
+
+
 class TestIngester:
     def test_downloads_and_registers(self, store, ingester):
         run = make_run()
@@ -76,7 +99,6 @@ class TestIngester:
         assert len(files) == 1
         assert files[0].step == 24
         assert files[0].member_type == MemberType.CF
-        assert files[0].params == ["2t", "2d"]
         assert files[0].file_path.exists()
 
         # Source fixture is CCSDS (not already grid_simple)
@@ -91,8 +113,11 @@ class TestIngester:
             assert eccodes.codes_get(msgid, "packingType") == "grid_simple"
             eccodes.codes_release(msgid)
 
-        # Index built alongside
-        assert files[0].file_path.with_suffix(".gidx").exists()
+        # Message offsets registered
+        msgs = store.get_message_offsets(run, 24, MemberType.CF, "2t")
+        assert len(msgs) == 1
+        msgs = store.get_message_offsets(run, 24, MemberType.CF, "2d")
+        assert len(msgs) == 1
 
     def test_file_path_convention(self, store, ingester):
         run = make_run()

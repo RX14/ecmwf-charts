@@ -10,6 +10,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from ecmwf_charts.api import make_app
+from ecmwf_charts.ingester import _scan_messages
 from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
@@ -23,7 +24,7 @@ def store(tmp_path):
     for step in [0, 6, 12]:
         for mt in [MemberType.CF, MemberType.PF]:
             grib = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
-            s.register_grib(RUN, step, mt, grib, ["2d", "2t"])
+            s.register_grib(RUN, step, mt, grib, _scan_messages(grib))
     return s
 
 
