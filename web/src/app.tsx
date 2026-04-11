@@ -1,18 +1,28 @@
 import { useReducer, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Chart } from './chart.js'
-import { PARAMS } from './types.js'
+import { MODELS, PARAMS } from './types.js'
 import type { RunInfo, ParamData } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
 const LAT = 52.5257
 const LON = 13.5697
 
+function groupForLabel(label: string) {
+  return MODELS.find(g => g.label === label)!
+}
+
+function initTimesForGroup(runs: RunInfo[], label: string): string[] {
+  const models = new Set(groupForLabel(label).apiModels)
+  const times = runs.filter(r => models.has(r.model)).map(r => r.init_time)
+  return [...new Set(times)].sort().reverse()
+}
+
 interface Prev { model: string; initTime: string; data: ParamData | null }
 
 interface State {
   runs: RunInfo[]
-  model: string
+  model: string       // display label: "AIFS" or "IFS"
   initTime: string
   param: string
   data: ParamData | null
@@ -31,31 +41,28 @@ type Action =
   | { type: 'DATA_LOADED'; data: ParamData }
   | { type: 'ERROR'; error: string }
 
-function latestForModel(runs: RunInfo[], model: string): string {
-  const r = runs.find(r => r.model === model)
-  return r ? r.init_time : ''
-}
-
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'RUNS_LOADED': {
-      const models = [...new Set(action.runs.map(r => r.model))]
-      const model = models.includes('aifs-ens') ? 'aifs-ens' : (models[0] ?? '')
+      const model = 'AIFS'
+      const times = initTimesForGroup(action.runs, model)
       return {
         ...state,
         runs: action.runs,
         model,
-        initTime: latestForModel(action.runs, model),
+        initTime: times[0] ?? '',
       }
     }
-    case 'SELECT_MODEL':
+    case 'SELECT_MODEL': {
+      const times = initTimesForGroup(state.runs, action.model)
       return {
         ...state,
         prev: { model: state.model, initTime: state.initTime, data: state.data },
         model: action.model,
-        initTime: latestForModel(state.runs, action.model),
+        initTime: times[0] ?? '',
         data: null,
       }
+    }
     case 'SELECT_INIT_TIME':
       return {
         ...state,
@@ -103,12 +110,14 @@ function App() {
 
   useEffect(() => {
     if (!state.model || !state.initTime || !state.param) return
-    if (state.data) return // already loaded (e.g. from toggle)
+    if (state.data) return
     dispatch({ type: 'FETCH_START' })
 
+    const group = groupForLabel(state.model)
     const controller = new AbortController()
     const q = new URLSearchParams({
-      model: state.model, init_time: state.initTime,
+      model: group.apiModels.join(','),
+      init_time: state.initTime,
       param: state.param, lat: String(LAT), lon: String(LON),
     })
     fetch(`${API}/traces?${q}`, { signal: controller.signal })
@@ -121,8 +130,7 @@ function App() {
     return () => controller.abort()
   }, [state.model, state.initTime, state.param])
 
-  const models = [...new Set(state.runs.map(r => r.model))]
-  const initTimes = state.runs.filter(r => r.model === state.model).map(r => r.init_time)
+  const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = PARAMS.find(p => p.key === state.param)!
   const showToggle = state.prev &&
     (state.prev.model !== state.model || state.prev.initTime !== state.initTime)
@@ -154,7 +162,7 @@ function App() {
           value={state.model}
           onChange={e => dispatch({ type: 'SELECT_MODEL', model: e.target.value })}
         >
-          {models.map(m => <option key={m} value={m}>{m}</option>)}
+          {MODELS.map(g => <option key={g.label} value={g.label}>{g.label}</option>)}
         </select>
         <select
           value={state.initTime}

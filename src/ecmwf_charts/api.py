@@ -45,8 +45,8 @@ def make_app(store: Store) -> Starlette:
         except (KeyError, ValueError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
-        run = Run(model=model, init_time=init_time)
-        data = reader.read(param, lat, lon, runs=[run])
+        runs = [Run(model=m.strip(), init_time=init_time) for m in model.split(",")]
+        data = reader.read(param, lat, lon, runs=runs)
         return JSONResponse(asdict(data))
 
     web_dir = Path(__file__).resolve().parent.parent.parent / "web"

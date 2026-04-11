@@ -88,7 +88,6 @@ export function Chart({ data, config, compareData }: {
   useEffect(() => {
     if (!chartRef.current || !data.traces.length) return
 
-    const initTime = new Date(data.traces[0].init_time + 'Z').getTime()
     const isBar = config.chartType === 'bar'
     const lock = compareData?.traces.length
 
@@ -99,8 +98,9 @@ export function Chart({ data, config, compareData }: {
     // Compute x extent for night bands
     let xMin = Infinity, xMax = -Infinity
     for (const t of data.traces) {
+      const tInit = new Date(t.init_time + 'Z').getTime()
       for (const s of t.steps) {
-        const x = initTime + s * 3600_000
+        const x = tInit + s * 3600_000
         if (x < xMin) xMin = x
         if (x > xMax) xMax = x
       }
@@ -108,15 +108,21 @@ export function Chart({ data, config, compareData }: {
     const nights = nightBands(range?.xMin ?? xMin, range?.xMax ?? xMax)
 
     const series: echarts.SeriesOption[] = data.traces.map(trace => {
-      const isCF = trace.member_type === 'cf' || trace.member_type === 'fc'
+      const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
+      const isSingle = trace.model === 'aifs-single'
       const vals = isBar ? deaccumulate(trace.values) : trace.values
-      const points = trace.steps.map((s, i) => [initTime + s * 3600_000, vals[i]])
+      const traceInit = new Date(trace.init_time + 'Z').getTime()
+      const points = trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]])
 
-      if (isBar && isCF) {
+      // Colors: CF = red, FC (aifs-single) = green, PF/EF = light blue
+      const boldColor = isSingle ? '#16a34a' : '#ff6b6b'
+      const thinColor = 'rgba(70, 120, 220, 0.37)'
+
+      if (isBar && isBold) {
         return {
           type: 'bar' as const,
           data: points,
-          itemStyle: { color: 'rgba(100, 149, 237, 0.6)' },
+          itemStyle: { color: isSingle ? 'rgba(22, 163, 74, 0.6)' : 'rgba(100, 149, 237, 0.6)' },
           barWidth: '60%',
           z: 5,
         }
@@ -126,13 +132,13 @@ export function Chart({ data, config, compareData }: {
         type: 'line' as const,
         data: points,
         lineStyle: {
-          width: isCF ? 2.5 : 0.8,
-          color: isCF ? '#ff6b6b' : 'rgba(70, 120, 220, 0.37)',
+          width: isBold ? 2.5 : 0.8,
+          color: isBold ? boldColor : thinColor,
         },
-        itemStyle: { color: isCF ? '#ff6b6b' : 'rgba(70, 120, 220, 0.37)' },
+        itemStyle: { color: isBold ? boldColor : thinColor },
         showSymbol: false,
-        z: isCF ? 10 : 1,
-        silent: !isCF,
+        z: isBold ? 10 : 1,
+        silent: !isBold,
       }
     })
 
@@ -149,8 +155,8 @@ export function Chart({ data, config, compareData }: {
       } as echarts.SeriesOption)
     }
 
-    const model = data.traces[0]?.model ?? ''
-    const ms = MODEL_STYLE[model] ?? { label: model, color: '#888' }
+    const models = [...new Set(data.traces.map(t => t.model))]
+    const ms = MODEL_STYLE[models[0]] ?? { label: models[0], color: '#888' }
 
     chartRef.current.setOption({
       animation: false,

@@ -26,6 +26,16 @@ export interface ParamConfig {
   chartType: 'line' | 'bar'
 }
 
+export interface ModelGroup {
+  label: string
+  apiModels: string[]
+}
+
+export const MODELS: ModelGroup[] = [
+  { label: 'AIFS', apiModels: ['aifs-ens', 'aifs-single'] },
+  { label: 'IFS', apiModels: ['ifs'] },
+]
+
 export const PARAMS: ParamConfig[] = [
   { key: '2t', label: '2m Temperature', chartType: 'line' },
   { key: '2d', label: '2m Dewpoint', chartType: 'line' },
