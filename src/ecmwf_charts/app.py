@@ -6,6 +6,7 @@ The store is the shared state between them.
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from ecmwf_charts.ingester import Ingester
@@ -14,7 +15,6 @@ from ecmwf_charts.store import Store
 
 log = logging.getLogger(__name__)
 
-DATA_DIR = Path("data")
 CONFIGS = [AIFS_ENS]
 
 
@@ -26,7 +26,8 @@ async def main():
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
-    store = Store(DATA_DIR / "index.db", DATA_DIR / "grib")
+    data_dir = Path(os.environ.get("ECMWF_DATA_DIR", "data"))
+    store = Store(data_dir / "index.db", data_dir / "grib")
     ingester = Ingester(store)
     await ingester.start()
 
