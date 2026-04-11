@@ -43,16 +43,26 @@ class ProductConfig:
     params: list[str]
     steps: list[int] | dict[int, list[int]]  # plain list or keyed by run hour
     run_hours: list[int]
-    earliest_release_minutes: int   # init time → sleep until this, then start polling
+    earliest_release_minutes: int | dict[int, int]  # init time → sleep until this, then start polling
     initial_detect_interval_seconds: int  # starting interval, doubles until detect_interval_seconds
     detect_interval_seconds: int          # max polling interval during detect phase
-    stream: str = "enfo"
-    member_types: list[str] = field(default_factory=lambda: ["cf", "pf"])
+    stream: str | dict[int, str]
+    member_types: list[str]
 
     def steps_for(self, hour: int) -> list[int]:
         if isinstance(self.steps, dict):
             return self.steps[hour]
         return self.steps
+
+    def stream_for(self, hour: int) -> str:
+        if isinstance(self.stream, dict):
+            return self.stream[hour]
+        return self.stream
+
+    def release_minutes_for(self, hour: int) -> int:
+        if isinstance(self.earliest_release_minutes, dict):
+            return self.earliest_release_minutes[hour]
+        return self.earliest_release_minutes
 
 
 AIFS_ENS = ProductConfig(
@@ -63,6 +73,8 @@ AIFS_ENS = ProductConfig(
     earliest_release_minutes=330,       # 5h30m
     initial_detect_interval_seconds=300, # flat 5 min — data arrives unpredictably
     detect_interval_seconds=300,
+    stream="enfo",
+    member_types=["cf", "pf"],
 )
 
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
@@ -74,10 +86,24 @@ IFS_ENS = ProductConfig(
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
            12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=460,       # 7h40m
-    initial_detect_interval_seconds=30,  # fast poll, release time is predictable
+    earliest_release_minutes={0: 454, 6: 424, 12: 454, 18: 424},
+    initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
+    stream="enfo",
     member_types=["ef"],
+)
+
+IFS_SINGLE = ProductConfig(
+    model="ifs",
+    params=["2t", "2d", "10u", "10v", "tp", "tcc"],
+    steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
+           12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes={0: 454, 6: 387, 12: 454, 18: 387},
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    stream={0: "oper", 6: "scda", 12: "oper", 18: "scda"},
+    member_types=["fc"],
 )
 
 AIFS_SINGLE = ProductConfig(
@@ -95,26 +121,24 @@ AIFS_SINGLE = ProductConfig(
 
 # -- Pure scheduling functions --
 
-def startup_init_time(
-    now: datetime, run_hours: list[int], earliest_release_minutes: int,
-) -> datetime:
+def startup_init_time(now: datetime, config: ProductConfig) -> datetime:
     """Latest init time whose earliest release time is in the past.
 
     Checks today and yesterday to handle runs whose release time
     crosses midnight (e.g. 18z run releases at 00:40 next day).
     """
-    delay = timedelta(minutes=earliest_release_minutes)
-    hours = sorted(run_hours, reverse=True)
+    hours = sorted(config.run_hours, reverse=True)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
     for day in [today, today - timedelta(days=1)]:
         for h in hours:
             init = day.replace(hour=h)
+            delay = timedelta(minutes=config.release_minutes_for(h))
             if init + delay <= now:
                 return init
 
     # Nothing released yet — return the next future run
-    return next_scheduled(today - timedelta(days=1), run_hours)
+    return next_scheduled(today - timedelta(days=1), config.run_hours)
 
 
 def next_scheduled(current_init: datetime, run_hours: list[int]) -> datetime:
@@ -128,12 +152,10 @@ def next_scheduled(current_init: datetime, run_hours: list[int]) -> datetime:
     ) + timedelta(days=1)
 
 
-def deadline_for(
-    init_time: datetime, run_hours: list[int], earliest_release_minutes: int,
-) -> datetime:
+def deadline_for(init_time: datetime, config: ProductConfig) -> datetime:
     """Next run's earliest release time — the hard deadline for this run."""
-    nxt = next_scheduled(init_time, run_hours)
-    return nxt + timedelta(minutes=earliest_release_minutes)
+    nxt = next_scheduled(init_time, config.run_hours)
+    return nxt + timedelta(minutes=config.release_minutes_for(nxt.hour))
 
 
 def build_url(
@@ -141,7 +163,7 @@ def build_url(
 ) -> str:
     """Construct the ECMWF data URL for a GRIB file."""
     return GribRef(
-        model=config.model, stream=config.stream,
+        model=config.model, stream=config.stream_for(init_time.hour),
         init_time=init_time, step=step, member_type=url_type,
     ).url
 
@@ -171,9 +193,7 @@ class Scheduler:
 
     async def run(self):
         stop = asyncio.Event()
-        init_time = startup_init_time(
-            self.clock(), self.config.run_hours, self.config.earliest_release_minutes,
-        )
+        init_time = startup_init_time(self.clock(), self.config)
 
         while True:
             try:
@@ -187,8 +207,8 @@ class Scheduler:
 
     async def _process_run(self, init_time: datetime, stop: asyncio.Event):
         run = Run(model=self.config.model, init_time=init_time)
-        dl = deadline_for(init_time, self.config.run_hours, self.config.earliest_release_minutes)
-        earliest = init_time + timedelta(minutes=self.config.earliest_release_minutes)
+        dl = deadline_for(init_time, self.config)
+        earliest = init_time + timedelta(minutes=self.config.release_minutes_for(init_time.hour))
 
         # Sleep until earliest possible release
         if not await self._sleep_until(earliest, stop):
@@ -241,7 +261,7 @@ class Scheduler:
             if mt_name in existing_types:
                 continue
             ref = GribRef(
-                model=self.config.model, stream=self.config.stream,
+                model=self.config.model, stream=self.config.stream_for(run.init_time.hour),
                 init_time=run.init_time, step=step, member_type=mt_name,
             )
             status = await self._head(ref.url)

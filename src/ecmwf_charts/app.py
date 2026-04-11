@@ -14,12 +14,12 @@ import uvicorn
 
 from ecmwf_charts.api import make_app
 from ecmwf_charts.ingester import Ingester
-from ecmwf_charts.scheduler import AIFS_ENS, AIFS_SINGLE, IFS_ENS, Scheduler
+from ecmwf_charts.scheduler import AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, Scheduler
 from ecmwf_charts.store import Store
 
 log = logging.getLogger(__name__)
 
-CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS]
+CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE]
 API_PORT = 8000
 
 

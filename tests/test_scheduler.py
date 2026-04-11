@@ -38,43 +38,43 @@ class TestStartupInitTime:
     def test_morning_picks_previous_day_18z(self):
         # 00:30 UTC — yesterday 18z earliest release = 23:00 yesterday, past
         now = dt(hour=0, minute=30)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=9, hour=18)
 
     def test_after_00z_release(self):
         # 06:00 UTC — 00z earliest release at 05:00
         now = dt(hour=6)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=0)
 
     def test_after_06z_release(self):
         # 12:00 UTC — 06z earliest release at 11:00
         now = dt(hour=12)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=6)
 
     def test_after_12z_release(self):
         # 18:00 UTC — 12z earliest release at 17:00
         now = dt(hour=18)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=12)
 
     def test_after_18z_release(self):
         # 00:30 next day — 18z earliest release at 23:00
         now = dt(day=11, hour=0, minute=30)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=10, hour=18)
 
     def test_exactly_at_release_time(self):
         # 05:00 exactly — 00z just released
         now = dt(hour=5)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=0)
 
     def test_just_before_release(self):
         # 04:59 — 00z not released yet, falls back to yesterday 18z
         now = dt(hour=4, minute=59)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=9, hour=18)
 
     def test_nothing_released_returns_next_future(self):
@@ -82,7 +82,7 @@ class TestStartupInitTime:
         # 22:59 on day 9 < 23:00 → not released
         # Yesterday 12z release = day 9 17:00 → released
         now = dt(day=9, hour=22, minute=59)
-        result = startup_init_time(now, HOURS, DELAY)
+        result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=9, hour=12)
 
 
@@ -107,12 +107,12 @@ class TestNextScheduled:
 class TestDeadlineFor:
     def test_00z_deadline_is_06z_release(self):
         # 06z earliest release = 06:00 + 5h = 11:00
-        result = deadline_for(dt(hour=0), HOURS, DELAY)
+        result = deadline_for(dt(hour=0), make_config(run_hours=HOURS))
         assert result == dt(hour=11)
 
     def test_18z_deadline_wraps_to_next_day(self):
         # Next run is 00z next day, earliest release = 00:00+1d + 5h = 05:00+1d
-        result = deadline_for(dt(hour=18), HOURS, DELAY)
+        result = deadline_for(dt(hour=18), make_config(run_hours=HOURS))
         assert result == dt(day=11, hour=5)
 
 
