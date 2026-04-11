@@ -27,6 +27,14 @@ RETRY = Retry(
 )
 
 
+def _build_index(grib_path: Path):
+    """Build an eccodes index file alongside the GRIB for fast param lookups."""
+    index_path = grib_path.with_suffix(".gidx")
+    idx = eccodes.codes_index_new_from_file(str(grib_path), ["shortName"])
+    eccodes.codes_index_write(idx, str(index_path))
+    eccodes.codes_index_release(idx)
+
+
 def _reencode_grib(src: Path, dst: Path):
     """Re-encode all messages from CCSDS to grid_simple packing.
 
@@ -108,6 +116,8 @@ class Ingester:
             _reencode_grib(tmp, target)
         finally:
             tmp.unlink(missing_ok=True)
+
+        _build_index(target)
 
         self.store.register_grib(
             job.run, job.step, job.member_type, target, job.params,

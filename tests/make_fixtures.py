@@ -91,6 +91,17 @@ def main():
     reencode_to_ccsds(FIXTURE_DIR / "cf_000.grib2", ccsds_path)
     print(f"wrote {ccsds_path} ({ccsds_path.stat().st_size} bytes)")
 
+    # eccodes indexes for steps 0 and 6 only — step 12 left without
+    # so tests exercise both the index path and the scan path
+    for step in [0, 6]:
+        for typ in ["cf", "pf"]:
+            grib = FIXTURE_DIR / f"{typ}_{step:03d}.grib2"
+            gidx = grib.with_suffix(".gidx")
+            idx = eccodes.codes_index_new_from_file(str(grib), ["shortName"])
+            eccodes.codes_index_write(idx, str(gidx))
+            eccodes.codes_index_release(idx)
+            print(f"wrote {gidx} ({gidx.stat().st_size} bytes)")
+
 
 if __name__ == "__main__":
     main()

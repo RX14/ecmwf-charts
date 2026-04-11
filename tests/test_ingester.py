@@ -15,7 +15,7 @@ import pytest_asyncio
 import eccodes
 
 from ecmwf_charts.downloader import GribRef
-from ecmwf_charts.ingester import DownloadJob, Ingester, _reencode_grib
+from ecmwf_charts.ingester import DownloadJob, Ingester
 from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -48,22 +48,15 @@ async def ingester(store):
     await ing.stop()
 
 
-async def fake_download_step(http, url, params, target):
-    """Write fake grib data to the target path."""
-    target.write_bytes(b"fake grib data")
-
-
-def fake_reencode(src, dst):
-    """Copy src to dst (skip real GRIB re-encoding in tests)."""
-    dst.write_bytes(src.read_bytes())
+async def fake_download_step(http, ref, params, target):
+    """Copy a real CCSDS fixture as if we downloaded it."""
+    import shutil
+    shutil.copy(FIXTURES / "cf_000_ccsds.grib2", target)
 
 
 def _patch_download():
-    """Patch both download_step and _reencode_grib for tests."""
-    return (
-        patch("ecmwf_charts.ingester.download_step", side_effect=fake_download_step),
-        patch("ecmwf_charts.ingester._reencode_grib", side_effect=fake_reencode),
-    )
+    """Patch only download_step — reencode and index run for real."""
+    return patch("ecmwf_charts.ingester.download_step", side_effect=fake_download_step)
 
 
 @pytest.mark.asyncio
@@ -72,8 +65,7 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_dl, p_reencode = _patch_download()
-        with p_dl, p_reencode:
+        with _patch_download():
             await ingester.submit(make_job(run, step=24, params=["2t", "2d"]))
             await ingester.queue.join()
 
@@ -84,12 +76,26 @@ class TestIngester:
         assert files[0].params == ["2t", "2d"]
         assert files[0].file_path.exists()
 
+        # Source fixture is CCSDS (not already grid_simple)
+        with open(FIXTURES / "cf_000_ccsds.grib2", "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            assert eccodes.codes_get(msgid, "packingType") == "grid_ccsds"
+            eccodes.codes_release(msgid)
+
+        # Re-encoded to grid_simple
+        with open(files[0].file_path, "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            assert eccodes.codes_get(msgid, "packingType") == "grid_simple"
+            eccodes.codes_release(msgid)
+
+        # Index built alongside
+        assert files[0].file_path.with_suffix(".gidx").exists()
+
     async def test_file_path_convention(self, store, ingester):
         run = make_run()
         store.create_run(run)
 
-        p_dl, p_reencode = _patch_download()
-        with p_dl, p_reencode:
+        with _patch_download():
             await ingester.submit(make_job(run, step=6, member_type=MemberType.PF, params=["2t"]))
             await ingester.queue.join()
 
@@ -101,8 +107,7 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_dl, p_reencode = _patch_download()
-        with p_dl, p_reencode:
+        with _patch_download():
             await ingester.submit(make_job(run, step=0, params=["2t"]))
             await ingester.queue.join()
 
@@ -114,8 +119,7 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        p_dl, p_reencode = _patch_download()
-        with p_dl, p_reencode:
+        with _patch_download():
             for step in [0, 6, 12]:
                 for mt in [MemberType.CF, MemberType.PF]:
                     await ingester.submit(make_job(run, step=step, member_type=mt, params=["2t"]))
@@ -128,18 +132,14 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        with (
-            patch("ecmwf_charts.ingester.download_step", side_effect=ConnectionError("down")),
-            patch("ecmwf_charts.ingester._reencode_grib", side_effect=fake_reencode),
-        ):
+        with patch("ecmwf_charts.ingester.download_step", side_effect=ConnectionError("down")):
             await ingester.submit(make_job(run, step=0, params=["2t"]))
             await ingester.queue.join()
 
         # Nothing registered, but worker survives for next job
         assert store.get_grib_files(run, steps=[0]) == []
 
-        p_dl, p_reencode = _patch_download()
-        with p_dl, p_reencode:
+        with _patch_download():
             await ingester.submit(make_job(run, step=6, params=["2t"]))
             await ingester.queue.join()
 
@@ -150,10 +150,7 @@ class TestIngester:
         store.create_run(run)
 
         mock_dl = AsyncMock(side_effect=fake_download_step)
-        with (
-            patch("ecmwf_charts.ingester.download_step", mock_dl),
-            patch("ecmwf_charts.ingester._reencode_grib", side_effect=fake_reencode),
-        ):
+        with patch("ecmwf_charts.ingester.download_step", mock_dl):
             await ingester.submit(make_job(run, step=24, params=["2t", "tp"]))
             await ingester.queue.join()
 
@@ -175,8 +172,7 @@ class TestIngester:
         assert target.exists()
         assert store.get_grib_files(run, steps=[0]) == []
 
-        p_dl, p_reencode = _patch_download()
-        with p_dl, p_reencode:
+        with _patch_download():
             await ingester.submit(make_job(run, step=0, params=["2t"]))
             await ingester.queue.join()
 
@@ -186,70 +182,3 @@ class TestIngester:
         files = store.get_grib_files(run, steps=[0])
         assert len(files) == 1
         assert files[0].file_path.exists()
-
-
-class TestReencodeGrib:
-    """Test GRIB re-encoding using a CCSDS-packed fixture."""
-
-    CCSDS_FIXTURE = FIXTURES / "cf_000_ccsds.grib2"
-
-    def test_fixture_is_ccsds(self):
-        """Verify the test fixture is actually CCSDS-encoded."""
-        with open(self.CCSDS_FIXTURE, "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            try:
-                assert eccodes.codes_get(msgid, "packingType") == "grid_ccsds"
-            finally:
-                eccodes.codes_release(msgid)
-
-    def test_converts_to_grid_simple(self, tmp_path):
-        dst = tmp_path / "reencoded.grib2"
-
-        # Verify source is NOT grid_simple (so the test is meaningful)
-        with open(self.CCSDS_FIXTURE, "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            assert eccodes.codes_get(msgid, "packingType") != "grid_simple"
-            eccodes.codes_release(msgid)
-
-        _reencode_grib(self.CCSDS_FIXTURE, dst)
-
-        with open(dst, "rb") as f:
-            while True:
-                msgid = eccodes.codes_grib_new_from_file(f)
-                if msgid is None:
-                    break
-                try:
-                    assert eccodes.codes_get(msgid, "packingType") == "grid_simple"
-                    assert eccodes.codes_get(msgid, "bitsPerValue") == 12
-                finally:
-                    eccodes.codes_release(msgid)
-
-    def test_preserves_message_count(self, tmp_path):
-        dst = tmp_path / "reencoded.grib2"
-
-        def count_messages(path):
-            n = 0
-            with open(path, "rb") as f:
-                while eccodes.codes_grib_new_from_file(f) is not None:
-                    n += 1
-            return n
-
-        _reencode_grib(self.CCSDS_FIXTURE, dst)
-        assert count_messages(dst) == count_messages(self.CCSDS_FIXTURE)
-
-    def test_preserves_values(self, tmp_path):
-        dst = tmp_path / "reencoded.grib2"
-        _reencode_grib(self.CCSDS_FIXTURE, dst)
-
-        with open(self.CCSDS_FIXTURE, "rb") as f:
-            orig_msg = eccodes.codes_grib_new_from_file(f)
-            orig_vals = eccodes.codes_get_values(orig_msg)
-            eccodes.codes_release(orig_msg)
-
-        with open(dst, "rb") as f:
-            new_msg = eccodes.codes_grib_new_from_file(f)
-            new_vals = eccodes.codes_get_values(new_msg)
-            eccodes.codes_release(new_msg)
-
-        import numpy as np
-        np.testing.assert_allclose(orig_vals, new_vals, atol=0.1)

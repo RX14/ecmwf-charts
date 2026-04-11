@@ -11,6 +11,7 @@ re-encoding at download time.
 """
 
 from dataclasses import dataclass
+from pathlib import Path
 
 import eccodes
 import numpy as np
@@ -35,8 +36,47 @@ def _find_nearest_index(file_path: str, lat: float, lon: float) -> tuple[int, fl
     return nearest[0]["index"], nearest[0]["lat"], nearest[0]["lon"]
 
 
+def _read_member_value(msgid: int, grid_index: int) -> tuple[int, float]:
+    """Extract member number and point value from an open GRIB handle."""
+    val = eccodes.codes_get_double_element(msgid, "values", grid_index)
+    try:
+        member = eccodes.codes_get(msgid, "number")
+    except eccodes.KeyValueNotFoundError:
+        member = 0
+    return member, val
+
+
 def _extract_values(file_path: str, param: str, grid_index: int) -> dict[int, float]:
-    """Extract one value per member from a GRIB file. Returns {member_number: value}."""
+    """Extract one value per member from a GRIB file. Returns {member_number: value}.
+
+    Uses a persisted .gidx index if available, otherwise scans sequentially.
+    """
+    index_path = Path(file_path).with_suffix(".gidx")
+    if index_path.exists():
+        return _extract_via_index(str(index_path), param, grid_index)
+    return _extract_via_scan(file_path, param, grid_index)
+
+
+def _extract_via_index(index_path: str, param: str, grid_index: int) -> dict[int, float]:
+    values = {}
+    idx = eccodes.codes_index_read(index_path)
+    try:
+        eccodes.codes_index_select(idx, "shortName", param)
+        while True:
+            msgid = eccodes.codes_new_from_index(idx)
+            if msgid is None:
+                break
+            try:
+                member, val = _read_member_value(msgid, grid_index)
+                values[member] = val
+            finally:
+                eccodes.codes_release(msgid)
+    finally:
+        eccodes.codes_index_release(idx)
+    return values
+
+
+def _extract_via_scan(file_path: str, param: str, grid_index: int) -> dict[int, float]:
     values = {}
     with open(file_path, "rb") as f:
         while True:
@@ -46,11 +86,7 @@ def _extract_values(file_path: str, param: str, grid_index: int) -> dict[int, fl
             try:
                 if eccodes.codes_get(msgid, "shortName") != param:
                     continue
-                val = eccodes.codes_get_double_element(msgid, "values", grid_index)
-                try:
-                    member = eccodes.codes_get(msgid, "number")
-                except eccodes.KeyValueNotFoundError:
-                    member = 0
+                member, val = _read_member_value(msgid, grid_index)
                 values[member] = val
             finally:
                 eccodes.codes_release(msgid)
