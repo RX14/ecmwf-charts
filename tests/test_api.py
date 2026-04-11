@@ -25,7 +25,8 @@ def store(tmp_path):
         for mt in [MemberType.CF, MemberType.PF]:
             grib = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
             s.register_grib(RUN, step, mt, grib, _scan_messages(grib))
-    return s
+    yield s
+    s.close()
 
 
 @pytest.fixture

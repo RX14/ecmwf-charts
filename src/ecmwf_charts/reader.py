@@ -10,12 +10,16 @@ Expects GRIB files with grid_simple packing for fast point extraction
 re-encoding at download time.
 """
 
+import logging
+import time
 from dataclasses import dataclass
 
 import eccodes
 import numpy as np
 
 from ecmwf_charts.store import GribMessage, Run, Store
+
+log = logging.getLogger(__name__)
 
 
 # (offset, scale, unit) — result = (raw + offset) * scale
@@ -96,13 +100,20 @@ class Reader:
         actual_lat, actual_lon = lat, lon
 
         for run in runs:
+            t0 = time.perf_counter()
             file_msgs = self._store.get_files_with_messages(run, param)
+            t_db = time.perf_counter() - t0
+
             if not file_msgs:
                 continue
+
+            n_files = len(file_msgs)
+            n_messages = sum(len(fm.messages) for fm in file_msgs)
 
             # (member_type, member_number) -> {step -> value}
             member_data: dict[tuple[str, int], dict[int, float]] = {}
 
+            t1 = time.perf_counter()
             for fm in file_msgs:
                 grid_idx, actual_lat, actual_lon = self._grid_index_for(
                     run.model, str(fm.file_path), lat, lon,
@@ -114,6 +125,15 @@ class Reader:
                     if key not in member_data:
                         member_data[key] = {}
                     member_data[key][fm.step] = (val + offset) * scale
+            t_read = time.perf_counter() - t1
+
+            log.info(
+                "[read] %s %s param=%s: db=%.0fms read=%.0fms "
+                "(%d files, %d messages, %.2fms/msg)",
+                run.model, run.init_time.strftime("%Hz"), param,
+                t_db * 1000, t_read * 1000,
+                n_files, n_messages, t_read * 1000 / n_messages if n_messages else 0,
+            )
 
             for (mt, member_num), step_vals in sorted(member_data.items()):
                 sorted_steps = sorted(step_vals.keys())
