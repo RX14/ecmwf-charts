@@ -93,6 +93,8 @@ class Ingester:
     async def submit(self, job: DownloadJob):
         await self.queue.put(job)
 
+    MAX_RETRIES = 3
+
     async def _worker(self, worker_id: int):
         while True:
             job = await self.queue.get()
@@ -111,11 +113,22 @@ class Ingester:
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = target.with_suffix(".tmp")
 
-        try:
-            await download_step(self.http, job.ref, job.params, tmp)
-            _reencode_grib(tmp, target)
-        finally:
-            tmp.unlink(missing_ok=True)
+        for attempt in range(1, self.MAX_RETRIES + 1):
+            try:
+                await download_step(self.http, job.ref, job.params, tmp)
+                _reencode_grib(tmp, target)
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
+                raise
+            except Exception:
+                if attempt == self.MAX_RETRIES:
+                    raise
+                delay = 60 * attempt
+                log.warning("Attempt %d/%d failed for %s, retrying in %ds",
+                            attempt, self.MAX_RETRIES, job.ref.label, delay)
+                await asyncio.sleep(delay)
+            finally:
+                tmp.unlink(missing_ok=True)
 
         _build_index(target)
 
