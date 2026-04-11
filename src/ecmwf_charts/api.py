@@ -12,6 +12,8 @@ from dataclasses import asdict
 from datetime import datetime
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
@@ -45,7 +47,12 @@ def make_app(store: Store) -> Starlette:
         data = reader.read(param, lat, lon, runs=[run])
         return JSONResponse(asdict(data))
 
-    return Starlette(routes=[
-        Route("/runs", list_runs),
-        Route("/traces", get_traces),
-    ])
+    return Starlette(
+        routes=[
+            Route("/runs", list_runs),
+            Route("/traces", get_traces),
+        ],
+        middleware=[
+            Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"]),
+        ],
+    )
