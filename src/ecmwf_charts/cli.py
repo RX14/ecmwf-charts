@@ -41,6 +41,7 @@ def rebuild(store: Store):
             run = Run(model=model, init_time=init_time)
             store.create_run(run)
 
+            run_count = 0
             for grib_path in sorted(run_dir.iterdir()):
                 fm = file_pattern.match(grib_path.name)
                 if not fm:
@@ -49,11 +50,16 @@ def rebuild(store: Store):
                 member_type = MemberType(fm["mt"])
                 step = int(fm["step"])
                 params = _read_params(grib_path)
+                log.info("[rebuild] %s %s %s step %d: %s",
+                         model, run_dir.name, fm["mt"], step, params)
 
                 store.register_grib(run, step, member_type, grib_path, params)
-                count += 1
+                run_count += 1
 
-    log.info("Rebuilt index: %d grib files registered", count)
+            log.info("[rebuild] %s %s: %d files", model, run_dir.name, run_count)
+            count += run_count
+
+    log.info("[rebuild] Done: %d files registered", count)
 
 
 def validate(store: Store) -> list[str]:
@@ -64,6 +70,7 @@ def validate(store: Store) -> list[str]:
     errors = []
     for run in store.list_runs():
         files = store.get_grib_files(run)
+        run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
 
         by_type: dict[str, dict[int, GribFile]] = {}
         for f in files:
@@ -71,23 +78,32 @@ def validate(store: Store) -> list[str]:
 
         for mt, step_files in by_type.items():
             if 0 not in step_files:
+                log.warning("[validate] %s %s: no step 0, skipping", run_label, mt)
                 continue
 
             expected = _count_messages(step_files[0].file_path)
+            bad = 0
             for step, gf in sorted(step_files.items()):
                 if step == 0:
                     continue
                 actual = _count_messages(gf.file_path)
                 if actual != expected:
-                    msg = (f"{run.model} {run.init_time:%Y-%m-%d %Hz} "
-                           f"{mt} step {step}: {actual} messages, expected {expected}")
-                    log.warning(msg)
+                    msg = f"{run_label} {mt} step {step}: {actual} messages, expected {expected}"
+                    log.warning("[validate] %s", msg)
                     errors.append(msg)
+                    bad += 1
+
+            if bad == 0:
+                log.info("[validate] %s %s: %d steps OK (%d messages each)",
+                         run_label, mt, len(step_files), expected)
+            else:
+                log.warning("[validate] %s %s: %d/%d steps bad",
+                            run_label, mt, bad, len(step_files))
 
     if not errors:
-        log.info("All files valid")
+        log.info("[validate] All files valid")
     else:
-        log.warning("%d bad files found", len(errors))
+        log.warning("[validate] %d bad files found", len(errors))
     return errors
 
 
