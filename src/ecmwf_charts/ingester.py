@@ -25,11 +25,13 @@ from ecmwf_charts.store import GribMessage, MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
+TRANSPORT_RETRY_CODES = frozenset([429, 500, 502, 503, 504])
+
 RETRY = Retry(
     total=5,
     backoff_factor=15,
     max_backoff_wait=600,
-    status_forcelist=[429, 500, 502, 503, 504],
+    status_forcelist=TRANSPORT_RETRY_CODES,
 )
 
 
@@ -142,7 +144,12 @@ class Ingester:
                 download_step(self.http, job.ref, job.params, tmp)
                 _reencode_grib(tmp, target)
                 break
-            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.HTTPStatusError):
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code in TRANSPORT_RETRY_CODES:
+                    raise  # httpx-retries already exhausted these
+                if attempt == self.MAX_RETRIES:
+                    raise
+            except (httpx.ConnectError, httpx.ConnectTimeout):
                 raise
             except Exception:
                 if attempt == self.MAX_RETRIES:

@@ -249,6 +249,29 @@ class TestIngester:
         assert call_count == 1
         assert store.get_grib_files(run, steps=[0]) == []
 
+    def test_retries_non_forcelist_http_error(self, store, ingester):
+        """404 is not in the transport forcelist, so ingester retries it."""
+        run = make_run()
+        store.create_run(run)
+
+        call_count = 0
+        def fail_then_succeed(http, ref, params, target):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                raise httpx.HTTPStatusError(
+                    "404", request=httpx.Request("GET", "http://x"), response=httpx.Response(404),
+                )
+            fake_download_step(http, ref, params, target)
+
+        with patch("ecmwf_charts.ingester.download_step", side_effect=fail_then_succeed), \
+             patch("time.sleep"):
+            ingester.submit(make_job(run, step=24, params=["2t"]))
+            _drain(ingester)
+
+        assert call_count == 2
+        assert len(store.get_grib_files(run, steps=[24])) == 1
+
     def test_retry_cleans_tmp_between_attempts(self, store, ingester):
         """Tmp file is cleaned up between retry attempts."""
         run = make_run()
