@@ -1,0 +1,32 @@
+[Unit]
+Description=ECMWF Charts — ensemble weather data pipeline
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ecmwf-charts
+Group=ecmwf-charts
+
+WorkingDirectory=/data/services/ecmwf-charts
+ExecStart=/data/services/ecmwf-charts/.venv/bin/python -m ecmwf_charts
+Environment=ECMWF_DATA_DIR=/data/services/ecmwf-charts/data
+
+Restart=on-failure
+RestartSec=30
+
+# Sandboxing
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+ReadWritePaths=/data/services/ecmwf-charts/data
+
+[Install]
+WantedBy=multi-user.target
