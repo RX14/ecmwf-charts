@@ -4,20 +4,24 @@ One Scheduler instance per model. Runs a loop:
 
   1. On startup, find the latest run whose release time is in the past.
   2. Create it (INSERT OR IGNORE) and iterate steps.
-  3. For each step: if already in the store, skip. Otherwise wait until
-     its predicted release time, HEAD check, and submit downloads.
-  4. Steps that are missing past their release time get backburned and
-     retried with logarithmic backoff after the main sweep.
-  5. Once all steps are downloaded or the deadline (next run's release
-     time) is exceeded, mark FAILED if incomplete, and advance to the
-     next scheduled run.
+  3. For each step: if already in the store, skip. HEAD-check each
+     member type independently, submit downloads for what's available.
+  4. Steps that are missing get backburned and retried after the main
+     sweep with fixed-interval polling until the deadline.
+  5. Once all steps are submitted or the deadline is exceeded, advance
+     to the next scheduled run.
+
+Detect and chase strategies differ by model:
+  - AIFS: release time is unpredictable. Detect polls at a slow fixed
+    interval (300s). Chase polls each step immediately with 30s backoff.
+  - IFS: release time is predictable. Detect polls at 30s around the
+    expected time. Chase is the same — poll immediately, 30s backoff.
 
 Pure scheduling functions (no I/O) are module-level for easy testing.
 """
 
 import asyncio
 import logging
-import math
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable
@@ -40,8 +44,8 @@ class ProductConfig:
     params: list[str]
     steps: list[int]
     run_hours: list[int]
-    expected_delay_minutes: int   # init time → first step appearing
-    step_cadence_seconds: int     # gap between consecutive steps appearing
+    earliest_release_minutes: int   # init time → earliest we'd expect data
+    detect_interval_seconds: int    # polling interval during detect phase
     stream: str = "enfo"
     member_types: list[str] = field(default_factory=lambda: ["cf", "pf"])
 
@@ -51,22 +55,22 @@ AIFS_ENS = ProductConfig(
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
-    expected_delay_minutes=400,   # 6h40m
-    step_cadence_seconds=60,
+    earliest_release_minutes=300,   # 5h — conservatively early
+    detect_interval_seconds=300,    # 5 min — slow poll, data arrives unpredictably
 )
 
 
 # -- Pure scheduling functions --
 
 def startup_init_time(
-    now: datetime, run_hours: list[int], expected_delay_minutes: int,
+    now: datetime, run_hours: list[int], earliest_release_minutes: int,
 ) -> datetime:
-    """Latest init time whose release time (init + delay) is in the past.
+    """Latest init time whose earliest release time is in the past.
 
     Checks today and yesterday to handle runs whose release time
     crosses midnight (e.g. 18z run releases at 00:40 next day).
     """
-    delay = timedelta(minutes=expected_delay_minutes)
+    delay = timedelta(minutes=earliest_release_minutes)
     hours = sorted(run_hours, reverse=True)
     today = now.replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -92,18 +96,11 @@ def next_scheduled(current_init: datetime, run_hours: list[int]) -> datetime:
 
 
 def deadline_for(
-    init_time: datetime, run_hours: list[int], expected_delay_minutes: int,
+    init_time: datetime, run_hours: list[int], earliest_release_minutes: int,
 ) -> datetime:
-    """Next run's expected release time — the hard deadline for this run."""
+    """Next run's earliest release time — the hard deadline for this run."""
     nxt = next_scheduled(init_time, run_hours)
-    return nxt + timedelta(minutes=expected_delay_minutes)
-
-
-def step_release_time(
-    release_time: datetime, step_index: int, cadence_seconds: int,
-) -> datetime:
-    """Predicted time a step becomes available on the server."""
-    return release_time + timedelta(seconds=step_index * cadence_seconds)
+    return nxt + timedelta(minutes=earliest_release_minutes)
 
 
 def build_url(
@@ -119,12 +116,9 @@ def build_url(
     )
 
 
-def log_backoff_interval(base: float, attempt: int) -> float:
-    """Logarithmic backoff: base * (1 + ln(attempt))."""
-    return base * (1 + math.log(attempt))
-
-
 # -- Scheduler --
+
+CHASE_RETRY_SECONDS = 30
 
 def _default_clock() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -146,7 +140,7 @@ class Scheduler:
 
     async def run(self, stop: asyncio.Event):
         init_time = startup_init_time(
-            self.clock(), self.config.run_hours, self.config.expected_delay_minutes,
+            self.clock(), self.config.run_hours, self.config.earliest_release_minutes,
         )
 
         while not stop.is_set():
@@ -161,11 +155,11 @@ class Scheduler:
 
     async def _process_run(self, init_time: datetime, stop: asyncio.Event):
         run = Run(model=self.config.model, init_time=init_time)
-        dl = deadline_for(init_time, self.config.run_hours, self.config.expected_delay_minutes)
-        release = init_time + timedelta(minutes=self.config.expected_delay_minutes)
+        dl = deadline_for(init_time, self.config.run_hours, self.config.earliest_release_minutes)
+        earliest = init_time + timedelta(minutes=self.config.earliest_release_minutes)
 
-        # Sleep until just before expected release
-        if not await self._sleep_until(release - timedelta(seconds=30), stop):
+        # Sleep until earliest possible release
+        if not await self._sleep_until(earliest, stop):
             return
 
         # Detect + chase
@@ -174,7 +168,7 @@ class Scheduler:
 
         if await self._detect(run, dl, stop):
             log.info("[%s] Chasing %s run", self.config.model, init_time.strftime("%Y-%m-%d %Hz"))
-            await self._chase(run, release, dl, stop)
+            await self._chase(run, dl, stop)
 
     # -- I/O helpers --
 
@@ -230,17 +224,15 @@ class Scheduler:
     # -- Detect --
 
     async def _detect(self, run: Run, dl: datetime, stop: asyncio.Event) -> bool:
-        """Poll for step 0 with logarithmic backoff until found or deadline."""
+        """Poll for step 0 at fixed interval until found or deadline."""
         url = build_url(self.config, run.init_time, step=0, url_type="cf")
-        attempt = 1
+        interval = self.config.detect_interval_seconds
 
         while not stop.is_set() and self.clock() < dl:
             if await self._head(url) == 200:
                 log.info("[%s] Detected step 0", self.config.model)
                 return True
 
-            interval = log_backoff_interval(30, attempt)
-            attempt += 1
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)
                 return False
@@ -252,9 +244,7 @@ class Scheduler:
 
     # -- Chase --
 
-    async def _chase(
-        self, run: Run, release_time: datetime, dl: datetime, stop: asyncio.Event,
-    ):
+    async def _chase(self, run: Run, dl: datetime, stop: asyncio.Event):
         backburner: list[int] = []
 
         for i, step in enumerate(self.config.steps):
@@ -266,19 +256,12 @@ class Scheduler:
                     log.debug("[%s] Step %d already downloaded, skipping", self.config.model, step)
                     continue
 
-                # Wait until predicted release time
-                predicted = step_release_time(
-                    release_time, i, self.config.step_cadence_seconds,
-                )
-                if not await self._sleep_until(predicted, stop):
-                    break
-
                 # HEAD-check each member type, submit what's available
                 if await self._check_and_submit_step(run, step):
                     continue  # all types handled
 
-                # Some types missing past predicted release — check if next step leapfrogged
-                if self.clock() >= predicted and i + 1 < len(self.config.steps):
+                # Some types missing — check if next step leapfrogged
+                if i + 1 < len(self.config.steps):
                     next_url = build_url(
                         self.config, run.init_time, self.config.steps[i + 1], "cf",
                     )
@@ -287,11 +270,11 @@ class Scheduler:
                         backburner.append(step)
                         continue
 
-                # Release is slow — short retries before backburning
+                # Neither current nor next fully available — wait and retry
                 complete = False
                 for _ in range(6):
                     try:
-                        await asyncio.wait_for(stop.wait(), timeout=30)
+                        await asyncio.wait_for(stop.wait(), timeout=CHASE_RETRY_SECONDS)
                         break
                     except asyncio.TimeoutError:
                         pass
@@ -309,7 +292,7 @@ class Scheduler:
                 log.exception("[%s] Error processing step %d, backburning", self.config.model, step)
                 backburner.append(step)
 
-        # Retry backburned steps with logarithmic backoff
+        # Retry backburned steps
         await self._sweep_backburner(run, backburner, dl, stop)
 
         log.info("[%s] Run %s: all steps submitted", self.config.model, run.init_time)
@@ -321,7 +304,6 @@ class Scheduler:
             return
 
         log.info("[%s] Retrying %d backburned steps", self.config.model, len(backburner))
-        attempt = 1
 
         while backburner and not stop.is_set() and self.clock() < dl:
             still_missing = []
@@ -340,10 +322,8 @@ class Scheduler:
             if not backburner:
                 break
 
-            interval = log_backoff_interval(30, attempt)
-            attempt += 1
             try:
-                await asyncio.wait_for(stop.wait(), timeout=interval)
+                await asyncio.wait_for(stop.wait(), timeout=CHASE_RETRY_SECONDS)
                 break
             except asyncio.TimeoutError:
                 pass
