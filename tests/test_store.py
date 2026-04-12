@@ -213,6 +213,18 @@ class TestListRuns:
         runs = store.list_runs()
         assert runs[0].init_time > runs[1].init_time
 
+    def test_has_data_excludes_empty_runs(self, store):
+        empty = make_run(hour=0)
+        with_data = make_run(hour=12)
+        store.create_run(empty)
+        store.create_run(with_data)
+        grib_path = store.grib_dir / "test.grib2"
+        grib_path.write_bytes(b"fake")
+        store.register_grib(with_data, 0, MemberType.CF, grib_path, _msgs("2d"))
+        runs = store.list_runs(has_data=True)
+        assert len(runs) == 1
+        assert runs[0].init_time == with_data.init_time
+
 
 class TestGetLatestRun:
     def test_returns_most_recent(self, store):

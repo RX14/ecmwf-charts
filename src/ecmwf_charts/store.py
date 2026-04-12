@@ -190,15 +190,22 @@ class Store:
 
     # -- Read side (renderer) --
 
-    def list_runs(self, model: str | None = None) -> list[Run]:
+    def list_runs(self, model: str | None = None, has_data: bool = False) -> list[Run]:
+        sql = "SELECT * FROM runs r"
+        params: list[str] = []
+        clauses: list[str] = []
+        if has_data:
+            clauses.append(
+                "EXISTS (SELECT 1 FROM grib_files g"
+                " WHERE g.model = r.model AND g.init_time = r.init_time)"
+            )
         if model:
-            rows = self._conn.execute(
-                "SELECT * FROM runs WHERE model = ? ORDER BY init_time DESC", (model,)
-            ).fetchall()
-        else:
-            rows = self._conn.execute(
-                "SELECT * FROM runs ORDER BY init_time DESC"
-            ).fetchall()
+            clauses.append("r.model = ?")
+            params.append(model)
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        sql += " ORDER BY r.init_time DESC"
+        rows = self._conn.execute(sql, params).fetchall()
         return [
             Run(
                 model=r["model"],

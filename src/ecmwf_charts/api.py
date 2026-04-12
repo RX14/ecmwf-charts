@@ -29,7 +29,7 @@ def make_app(store: Store) -> Starlette:
 
     def list_runs(request: Request) -> JSONResponse:
         model = request.query_params.get("model")
-        runs = store.list_runs(model=model)
+        runs = store.list_runs(model=model, has_data=True)
         return JSONResponse([
             {"model": r.model, "init_time": r.init_time.isoformat()}
             for r in runs
