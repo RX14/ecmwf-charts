@@ -244,8 +244,10 @@ class Scheduler:
             return 0
 
     def _step_already_downloaded(self, run: Run, step: int) -> bool:
-        files = self.store.get_grib_files(run, steps=[step])
-        return len(files) >= len(self.config.member_types)
+        for mt_name in self.config.member_types:
+            if not self.store.get_grib_files(run, steps=[step], member_type=MemberType(mt_name)):
+                return False
+        return True
 
     async def _check_and_submit_step(self, run: Run, step: int) -> bool:
         """HEAD-check each member type, submit available ones.
