@@ -146,17 +146,20 @@ class Ingester:
                 break
             except httpx.HTTPStatusError as e:
                 if e.response.status_code in TRANSPORT_RETRY_CODES:
-                    raise  # httpx-retries already exhausted these
-                if attempt == self.MAX_RETRIES:
                     raise
-            except (httpx.ConnectError, httpx.ConnectTimeout):
-                raise
-            except Exception:
                 if attempt == self.MAX_RETRIES:
                     raise
                 delay = 60 * attempt
-                log.warning("Attempt %d/%d failed for %s, retrying in %ds",
-                            attempt, self.MAX_RETRIES, job.ref.label, delay)
+                log.warning("Attempt %d/%d failed for %s, retrying in %ds: %s",
+                            attempt, self.MAX_RETRIES, job.ref.label, delay, e)
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                raise
+            except Exception as e:
+                if attempt == self.MAX_RETRIES:
+                    raise
+                delay = 60 * attempt
+                log.warning("Attempt %d/%d failed for %s, retrying in %ds: %s",
+                            attempt, self.MAX_RETRIES, job.ref.label, delay, e)
                 time.sleep(delay)
             finally:
                 tmp.unlink(missing_ok=True)
