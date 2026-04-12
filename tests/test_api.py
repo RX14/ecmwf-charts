@@ -84,6 +84,20 @@ class TestGetTraces:
         assert resp.status_code == 200
         assert resp.json()["traces"] == []
 
+    def test_comma_separated_models(self, client):
+        resp = client.get("/api/traces", params={
+            "model": "aifs-ens,nonexistent",
+            "init_time": "2026-04-10T12:00:00",
+            "param": "2d",
+            "lat": "52.5",
+            "lon": "13.5",
+        })
+        assert resp.status_code == 200
+        data = resp.json()
+        # Should still return aifs-ens traces, ignore nonexistent
+        assert len(data["traces"]) == 4
+        assert all(t["model"] == "aifs-ens" for t in data["traces"])
+
     def test_bad_lat_returns_400(self, client):
         resp = client.get("/api/traces", params={
             "model": "aifs-ens",
