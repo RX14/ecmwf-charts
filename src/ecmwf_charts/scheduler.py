@@ -39,7 +39,8 @@ log = logging.getLogger(__name__)
 
 @dataclass
 class ProductConfig:
-    model: str
+    name: str    # display name for logging
+    model: str   # ECMWF model name in URLs
     params: list[str]
     steps: list[int] | dict[int, list[int]]  # plain list or keyed by run hour
     run_hours: list[int]
@@ -66,6 +67,7 @@ class ProductConfig:
 
 
 AIFS_ENS = ProductConfig(
+    name="aifs-ens",
     model="aifs-ens",
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps=list(range(0, 366, 6)),
@@ -81,6 +83,7 @@ _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))
 
 IFS_ENS = ProductConfig(
+    name="ifs-ens",
     model="ifs",
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
@@ -94,6 +97,7 @@ IFS_ENS = ProductConfig(
 )
 
 IFS_SINGLE = ProductConfig(
+    name="ifs-single",
     model="ifs",
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
@@ -107,6 +111,7 @@ IFS_SINGLE = ProductConfig(
 )
 
 AIFS_SINGLE = ProductConfig(
+    name="aifs-single",
     model="aifs-single",
     params=["2t", "2d", "10u", "10v", "tp", "tcc"],
     steps=list(range(0, 366, 6)),
@@ -200,7 +205,7 @@ class Scheduler:
                 await self._process_run(init_time, stop)
             except Exception:
                 log.exception("[%s] Unexpected error processing %s run",
-                              self.config.model, init_time.strftime("%Y-%m-%d %Hz"))
+                              self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
 
             # Always advance to next scheduled run
             init_time = next_scheduled(init_time, self.config.run_hours)
@@ -215,11 +220,11 @@ class Scheduler:
             return
 
         # Detect + chase
-        log.info("[%s] Detecting %s run", self.config.model, init_time.strftime("%Y-%m-%d %Hz"))
+        log.info("[%s] Detecting %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
         self.store.create_run(run)
 
         if await self._detect(run, dl, stop):
-            log.info("[%s] Chasing %s run", self.config.model, init_time.strftime("%Y-%m-%d %Hz"))
+            log.info("[%s] Chasing %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
             await self._chase(run, dl, stop)
 
     # -- I/O helpers --
@@ -229,7 +234,7 @@ class Scheduler:
         delay = (when - self.clock()).total_seconds()
         if delay <= 0:
             return True
-        log.info("[%s] Sleeping %.0fm", self.config.model, delay / 60)
+        log.info("[%s] Sleeping %.0fm", self.config.name, delay / 60)
         try:
             await asyncio.wait_for(stop.wait(), timeout=delay)
             return False
@@ -240,7 +245,7 @@ class Scheduler:
         try:
             return (await self._http.head(url)).status_code
         except httpx.HTTPError as e:
-            log.warning("[%s] HEAD failed: %s", self.config.model, e)
+            log.warning("[%s] HEAD failed: %s", self.config.name, e)
             return 0
 
     def _step_already_downloaded(self, run: Run, step: int) -> bool:
@@ -268,7 +273,7 @@ class Scheduler:
             )
             status = await self._head(ref.url)
             if status == 200:
-                log.debug("[%s] Submitting step %d %s", self.config.model, step, mt_name)
+                log.debug("[%s] Submitting step %d %s", self.config.name, step, mt_name)
                 self.ingester.submit(DownloadJob(
                     run=run,
                     step=step,
@@ -277,7 +282,7 @@ class Scheduler:
                     ref=ref,
                 ))
             else:
-                log.info("[%s] Step %d %s not ready (%d)", self.config.model, step, mt_name, status)
+                log.info("[%s] Step %d %s not ready (%d)", self.config.name, step, mt_name, status)
                 all_handled = False
         return all_handled
 
@@ -291,9 +296,9 @@ class Scheduler:
         while not stop.is_set() and self.clock() < dl:
             status = await self._head(url)
             if status == 200:
-                log.info("[%s] Detected step 0", self.config.model)
+                log.info("[%s] Detected step 0", self.config.name)
                 return True
-            log.info("[%s] Polling step 0: %d", self.config.model, status)
+            log.info("[%s] Polling step 0: %d", self.config.name, status)
 
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)
@@ -302,7 +307,7 @@ class Scheduler:
                 pass
             interval = min(interval * 2, self.config.detect_interval_seconds)
 
-        log.warning("[%s] Gave up detecting %s", self.config.model, run.init_time)
+        log.warning("[%s] Gave up detecting %s", self.config.name, run.init_time)
         return False
 
     # -- Chase --
@@ -317,7 +322,7 @@ class Scheduler:
 
             try:
                 if self._step_already_downloaded(run, step):
-                    log.debug("[%s] Step %d already downloaded, skipping", self.config.model, step)
+                    log.debug("[%s] Step %d already downloaded, skipping", self.config.name, step)
                     continue
 
                 # HEAD-check each member type, submit what's available
@@ -330,7 +335,7 @@ class Scheduler:
                         self.config, run.init_time, steps[i + 1], "cf",
                     )
                     if await self._head(next_url) == 200:
-                        log.info("[%s] Step %d partially missing, backburning", self.config.model, step)
+                        log.info("[%s] Step %d partially missing, backburning", self.config.name, step)
                         backburner.append(step)
                         continue
 
@@ -349,17 +354,17 @@ class Scheduler:
                         break
 
                 if not complete:
-                    log.info("[%s] Step %d not fully available after retries, backburning", self.config.model, step)
+                    log.info("[%s] Step %d not fully available after retries, backburning", self.config.name, step)
                     backburner.append(step)
 
             except Exception:
-                log.exception("[%s] Error processing step %d, backburning", self.config.model, step)
+                log.exception("[%s] Error processing step %d, backburning", self.config.name, step)
                 backburner.append(step)
 
         # Retry backburned steps
         await self._sweep_backburner(run, backburner, dl, stop)
 
-        log.info("[%s] Run %s: all steps submitted", self.config.model, run.init_time)
+        log.info("[%s] Run %s: all steps submitted", self.config.name, run.init_time)
 
     async def _sweep_backburner(
         self, run: Run, backburner: list[int], dl: datetime, stop: asyncio.Event,
@@ -367,7 +372,7 @@ class Scheduler:
         if not backburner:
             return
 
-        log.info("[%s] Retrying %d backburned steps", self.config.model, len(backburner))
+        log.info("[%s] Retrying %d backburned steps", self.config.name, len(backburner))
 
         while backburner and not stop.is_set() and self.clock() < dl:
             still_missing = []
@@ -378,7 +383,7 @@ class Scheduler:
                 if self._step_already_downloaded(run, step):
                     continue
                 if await self._check_and_submit_step(run, step):
-                    log.info("[%s] Backburned step %d now complete", self.config.model, step)
+                    log.info("[%s] Backburned step %d now complete", self.config.name, step)
                 else:
                     still_missing.append(step)
 
