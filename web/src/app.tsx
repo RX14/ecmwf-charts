@@ -1,4 +1,4 @@
-import { useReducer, useEffect } from 'react'
+import { useReducer, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Chart } from './chart.js'
 import { MODELS, PARAMS } from './types.js'
@@ -7,6 +7,12 @@ import type { RunInfo, ParamData } from './types.js'
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
 const LAT = 52.5257
 const LON = 13.5697
+
+const METEOGRAM_PARAMS = ['2t', '2d']
+
+function paramsToFetch(key: string): string[] {
+  return key === 'meteogram' ? METEOGRAM_PARAMS : [key]
+}
 
 function groupForLabel(label: string) {
   return MODELS.find(g => g.label === label)!
@@ -18,14 +24,14 @@ function initTimesForGroup(runs: RunInfo[], label: string): string[] {
   return [...new Set(times)].sort().reverse()
 }
 
-interface Prev { model: string; initTime: string; data: ParamData | null }
+interface Prev { model: string; initTime: string; data: Record<string, ParamData> | null }
 
 interface State {
   runs: RunInfo[]
-  model: string       // display label: "AIFS" or "IFS"
+  model: string
   initTime: string
   param: string
-  data: ParamData | null
+  data: Record<string, ParamData> | null
   prev: Prev | null
   loading: boolean
   error: string | null
@@ -38,7 +44,7 @@ type Action =
   | { type: 'SELECT_PARAM'; param: string }
   | { type: 'TOGGLE_PREV' }
   | { type: 'FETCH_START' }
-  | { type: 'DATA_LOADED'; data: ParamData }
+  | { type: 'DATA_LOADED'; data: Record<string, ParamData> }
   | { type: 'ERROR'; error: string }
 
 function reducer(state: State, action: Action): State {
@@ -48,12 +54,7 @@ function reducer(state: State, action: Action): State {
       const times = initTimesForGroup(action.runs, model)
       const initTime = state.initTime && times.includes(state.initTime)
         ? state.initTime : (times[0] ?? '')
-      return {
-        ...state,
-        runs: action.runs,
-        model,
-        initTime,
-      }
+      return { ...state, runs: action.runs, model, initTime }
     }
     case 'SELECT_MODEL': {
       const times = initTimesForGroup(state.runs, action.model)
@@ -62,17 +63,14 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         prev: { model: state.model, initTime: state.initTime, data: state.data },
-        model: action.model,
-        initTime,
-        data: null,
+        model: action.model, initTime, data: null,
       }
     }
     case 'SELECT_INIT_TIME':
       return {
         ...state,
         prev: { model: state.model, initTime: state.initTime, data: state.data },
-        initTime: action.initTime,
-        data: null,
+        initTime: action.initTime, data: null,
       }
     case 'SELECT_PARAM':
       return { ...state, param: action.param, data: null, prev: null }
@@ -80,9 +78,7 @@ function reducer(state: State, action: Action): State {
       if (!state.prev) return state
       return {
         ...state,
-        model: state.prev.model,
-        initTime: state.prev.initTime,
-        data: state.prev.data,
+        model: state.prev.model, initTime: state.prev.initTime, data: state.prev.data,
         prev: { model: state.model, initTime: state.initTime, data: state.data },
       }
     }
@@ -131,9 +127,10 @@ function formatTime(iso: string): string {
 function App() {
   const url = readURL()
   const [state, dispatch] = useReducer(reducer, {
-    runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? '2d',
+    runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
     data: null, prev: null, loading: true, error: null,
   })
+  const abortRef = useRef<AbortController | null>(null)
 
   useEffect(() => {
     fetch(`${API}/runs`)
@@ -147,19 +144,27 @@ function App() {
     if (state.data) return
     dispatch({ type: 'FETCH_START' })
 
-    const group = groupForLabel(state.model)
+    abortRef.current?.abort()
     const controller = new AbortController()
-    const q = new URLSearchParams({
-      model: group.apiModels.join(','),
-      init_time: state.initTime,
-      param: state.param, lat: String(LAT), lon: String(LON),
+    abortRef.current = controller
+    const group = groupForLabel(state.model)
+    const params = paramsToFetch(state.param)
+
+    ;(async () => {
+      const data: Record<string, ParamData> = {}
+      for (const p of params) {
+        const q = new URLSearchParams({
+          model: group.apiModels.join(','),
+          init_time: state.initTime,
+          param: p, lat: String(LAT), lon: String(LON),
+        })
+        const r = await fetch(`${API}/traces?${q}`, { signal: controller.signal })
+        data[p] = await r.json()
+      }
+      dispatch({ type: 'DATA_LOADED', data })
+    })().catch(e => {
+      if ((e as Error).name !== 'AbortError') dispatch({ type: 'ERROR', error: String(e) })
     })
-    fetch(`${API}/traces?${q}`, { signal: controller.signal })
-      .then(r => r.json())
-      .then((data: ParamData) => dispatch({ type: 'DATA_LOADED', data }))
-      .catch(e => {
-        if ((e as Error).name !== 'AbortError') dispatch({ type: 'ERROR', error: String(e) })
-      })
 
     return () => controller.abort()
   }, [state.model, state.initTime, state.param])
@@ -178,13 +183,23 @@ function App() {
     return <div className="loading">Loading...</div>
   }
 
+  // Primary data for chart — first param in the set
+  const primaryKey = paramsToFetch(state.param)[0]
+  const primaryData = state.data?.[primaryKey] ?? null
+
   return (
     <div className="page">
       {state.error && <div className="error">{state.error}</div>}
 
       <main className="chart-area">
-        {state.data ? (
-          <Chart data={state.data} config={paramConfig} compareData={state.prev?.data ?? null} />
+        {primaryData ? (
+          <Chart
+            data={primaryData}
+            allData={state.data!}
+            config={paramConfig}
+            compareData={state.prev?.data?.[primaryKey] ?? null}
+            compareAllData={state.prev?.data ?? null}
+          />
         ) : state.loading ? (
           <div className="loading">Loading {paramConfig.label}...</div>
         ) : null}

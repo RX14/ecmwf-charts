@@ -1,7 +1,7 @@
 import { useRef, useEffect } from 'react'
 import * as echarts from 'echarts'
 import SunCalc from 'suncalc3'
-import type { ParamData, ParamConfig } from './types.js'
+import type { ParamData, ParamConfig, Trace } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
   'aifs-ens':    { label: 'AIFS', color: '#2563eb' },
@@ -294,8 +294,163 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nXSamples}x${nYBins} grid, ${gridW}x${gridH} pixels)`)
 }
 
-export function Chart({ data, config, compareData }: {
-  data: ParamData; config: ParamConfig; compareData: ParamData | null
+function buildMeteogramSeries(allData: Record<string, ParamData>): echarts.SeriesOption[] {
+  // Just dummy data series for axis scaling — density rendered on canvas
+  const series: echarts.SeriesOption[] = []
+  const tempData = allData['2t']
+  const dewData = allData['2d']
+  if (!tempData || !dewData) return series
+
+  // Add invisible series covering the full temp+dew range for axis scaling
+  for (const traces of [tempData.traces, dewData.traces]) {
+    for (const t of traces) {
+      if (t.member_type !== 'pf' && t.member_type !== 'ef') continue
+      const initMs = new Date(t.init_time + 'Z').getTime()
+      series.push({
+        type: 'line',
+        data: t.steps.map((s: number, i: number) => [initMs + s * 3600_000, t.values[i]]),
+        lineStyle: { width: 0, color: 'transparent' },
+        itemStyle: { color: 'transparent' },
+        showSymbol: false, silent: true, symbol: 'none',
+      })
+      break  // one trace per param is enough for axis range
+    }
+  }
+
+  return series
+}
+
+function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allData: Record<string, ParamData>) {
+  const t0 = performance.now()
+  const tempData = allData['2t']
+  const dewData = allData['2d']
+  if (!tempData || !dewData) return
+
+  // Match traces by (model, member_type, member)
+  const dewMap = new Map<string, Trace>()
+  for (const t of dewData.traces) {
+    dewMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
+  }
+
+  const pairs: { temp: Trace; dew: Trace; weight: number }[] = []
+  for (const t of tempData.traces) {
+    const key = `${t.model}:${t.member_type}:${t.member}`
+    const d = dewMap.get(key)
+    if (!d) continue
+    const isCF = t.member_type === 'cf'
+    const isFC = t.member_type === 'fc'
+    // CF gets 1.5x weight, FC gets 1x, PF gets 1x
+    pairs.push({ temp: t, dew: d, weight: isCF ? 1.5 : isFC ? 1.0 : 1.0 })
+  }
+
+  const pfCount = pairs.filter(p => p.temp.member_type === 'pf' || p.temp.member_type === 'ef').length
+  if (pfCount === 0) return
+
+  // Get grid bounds from ECharts
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+  const gridX = Math.round(rect.x)
+  const gridY = Math.round(rect.y)
+  const gridW = Math.round(rect.width)
+  const gridH = Math.round(rect.height)
+  if (gridW <= 0 || gridH <= 0) return
+
+  const [, yMax] = chart.convertFromPixel('grid', [gridX, gridY])
+  const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
+
+  // Determine x range from data
+  const initTime = new Date(pairs[0].temp.init_time + 'Z').getTime()
+  const allSteps = pairs[0].temp.steps
+  const xMinData = initTime + allSteps[0] * 3600_000
+  const xMaxData = initTime + allSteps[allSteps.length - 1] * 3600_000
+  const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
+  const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
+  const dataW = dataRight - dataLeft
+
+  // Additive accumulation buffer
+  const nX = Math.min(dataW, 400)
+  const nY = 300
+  const buf = new Float32Array(nX * nY)  // accumulates density
+  const fcBuf = new Float32Array(nX * nY)  // separate buffer for FC (oper) in grey
+
+  for (const { temp, dew, weight } of pairs) {
+    const tInit = new Date(temp.init_time + 'Z').getTime()
+    const isFC = temp.member_type === 'fc'
+    const target = isFC ? fcBuf : buf
+    const contribution = weight / pfCount
+
+    // Warm-start step indices
+    let si = 0
+
+    for (let xi = 0; xi < nX; xi++) {
+      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
+      const stepHours = (dataTime - tInit) / 3600_000
+
+      // Find surrounding step
+      while (si < temp.steps.length - 1 && temp.steps[si + 1] < stepHours) si++
+
+      let tempVal: number, dewVal: number
+      if (si >= temp.steps.length - 1) {
+        tempVal = temp.values[temp.values.length - 1]
+        dewVal = dew.values[dew.values.length - 1]
+      } else if (temp.steps[si] >= stepHours) {
+        tempVal = temp.values[si]
+        dewVal = dew.values[si]
+      } else {
+        const f = (stepHours - temp.steps[si]) / (temp.steps[si + 1] - temp.steps[si])
+        tempVal = temp.values[si] * (1 - f) + temp.values[si + 1] * f
+        dewVal = dew.values[si] * (1 - f) + dew.values[si + 1] * f
+      }
+
+      // Map to y-bins and fill
+      const yTop = Math.max(Math.floor((yMax - tempVal) / (yMax - yMin) * nY), 0)
+      const yBot = Math.min(Math.ceil((yMax - dewVal) / (yMax - yMin) * nY), nY - 1)
+      for (let yi = yTop; yi <= yBot; yi++) {
+        target[yi * nX + xi] += contribution
+      }
+    }
+    // Reset step index for next member
+    si = 0
+  }
+
+  // Render to canvas
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+  const small = ctx.createImageData(nX, nY)
+  const pixels = small.data
+
+  for (let i = 0; i < nX * nY; i++) {
+    const blue = buf[i]
+    const grey = fcBuf[i]
+    const total = blue + grey
+    if (total === 0) continue
+    const idx = i * 4
+    // Weighted color blend, density as alpha
+    const br = blue / total
+    pixels[idx] = Math.round(70 * br + 50 * (1 - br))
+    pixels[idx + 1] = Math.round(130 * br + 50 * (1 - br))
+    pixels[idx + 2] = Math.round(180 * br + 50 * (1 - br))
+    pixels[idx + 3] = Math.min(Math.round(Math.pow(total, 0.7) * 255), 255)
+  }
+
+  const offscreen = new OffscreenCanvas(nX, nY)
+  const offCtx = offscreen.getContext('2d')!
+  offCtx.putImageData(small, 0, 0)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
+
+  const t1 = performance.now()
+  console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} grid)`)
+}
+
+export function Chart({ data, allData, config, compareData, compareAllData }: {
+  data: ParamData; allData: Record<string, ParamData>; config: ParamConfig
+  compareData: ParamData | null; compareAllData: Record<string, ParamData> | null
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const densityRef = useRef<HTMLCanvasElement>(null)
@@ -320,10 +475,13 @@ export function Chart({ data, config, compareData }: {
 
     const isBar = config.chartType === 'bar'
     const isPlume = config.chartType === 'plume'
+    const isMeteogram = config.chartType === 'meteogram'
     const lock = compareData?.traces.length
 
     const range = lock
-      ? computeRanges([data, compareData!], isBar)
+      ? isMeteogram
+        ? computeRanges([...Object.values(allData), ...(compareAllData ? Object.values(compareAllData) : [])], false)
+        : computeRanges([data, compareData!], isBar)
       : null
 
     // Compute x extent for night bands
@@ -338,7 +496,9 @@ export function Chart({ data, config, compareData }: {
     }
     const nights = nightBands(range?.xMin ?? xMin, range?.xMax ?? xMax)
 
-    const series: echarts.SeriesOption[] = isPlume
+    const series: echarts.SeriesOption[] = isMeteogram
+      ? buildMeteogramSeries(allData)
+      : isPlume
       ? buildPlumeSeries(data)
       : data.traces.map(trace => {
       const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
@@ -423,7 +583,7 @@ export function Chart({ data, config, compareData }: {
         nameGap: 40,
         min: range?.yMin,
         max: range?.yMax,
-        splitLine: { lineStyle: { color: isPlume ? 'rgba(0,0,0,0.06)' : '#eee' } },
+        splitLine: { lineStyle: { color: (isPlume || isMeteogram) ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
       tooltip: {
         trigger: 'axis',
@@ -449,14 +609,16 @@ export function Chart({ data, config, compareData }: {
 
     console.log(`setOption: ${(performance.now() - setOptStart).toFixed(0)}ms (${series.length} series)`)
 
-    // Render KDE density on the overlay canvas for plume mode
+    // Render density overlay
     if (isPlume && densityRef.current) {
       renderDensity(densityRef.current, chartRef.current, data)
+    } else if (isMeteogram && densityRef.current) {
+      renderMeteogram(densityRef.current, chartRef.current, allData)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
     }
-  }, [data, config, compareData])
+  }, [data, config, compareData, allData, compareAllData])
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
