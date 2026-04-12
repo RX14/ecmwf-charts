@@ -76,16 +76,11 @@ function percentiles(values: number[], ps: number[]): number[] {
 
 function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
   const series: echarts.SeriesOption[] = []
-
-  // Group PF/EF traces by step → collect values for percentile computation
-  // Bold traces (CF, FC) rendered as lines on top
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   const boldTraces = data.traces.filter(t => t.member_type === 'cf' || t.member_type === 'fc')
 
   if (pfTraces.length > 1) {
     const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
-
-    // Group values by step across all traces
     const byStep = new Map<number, number[]>()
     for (const t of pfTraces) {
       for (let i = 0; i < t.steps.length; i++) {
@@ -96,34 +91,10 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
     }
     const steps = [...byStep.keys()].sort((a, b) => a - b)
     const times = steps.map(s => initTime + s * 3600_000)
-
-    // Compute percentiles at each step
-    const p10: number[] = [], p25: number[] = [], p50: number[] = []
-    const p75: number[] = [], p90: number[] = []
-    for (const s of steps) {
+    const p50 = steps.map(s => {
       const vals = byStep.get(s)!
-      const [a, b, c, d, e] = percentiles(vals, [10, 25, 50, 75, 90])
-      p10.push(a); p25.push(b); p50.push(c); p75.push(d); p90.push(e)
-    }
-
-    // Band as custom polygon series — avoids ECharts stacking bugs near zero
-    function bandSeries(lower: number[], upper: number[], color: string, z: number): echarts.SeriesOption {
-      return {
-        type: 'custom',
-        renderItem: (params: { dataIndex: number }, api: { coord: (v: number[]) => number[] }) => {
-          if (params.dataIndex > 0) return
-          const points: number[][] = []
-          for (let i = 0; i < times.length; i++) points.push(api.coord([times[i], upper[i]]))
-          for (let i = times.length - 1; i >= 0; i--) points.push(api.coord([times[i], lower[i]]))
-          return { type: 'polygon', shape: { points }, style: { fill: color } }
-        },
-        data: times.map(t => [t]),
-        z, silent: true,
-      } as echarts.SeriesOption
-    }
-
-    series.push(bandSeries(p10, p90, 'rgba(70, 120, 220, 0.2)', 1))
-    series.push(bandSeries(p25, p75, 'rgba(70, 120, 220, 0.3)', 2))
+      return percentiles(vals, [50])[0]
+    })
 
     // Median line
     series.push({
@@ -133,29 +104,28 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
       showSymbol: false, silent: true, z: 5,
     })
 
-    // Spaghetti on top of plume
+    // Faint spaghetti
     for (const trace of pfTraces) {
       const traceInit = new Date(trace.init_time + 'Z').getTime()
       series.push({
         type: 'line',
         data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
-        lineStyle: { width: 0.7, color: 'rgba(70, 120, 220, 0.3)' },
-        itemStyle: { color: 'rgba(70, 120, 220, 0.3)' },
+        lineStyle: { width: 0.5, color: 'rgba(70, 120, 220, 0.15)' },
+        itemStyle: { color: 'rgba(70, 120, 220, 0)' },
         showSymbol: false, silent: true, z: 3,
       })
     }
   }
 
-  // CF / FC lines: CF = dark blue (most probable member), FC = black (deterministic)
+  // CF / FC lines
   for (const trace of boldTraces) {
     const isCF = trace.member_type === 'cf'
     const color = isCF ? 'rgba(29, 78, 216, 0.5)' : 'rgba(0, 0, 0, 0.35)'
-    const width = 1.2
     const traceInit = new Date(trace.init_time + 'Z').getTime()
     series.push({
       type: 'line',
       data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
-      lineStyle: { width, color },
+      lineStyle: { width: 1.2, color },
       itemStyle: { color },
       showSymbol: false, z: 10,
     })
@@ -164,10 +134,144 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
   return series
 }
 
+function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+  const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  if (pfTraces.length < 2) return
+
+  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
+  const byStep = new Map<number, number[]>()
+  for (const t of pfTraces) {
+    for (let i = 0; i < t.steps.length; i++) {
+      const s = t.steps[i]
+      if (!byStep.has(s)) byStep.set(s, [])
+      byStep.get(s)!.push(t.values[i])
+    }
+  }
+  const steps = [...byStep.keys()].sort((a, b) => a - b)
+  const times = steps.map(s => initTime + s * 3600_000)
+
+  // Get grid pixel bounds from ECharts
+  const p1 = chart.convertToPixel('grid', [times[0], 0])
+  const p2 = chart.convertToPixel('grid', [times[times.length - 1], 1])
+  if (!p1 || !p2) return
+  const pxPerUnit = Math.abs(p1[1] - p2[1])  // pixels per data unit
+
+  // Get y-axis extent from the chart
+  const opt = chart.getOption() as { yAxis: { min?: number; max?: number }[] }
+  const yAxisOpt = opt.yAxis[0]
+  // Compute data extent for y
+  let yMin = Infinity, yMax = -Infinity
+  for (const vals of byStep.values()) {
+    for (const v of vals) {
+      if (v < yMin) yMin = v
+      if (v > yMax) yMax = v
+    }
+  }
+  const yPad = (yMax - yMin) * 0.3
+  yMin -= yPad; yMax += yPad
+  if (yAxisOpt.min != null) yMin = yAxisOpt.min as number
+  if (yAxisOpt.max != null) yMax = yAxisOpt.max as number
+
+  const topLeft = chart.convertToPixel('grid', [times[0], yMax])
+  const bottomRight = chart.convertToPixel('grid', [times[times.length - 1], yMin])
+  if (!topLeft || !bottomRight) return
+
+  const gridX = Math.round(topLeft[0])
+  const gridY = Math.round(topLeft[1])
+  const gridW = Math.round(bottomRight[0] - topLeft[0])
+  const gridH = Math.round(bottomRight[1] - topLeft[1])
+  if (gridW <= 0 || gridH <= 0) return
+
+  // Set canvas size
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+  // Build per-member step→value maps for interpolation
+  const memberTraces: { steps: number[]; values: number[] }[] = []
+  for (const t of pfTraces) {
+    memberTraces.push({ steps: t.steps, values: t.values })
+  }
+  const n = memberTraces.length
+
+  // Compute KDE at each pixel column by interpolating member values
+  const nYBins = gridH
+  const nXSamples = Math.min(gridW, 400)  // subsample x for performance
+  const columns: Float32Array[] = []
+  let maxDensity = 0
+
+  for (let xi = 0; xi < nXSamples; xi++) {
+    const dataTime = times[0] + (xi / (nXSamples - 1)) * (times[times.length - 1] - times[0])
+    const stepHours = (dataTime - initTime) / 3600_000
+
+    // Interpolate each member's value at this time
+    const vals: number[] = []
+    for (const mt of memberTraces) {
+      let si = 0
+      while (si < mt.steps.length - 1 && mt.steps[si + 1] < stepHours) si++
+      if (si >= mt.steps.length - 1) {
+        vals.push(mt.values[mt.values.length - 1])
+      } else if (mt.steps[si] >= stepHours) {
+        vals.push(mt.values[si])
+      } else {
+        const f = (stepHours - mt.steps[si]) / (mt.steps[si + 1] - mt.steps[si])
+        vals.push(mt.values[si] * (1 - f) + mt.values[si + 1] * f)
+      }
+    }
+
+    // Silverman bandwidth from interpolated values
+    const sorted = [...vals].sort((a, b) => a - b)
+    const mean = vals.reduce((a, b) => a + b, 0) / n
+    const sigma = Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / n)
+    const iqr = sorted[Math.floor(0.75 * (n - 1))] - sorted[Math.floor(0.25 * (n - 1))]
+    const h = Math.max(0.9 * Math.min(sigma, iqr / 1.34) * Math.pow(n, -0.2), 0.1)
+
+    const col = new Float32Array(nYBins)
+    for (let py = 0; py < nYBins; py++) {
+      const y = yMax - (py / nYBins) * (yMax - yMin)
+      let sum = 0
+      for (const v of vals) {
+        const z = (y - v) / h
+        if (z > -4 && z < 4) sum += Math.exp(-0.5 * z * z)
+      }
+      col[py] = sum / (n * h * 2.5066)
+    }
+    const colMax = col.reduce((a, b) => Math.max(a, b), 0)
+    if (colMax > maxDensity) maxDensity = colMax
+    columns.push(col)
+  }
+
+  if (maxDensity === 0) return
+
+  // Render to ImageData, scaling x from subsampled columns
+  const imageData = ctx.createImageData(gridW, gridH)
+  const buf = imageData.data
+
+  for (let px = 0; px < gridW; px++) {
+    const ci = (px / gridW) * (nXSamples - 1)
+    const c0 = Math.min(Math.floor(ci), nXSamples - 2)
+    const cf = ci - c0
+
+    for (let py = 0; py < gridH; py++) {
+      const d = columns[c0][py] * (1 - cf) + columns[c0 + 1][py] * cf
+      const alpha = Math.min(Math.pow(d / maxDensity, 0.7) * 240, 255)
+      const idx = (py * gridW + px) * 4
+      buf[idx] = 70
+      buf[idx + 1] = 120
+      buf[idx + 2] = 220
+      buf[idx + 3] = alpha
+    }
+  }
+
+  ctx.putImageData(imageData, gridX, gridY)
+}
+
 export function Chart({ data, config, compareData }: {
   data: ParamData; config: ParamConfig; compareData: ParamData | null
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
+  const densityRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
 
   useEffect(() => {
@@ -314,7 +418,20 @@ export function Chart({ data, config, compareData }: {
       },
       series,
     }, true)
+
+    // Render KDE density on the overlay canvas for plume mode
+    if (isPlume && densityRef.current) {
+      renderDensity(densityRef.current, chartRef.current, data)
+    } else if (densityRef.current) {
+      const dCtx = densityRef.current.getContext('2d')
+      if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
+    }
   }, [data, config, compareData])
 
-  return <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+  return (
+    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
+      <canvas ref={densityRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+      <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }} />
+    </div>
+  )
 }
