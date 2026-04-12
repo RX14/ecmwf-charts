@@ -9,6 +9,11 @@ const MODEL_STYLE: Record<string, { label: string; color: string }> = {
   'ifs':         { label: 'IFS',  color: '#d97706' },
 }
 
+// Precomputed exp(-0.5*z*z) lookup table for z in [0, 4] at 0.01 resolution
+const EXP_RES = 100  // entries per unit of z
+const EXP_LUT = new Float32Array(401)
+for (let i = 0; i <= 400; i++) { const z = i / EXP_RES; EXP_LUT[i] = Math.exp(-0.5 * z * z) }
+
 const LAT = 52.5257
 const LON = 13.5697
 
@@ -135,6 +140,7 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
 }
 
 function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+  const t0 = performance.now()
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
 
@@ -156,30 +162,25 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   if (!p1 || !p2) return
   const pxPerUnit = Math.abs(p1[1] - p2[1])  // pixels per data unit
 
-  // Get y-axis extent from the chart
-  const opt = chart.getOption() as { yAxis: { min?: number; max?: number }[] }
-  const yAxisOpt = opt.yAxis[0]
-  // Compute data extent for y
-  let yMin = Infinity, yMax = -Infinity
-  for (const vals of byStep.values()) {
-    for (const v of vals) {
-      if (v < yMin) yMin = v
-      if (v > yMax) yMax = v
-    }
-  }
-  const yPad = (yMax - yMin) * 0.3
-  yMin -= yPad; yMax += yPad
-  if (yAxisOpt.min != null) yMin = yAxisOpt.min as number
-  if (yAxisOpt.max != null) yMax = yAxisOpt.max as number
+  // Get actual grid pixel bounds and data range from ECharts
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+  const gridX = Math.round(rect.x)
+  const gridY = Math.round(rect.y)
+  const gridW = Math.round(rect.width)
+  const gridH = Math.round(rect.height)
+  if (gridW <= 0 || gridH <= 0) return
 
-  const topLeft = chart.convertToPixel('grid', [times[0], yMax])
-  const bottomRight = chart.convertToPixel('grid', [times[times.length - 1], yMin])
-  if (!topLeft || !bottomRight) return
+  const [, yMax] = chart.convertFromPixel('grid', [gridX, gridY])
+  const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
 
-  const gridX = Math.round(topLeft[0])
-  const gridY = Math.round(topLeft[1])
-  const gridW = Math.round(bottomRight[0] - topLeft[0])
-  const gridH = Math.round(bottomRight[1] - topLeft[1])
+  // Clip density to actual data time range
+  const xMinData = times[0]
+  const xMaxData = times[times.length - 1]
+  const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
+  const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
+  const dataW = dataRight - dataLeft
   if (gridW <= 0 || gridH <= 0) return
 
   // Set canvas size
@@ -196,13 +197,13 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   const n = memberTraces.length
 
   // Compute KDE at each pixel column by interpolating member values
-  const nYBins = gridH
-  const nXSamples = Math.min(gridW, 400)  // subsample x for performance
+  const nYBins = 300
+  const nXSamples = Math.min(gridW, 400)
   const columns: Float32Array[] = []
   let maxDensity = 0
 
   for (let xi = 0; xi < nXSamples; xi++) {
-    const dataTime = times[0] + (xi / (nXSamples - 1)) * (times[times.length - 1] - times[0])
+    const dataTime = xMinData + (xi / (nXSamples - 1)) * (xMaxData - xMinData)
     const stepHours = (dataTime - initTime) / 3600_000
 
     // Interpolate each member's value at this time
@@ -228,35 +229,40 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
     const h = Math.max(0.9 * Math.min(sigma, iqr / 1.34) * Math.pow(n, -0.2), 0.1)
 
     const col = new Float32Array(nYBins)
-    for (let py = 0; py < nYBins; py++) {
-      const y = yMax - (py / nYBins) * (yMax - yMin)
-      let sum = 0
-      for (const v of vals) {
-        const z = (y - v) / h
-        if (z > -4 && z < 4) sum += Math.exp(-0.5 * z * z)
+    const invH = 1 / h
+    const yScale = nYBins / (yMax - yMin)
+    for (const v of vals) {
+      // For each member, stamp its gaussian contribution onto the y-bins
+      const center = (yMax - v) * yScale
+      const reach = 4 * h * yScale  // ±4σ in bin space
+      const lo = Math.max(Math.floor(center - reach), 0)
+      const hi = Math.min(Math.ceil(center + reach), nYBins - 1)
+      for (let py = lo; py <= hi; py++) {
+        const y = yMax - (py / nYBins) * (yMax - yMin)
+        const z = (y - v) * invH
+        col[py] += EXP_LUT[Math.round(Math.abs(z) * EXP_RES)] ?? 0
       }
-      col[py] = sum / (n * h * 2.5066)
     }
+    const norm = 1 / (n * h * 2.5066)
+    for (let py = 0; py < nYBins; py++) col[py] *= norm
     const colMax = col.reduce((a, b) => Math.max(a, b), 0)
     if (colMax > maxDensity) maxDensity = colMax
     columns.push(col)
   }
 
   if (maxDensity === 0) return
+  const t1 = performance.now()
 
-  // Render to ImageData, scaling x from subsampled columns
-  const imageData = ctx.createImageData(gridW, gridH)
-  const buf = imageData.data
+  // Render to small ImageData, then scale up with drawImage
+  const small = ctx.createImageData(nXSamples, nYBins)
+  const buf = small.data
+  const invMax = 1 / maxDensity
 
-  for (let px = 0; px < gridW; px++) {
-    const ci = (px / gridW) * (nXSamples - 1)
-    const c0 = Math.min(Math.floor(ci), nXSamples - 2)
-    const cf = ci - c0
-
-    for (let py = 0; py < gridH; py++) {
-      const d = columns[c0][py] * (1 - cf) + columns[c0 + 1][py] * cf
-      const alpha = Math.min(Math.pow(d / maxDensity, 0.7) * 240, 255)
-      const idx = (py * gridW + px) * 4
+  for (let cx = 0; cx < nXSamples; cx++) {
+    const col = columns[cx]
+    for (let cy = 0; cy < nYBins; cy++) {
+      const alpha = Math.min(Math.pow(col[cy] * invMax, 0.7) * 240, 255)
+      const idx = (cy * nXSamples + cx) * 4
       buf[idx] = 70
       buf[idx + 1] = 120
       buf[idx + 2] = 220
@@ -264,7 +270,15 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
     }
   }
 
-  ctx.putImageData(imageData, gridX, gridY)
+  // Write to offscreen canvas, then scale up to grid area
+  const offscreen = new OffscreenCanvas(nXSamples, nYBins)
+  const offCtx = offscreen.getContext('2d')!
+  offCtx.putImageData(small, 0, 0)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
+  const t2 = performance.now()
+  console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nXSamples}x${nYBins} grid, ${gridW}x${gridH} pixels)`)
 }
 
 export function Chart({ data, config, compareData }: {
@@ -365,6 +379,7 @@ export function Chart({ data, config, compareData }: {
     const models = [...new Set(data.traces.map(t => t.model))]
     const ms = MODEL_STYLE[models[0]] ?? { label: models[0], color: '#888' }
 
+    const setOptStart = performance.now()
     chartRef.current.setOption({
       animation: false,
       useUTC: false,
@@ -418,6 +433,8 @@ export function Chart({ data, config, compareData }: {
       },
       series,
     }, true)
+
+    console.log(`setOption: ${(performance.now() - setOptStart).toFixed(0)}ms (${series.length} series)`)
 
     // Render KDE density on the overlay canvas for plume mode
     if (isPlume && densityRef.current) {
