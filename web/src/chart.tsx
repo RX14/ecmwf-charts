@@ -65,6 +65,104 @@ function nightBands(xMin: number, xMax: number): [number, number][] {
   return bands
 }
 
+function percentiles(values: number[], ps: number[]): number[] {
+  const sorted = [...values].sort((a, b) => a - b)
+  return ps.map(p => {
+    const i = (p / 100) * (sorted.length - 1)
+    const lo = Math.floor(i), hi = Math.ceil(i)
+    return lo === hi ? sorted[lo] : sorted[lo] + (sorted[hi] - sorted[lo]) * (i - lo)
+  })
+}
+
+function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
+  const series: echarts.SeriesOption[] = []
+
+  // Group PF/EF traces by step → collect values for percentile computation
+  // Bold traces (CF, FC) rendered as lines on top
+  const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  const boldTraces = data.traces.filter(t => t.member_type === 'cf' || t.member_type === 'fc')
+
+  if (pfTraces.length > 1) {
+    const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
+
+    // Group values by step across all traces
+    const byStep = new Map<number, number[]>()
+    for (const t of pfTraces) {
+      for (let i = 0; i < t.steps.length; i++) {
+        const s = t.steps[i]
+        if (!byStep.has(s)) byStep.set(s, [])
+        byStep.get(s)!.push(t.values[i])
+      }
+    }
+    const steps = [...byStep.keys()].sort((a, b) => a - b)
+    const times = steps.map(s => initTime + s * 3600_000)
+
+    // Compute percentiles at each step
+    const p10: number[] = [], p25: number[] = [], p50: number[] = []
+    const p75: number[] = [], p90: number[] = []
+    for (const s of steps) {
+      const vals = byStep.get(s)!
+      const [a, b, c, d, e] = percentiles(vals, [10, 25, 50, 75, 90])
+      p10.push(a); p25.push(b); p50.push(c); p75.push(d); p90.push(e)
+    }
+
+    // Band as custom polygon series — avoids ECharts stacking bugs near zero
+    function bandSeries(lower: number[], upper: number[], color: string, z: number): echarts.SeriesOption {
+      return {
+        type: 'custom',
+        renderItem: (params: { dataIndex: number }, api: { coord: (v: number[]) => number[] }) => {
+          if (params.dataIndex > 0) return
+          const points: number[][] = []
+          for (let i = 0; i < times.length; i++) points.push(api.coord([times[i], upper[i]]))
+          for (let i = times.length - 1; i >= 0; i--) points.push(api.coord([times[i], lower[i]]))
+          return { type: 'polygon', shape: { points }, style: { fill: color } }
+        },
+        data: times.map(t => [t]),
+        z, silent: true,
+      } as echarts.SeriesOption
+    }
+
+    series.push(bandSeries(p10, p90, 'rgba(70, 120, 220, 0.15)', 1))
+    series.push(bandSeries(p25, p75, 'rgba(70, 120, 220, 0.25)', 2))
+
+    // Median line
+    series.push({
+      type: 'line', data: times.map((t, i) => [t, p50[i]]),
+      lineStyle: { width: 1.5, color: 'rgba(70, 120, 220, 0.8)' },
+      itemStyle: { color: 'rgba(70, 120, 220, 0.8)' },
+      showSymbol: false, silent: true, z: 5,
+    })
+
+    // Spaghetti on top of plume
+    for (const trace of pfTraces) {
+      const traceInit = new Date(trace.init_time + 'Z').getTime()
+      series.push({
+        type: 'line',
+        data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
+        lineStyle: { width: 0.7, color: 'rgba(70, 120, 220, 0.25)' },
+        itemStyle: { color: 'rgba(70, 120, 220, 0.25)' },
+        showSymbol: false, silent: true, z: 3,
+      })
+    }
+  }
+
+  // CF / FC lines
+  for (const trace of boldTraces) {
+    const isSingle = trace.model === 'aifs-single'
+    const color = isSingle ? '#16a34a' : '#ff6b6b'
+    const traceInit = new Date(trace.init_time + 'Z').getTime()
+    series.push({
+      type: 'line',
+      data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
+      lineStyle: { width: 1.5, color },
+      itemStyle: { color },
+      showSymbol: false, z: 10,
+    })
+  }
+
+  return series
+}
+
 export function Chart({ data, config, compareData }: {
   data: ParamData; config: ParamConfig; compareData: ParamData | null
 }) {
@@ -89,6 +187,7 @@ export function Chart({ data, config, compareData }: {
     if (!chartRef.current || !data.traces.length) return
 
     const isBar = config.chartType === 'bar'
+    const isPlume = config.chartType === 'plume'
     const lock = compareData?.traces.length
 
     const range = lock
@@ -107,7 +206,9 @@ export function Chart({ data, config, compareData }: {
     }
     const nights = nightBands(range?.xMin ?? xMin, range?.xMax ?? xMax)
 
-    const series: echarts.SeriesOption[] = data.traces.map(trace => {
+    const series: echarts.SeriesOption[] = isPlume
+      ? buildPlumeSeries(data)
+      : data.traces.map(trace => {
       const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
       const isSingle = trace.model === 'aifs-single'
       const vals = isBar ? deaccumulate(trace.values) : trace.values
