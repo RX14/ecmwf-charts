@@ -57,11 +57,13 @@ function reducer(state: State, action: Action): State {
     }
     case 'SELECT_MODEL': {
       const times = initTimesForGroup(state.runs, action.model)
+      const initTime = times.includes(state.initTime) ? state.initTime
+        : closestTime(times, state.initTime)
       return {
         ...state,
         prev: { model: state.model, initTime: state.initTime, data: state.data },
         model: action.model,
-        initTime: times[0] ?? '',
+        initTime,
         data: null,
       }
     }
@@ -91,6 +93,18 @@ function reducer(state: State, action: Action): State {
     case 'ERROR':
       return { ...state, loading: false, error: action.error }
   }
+}
+
+function closestTime(times: string[], target: string): string {
+  if (!times.length) return ''
+  const t = new Date(target + 'Z').getTime()
+  let best = times[0]
+  let bestDiff = Math.abs(new Date(best + 'Z').getTime() - t)
+  for (const time of times) {
+    const diff = Math.abs(new Date(time + 'Z').getTime() - t)
+    if (diff < bestDiff) { best = time; bestDiff = diff }
+  }
+  return best
 }
 
 function readURL(): { model?: string; param?: string; initTime?: string } {

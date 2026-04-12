@@ -38,7 +38,11 @@ async def main():
         limits=httpx.Limits(max_connections=1),
         timeout=10,
     )
-    ingester = Ingester(store)
+    ingester = Ingester(
+        store,
+        max_workers=int(os.environ.get("ECMWF_WORKERS", "4")),
+        max_connections=int(os.environ.get("ECMWF_CONNECTIONS", "2")),
+    )
     ingester.start()
 
     _build_frontend()

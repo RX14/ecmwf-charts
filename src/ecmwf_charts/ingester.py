@@ -85,12 +85,12 @@ class DownloadJob:
 
 
 class Ingester:
-    def __init__(self, store: Store, max_workers: int = 2):
+    def __init__(self, store: Store, max_workers: int = 2, max_connections: int = 2):
         self.store = store
         self.http = httpx.Client(
             transport=RetryTransport(
                 transport=httpx.HTTPTransport(
-                    limits=httpx.Limits(max_connections=max_workers),
+                    limits=httpx.Limits(max_connections=max_connections),
                 ),
                 retry=RETRY,
             ),
