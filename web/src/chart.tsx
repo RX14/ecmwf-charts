@@ -122,8 +122,8 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
       } as echarts.SeriesOption
     }
 
-    series.push(bandSeries(p10, p90, 'rgba(70, 120, 220, 0.15)', 1))
-    series.push(bandSeries(p25, p75, 'rgba(70, 120, 220, 0.25)', 2))
+    series.push(bandSeries(p10, p90, 'rgba(70, 120, 220, 0.2)', 1))
+    series.push(bandSeries(p25, p75, 'rgba(70, 120, 220, 0.3)', 2))
 
     // Median line
     series.push({
@@ -139,22 +139,23 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
       series.push({
         type: 'line',
         data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
-        lineStyle: { width: 0.7, color: 'rgba(70, 120, 220, 0.25)' },
-        itemStyle: { color: 'rgba(70, 120, 220, 0.25)' },
+        lineStyle: { width: 0.7, color: 'rgba(70, 120, 220, 0.3)' },
+        itemStyle: { color: 'rgba(70, 120, 220, 0.3)' },
         showSymbol: false, silent: true, z: 3,
       })
     }
   }
 
-  // CF / FC lines
+  // CF / FC lines: CF = dark blue (most probable member), FC = black (deterministic)
   for (const trace of boldTraces) {
-    const isSingle = trace.model === 'aifs-single'
-    const color = isSingle ? '#16a34a' : '#ff6b6b'
+    const isCF = trace.member_type === 'cf'
+    const color = isCF ? 'rgba(29, 78, 216, 0.5)' : 'rgba(0, 0, 0, 0.35)'
+    const width = 1.2
     const traceInit = new Date(trace.init_time + 'Z').getTime()
     series.push({
       type: 'line',
       data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
-      lineStyle: { width: 1.5, color },
+      lineStyle: { width, color },
       itemStyle: { color },
       showSymbol: false, z: 10,
     })
@@ -215,15 +216,16 @@ export function Chart({ data, config, compareData }: {
       const traceInit = new Date(trace.init_time + 'Z').getTime()
       const points = trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]])
 
-      // Colors: CF = red, FC (aifs-single) = green, PF/EF = light blue
-      const boldColor = isSingle ? '#16a34a' : '#ff6b6b'
+      // Colors: CF = dark blue, FC = black, PF/EF = light blue
+      const isCF = trace.member_type === 'cf'
+      const boldColor = isCF ? 'rgba(29, 78, 216, 0.5)' : 'rgba(0, 0, 0, 0.35)'
       const thinColor = 'rgba(70, 120, 220, 0.37)'
 
       if (isBar && isBold) {
         return {
           type: 'bar' as const,
           data: points,
-          itemStyle: { color: isSingle ? 'rgba(22, 163, 74, 0.6)' : 'rgba(100, 149, 237, 0.6)' },
+          itemStyle: { color: isCF ? 'rgba(29, 78, 216, 0.6)' : 'rgba(0, 0, 0, 0.4)' },
           barWidth: '60%',
           z: 5,
         }
