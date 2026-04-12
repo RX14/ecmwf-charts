@@ -30,11 +30,14 @@ Design notes
 - Retention is handled by delete_runs_before, which removes both DB rows and files.
 """
 
+import logging
 import sqlite3
 import enum
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 class MemberType(enum.Enum):
@@ -95,17 +98,12 @@ class Store:
                 PRIMARY KEY (model, init_time)
             )
         """)
-        self._conn.execute("""
-            CREATE TABLE IF NOT EXISTS grib_files (
-                model TEXT NOT NULL,
-                init_time TEXT NOT NULL,
-                step INTEGER NOT NULL,
-                member_type TEXT NOT NULL,
-                file_path TEXT NOT NULL,
-                PRIMARY KEY (model, init_time, step, member_type),
-                FOREIGN KEY (model, init_time) REFERENCES runs(model, init_time)
-            )
-        """)
+
+        if self._conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='grib_files'"
+        ).fetchone():
+            self._migrate_drop_grib_files()
+
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS grib_messages (
                 model TEXT NOT NULL,
@@ -114,9 +112,9 @@ class Store:
                 member_type TEXT NOT NULL,
                 param TEXT NOT NULL,
                 member INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
                 offset INTEGER NOT NULL,
-                FOREIGN KEY (model, init_time, step, member_type)
-                    REFERENCES grib_files(model, init_time, step, member_type)
+                PRIMARY KEY (model, init_time, step, member_type, param, member)
             )
         """)
         self._conn.execute("""
@@ -124,6 +122,37 @@ class Store:
             ON grib_messages (model, init_time, step, member_type, param)
         """)
         self._conn.commit()
+
+    def _migrate_drop_grib_files(self):
+        """Migrate from two-table schema (grib_files + grib_messages) to single table."""
+        log.info("Migrating schema: merging grib_files into grib_messages")
+        self._conn.execute("""
+            CREATE TABLE grib_messages_new (
+                model TEXT NOT NULL,
+                init_time TEXT NOT NULL,
+                step INTEGER NOT NULL,
+                member_type TEXT NOT NULL,
+                param TEXT NOT NULL,
+                member INTEGER NOT NULL,
+                file_path TEXT NOT NULL,
+                offset INTEGER NOT NULL,
+                PRIMARY KEY (model, init_time, step, member_type, param, member)
+            )
+        """)
+        self._conn.execute("""
+            INSERT INTO grib_messages_new
+                (model, init_time, step, member_type, param, member, file_path, offset)
+            SELECT m.model, m.init_time, m.step, m.member_type,
+                   m.param, m.member, f.file_path, m.offset
+            FROM grib_messages m
+            JOIN grib_files f ON f.model = m.model AND f.init_time = m.init_time
+                AND f.step = m.step AND f.member_type = m.member_type
+        """)
+        self._conn.execute("DROP TABLE grib_messages")
+        self._conn.execute("DROP TABLE grib_files")
+        self._conn.execute("ALTER TABLE grib_messages_new RENAME TO grib_messages")
+        self._conn.commit()
+        log.info("Migration complete")
 
     # -- Write side (ingester) --
 
@@ -142,23 +171,12 @@ class Store:
         file_path: Path,
         messages: list[GribMessage],
     ):
-        file_key = (*run._key, step, member_type.value)
-        self._conn.execute(
-            """INSERT OR REPLACE INTO grib_files
-               (model, init_time, step, member_type, file_path)
-               VALUES (?, ?, ?, ?, ?)""",
-            (*file_key, str(file_path)),
-        )
-        self._conn.execute(
-            """DELETE FROM grib_messages
-               WHERE model = ? AND init_time = ? AND step = ? AND member_type = ?""",
-            file_key,
-        )
+        key = (*run._key, step, member_type.value)
         self._conn.executemany(
-            """INSERT INTO grib_messages
-               (model, init_time, step, member_type, param, member, offset)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
-            [(*file_key, m.param, m.member, m.offset) for m in messages],
+            """INSERT OR REPLACE INTO grib_messages
+               (model, init_time, step, member_type, param, member, file_path, offset)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [(*key, m.param, m.member, str(file_path), m.offset) for m in messages],
         )
         self._conn.commit()
 
@@ -170,7 +188,7 @@ class Store:
         for row in rows:
             key = (row["model"], row["init_time"])
             files = self._conn.execute(
-                "SELECT file_path FROM grib_files WHERE model = ? AND init_time = ?",
+                "SELECT DISTINCT file_path FROM grib_messages WHERE model = ? AND init_time = ?",
                 key,
             ).fetchall()
             for f in files:
@@ -179,9 +197,6 @@ class Store:
                     p.unlink()
             self._conn.execute(
                 "DELETE FROM grib_messages WHERE model = ? AND init_time = ?", key,
-            )
-            self._conn.execute(
-                "DELETE FROM grib_files WHERE model = ? AND init_time = ?", key,
             )
             self._conn.execute(
                 "DELETE FROM runs WHERE model = ? AND init_time = ?", key,
@@ -196,7 +211,7 @@ class Store:
         clauses: list[str] = []
         if has_data:
             clauses.append(
-                "EXISTS (SELECT 1 FROM grib_files g"
+                "EXISTS (SELECT 1 FROM grib_messages g"
                 " WHERE g.model = r.model AND g.init_time = r.init_time)"
             )
         if model:
@@ -233,18 +248,12 @@ class Store:
         steps: list[int] | None = None,
         member_type: MemberType | None = None,
     ) -> list[GribFile]:
-        query = "SELECT * FROM grib_files WHERE model = ? AND init_time = ?"
+        query = """SELECT DISTINCT step, member_type, file_path
+                   FROM grib_messages WHERE model = ? AND init_time = ?"""
         args: list = [*run._key]
 
         if param:
-            query += """ AND EXISTS (
-                SELECT 1 FROM grib_messages m
-                WHERE m.model = grib_files.model
-                  AND m.init_time = grib_files.init_time
-                  AND m.step = grib_files.step
-                  AND m.member_type = grib_files.member_type
-                  AND m.param = ?
-            )"""
+            query += " AND param = ?"
             args.append(param)
 
         if steps:
@@ -286,14 +295,12 @@ class Store:
         """Get all GRIB files for a run+param with their message offsets.
 
         Returns one FileMessages per file, ordered by step then member_type.
-        Single query — replaces the per-step get_grib_files + get_message_offsets pattern.
         """
         rows = self._conn.execute(
-            """SELECT f.file_path, f.step, f.member_type, m.member, m.offset
-               FROM grib_files f
-               JOIN grib_messages m USING (model, init_time, step, member_type)
-               WHERE f.model = ? AND f.init_time = ? AND m.param = ?
-               ORDER BY f.step, f.member_type, m.member""",
+            """SELECT file_path, step, member_type, member, offset
+               FROM grib_messages
+               WHERE model = ? AND init_time = ? AND param = ?
+               ORDER BY step, member_type, member""",
             (*run._key, param),
         ).fetchall()
 
@@ -316,7 +323,7 @@ class Store:
 
     def get_available_steps(self, run: Run) -> list[int]:
         rows = self._conn.execute(
-            "SELECT DISTINCT step FROM grib_files WHERE model = ? AND init_time = ? ORDER BY step",
+            "SELECT DISTINCT step FROM grib_messages WHERE model = ? AND init_time = ? ORDER BY step",
             run._key,
         ).fetchall()
         return [r["step"] for r in rows]

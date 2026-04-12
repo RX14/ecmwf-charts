@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 from datetime import datetime
 from pathlib import Path
@@ -75,6 +77,32 @@ class TestRegisterGrib:
         store.create_run(run)
         store.register_grib(run, 24, MemberType.CF, Path("cf.grib2"), _msgs("2d"))
         assert len(store.get_grib_files(run)) == 1
+
+    def test_per_param_files_at_same_step(self, store):
+        """DWD-style: separate files per param at the same step and member_type."""
+        run = make_run()
+        store.create_run(run)
+        store.register_grib(run, 6, MemberType.FC, Path("t_2m_006.grib2"), _msgs("2t"))
+        store.register_grib(run, 6, MemberType.FC, Path("td_2m_006.grib2"), _msgs("2d"))
+
+        # Both files coexist — old schema would have overwritten
+        files = store.get_grib_files(run)
+        assert len(files) == 2
+        paths = {f.file_path for f in files}
+        assert paths == {Path("t_2m_006.grib2"), Path("td_2m_006.grib2")}
+
+        # Param filter returns the right file
+        files_2t = store.get_grib_files(run, param="2t")
+        assert len(files_2t) == 1
+        assert files_2t[0].file_path == Path("t_2m_006.grib2")
+
+        # get_files_with_messages returns both with correct offsets
+        fm_2t = store.get_files_with_messages(run, "2t")
+        fm_2d = store.get_files_with_messages(run, "2d")
+        assert len(fm_2t) == 1
+        assert fm_2t[0].file_path == Path("t_2m_006.grib2")
+        assert len(fm_2d) == 1
+        assert fm_2d[0].file_path == Path("td_2m_006.grib2")
 
 
 class TestMessageOffsets:
@@ -254,3 +282,60 @@ class TestRetention:
         store.create_run(make_run())
         store.delete_runs_before(datetime(2026, 4, 9, 0))
         assert len(store.list_runs()) == 1
+
+
+class TestSchemaMigration:
+    """Opening a Store with the old two-table schema auto-migrates."""
+
+    def _create_old_schema(self, db_path):
+        conn = sqlite3.connect(db_path)
+        conn.execute("""CREATE TABLE runs (
+            model TEXT NOT NULL, init_time TEXT NOT NULL,
+            PRIMARY KEY (model, init_time))""")
+        conn.execute("""CREATE TABLE grib_files (
+            model TEXT NOT NULL, init_time TEXT NOT NULL,
+            step INTEGER NOT NULL, member_type TEXT NOT NULL,
+            file_path TEXT NOT NULL,
+            PRIMARY KEY (model, init_time, step, member_type))""")
+        conn.execute("""CREATE TABLE grib_messages (
+            model TEXT NOT NULL, init_time TEXT NOT NULL,
+            step INTEGER NOT NULL, member_type TEXT NOT NULL,
+            param TEXT NOT NULL, member INTEGER NOT NULL,
+            offset INTEGER NOT NULL)""")
+        conn.execute("INSERT INTO runs VALUES ('m', '2026-04-10T12:00:00')")
+        conn.execute("INSERT INTO grib_files VALUES ('m', '2026-04-10T12:00:00', 0, 'cf', '/data/cf.grib2')")
+        conn.execute("INSERT INTO grib_messages VALUES ('m', '2026-04-10T12:00:00', 0, 'cf', '2t', 0, 0)")
+        conn.execute("INSERT INTO grib_messages VALUES ('m', '2026-04-10T12:00:00', 0, 'cf', '2d', 0, 1000)")
+        conn.commit()
+        conn.close()
+
+    def test_migrates_data(self, tmp_path):
+        db_path = tmp_path / "old.db"
+        self._create_old_schema(db_path)
+
+        store = Store(db_path, tmp_path / "gribs")
+
+        # grib_files table should be gone
+        tables = [r[0] for r in store._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()]
+        assert "grib_files" not in tables
+
+        # Data should be queryable through normal API
+        run = Run(model="m", init_time=datetime(2026, 4, 10, 12))
+        files = store.get_grib_files(run)
+        assert len(files) == 1
+        assert files[0].file_path == Path("/data/cf.grib2")
+
+        msgs = store.get_message_offsets(run, 0, MemberType.CF, "2t")
+        assert len(msgs) == 1
+        store.close()
+
+    def test_fresh_db_has_no_grib_files_table(self, tmp_path):
+        store = Store(tmp_path / "fresh.db", tmp_path / "gribs")
+        tables = [r[0] for r in store._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        ).fetchall()]
+        assert "grib_files" not in tables
+        assert "grib_messages" in tables
+        store.close()
