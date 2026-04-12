@@ -33,9 +33,11 @@ Design notes
 import logging
 import sqlite3
 import enum
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 log = logging.getLogger(__name__)
 
@@ -85,10 +87,24 @@ class Store:
         self.db_path = Path(db_path)
         self.grib_dir = Path(grib_dir)
         self.grib_dir.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._local = threading.local()
+        conn = self._conn
+        conn.execute("PRAGMA journal_mode=WAL")
         self._create_tables()
+
+    def _make_conn(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    @property
+    def _conn(self) -> sqlite3.Connection:
+        """Per-thread connection. Each thread gets its own."""
+        conn: Any = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._make_conn()
+            self._local.conn = conn
+        return conn
 
     def _create_tables(self):
         self._conn.execute("""
@@ -329,4 +345,7 @@ class Store:
         return [r["step"] for r in rows]
 
     def close(self):
-        self._conn.close()
+        conn: Any = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
