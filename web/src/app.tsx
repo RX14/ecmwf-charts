@@ -44,13 +44,15 @@ type Action =
 function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'RUNS_LOADED': {
-      const model = 'AIFS'
+      const model = state.model || 'AIFS'
       const times = initTimesForGroup(action.runs, model)
+      const initTime = state.initTime && times.includes(state.initTime)
+        ? state.initTime : (times[0] ?? '')
       return {
         ...state,
         runs: action.runs,
         model,
-        initTime: times[0] ?? '',
+        initTime,
       }
     }
     case 'SELECT_MODEL': {
@@ -91,13 +93,31 @@ function reducer(state: State, action: Action): State {
   }
 }
 
+function readURL(): { model?: string; param?: string; initTime?: string } {
+  const p = new URLSearchParams(location.search)
+  return {
+    model: p.get('model') ?? undefined,
+    param: p.get('param') ?? undefined,
+    initTime: p.get('init_time') ?? undefined,
+  }
+}
+
+function writeURL(model: string, param: string, initTime: string) {
+  const p = new URLSearchParams()
+  if (model) p.set('model', model)
+  if (param) p.set('param', param)
+  if (initTime) p.set('init_time', initTime)
+  history.replaceState(null, '', '?' + p.toString())
+}
+
 function formatTime(iso: string): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 13)}z`
 }
 
 function App() {
+  const url = readURL()
   const [state, dispatch] = useReducer(reducer, {
-    runs: [], model: '', initTime: '', param: '2d',
+    runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? '2d',
     data: null, prev: null, loading: true, error: null,
   })
 
@@ -129,6 +149,11 @@ function App() {
 
     return () => controller.abort()
   }, [state.model, state.initTime, state.param])
+
+  // Sync state to URL
+  useEffect(() => {
+    if (state.model && state.param) writeURL(state.model, state.param, state.initTime)
+  }, [state.model, state.param, state.initTime])
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = PARAMS.find(p => p.key === state.param)!
