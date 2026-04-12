@@ -7,6 +7,7 @@ The store is the shared state between them.
 import asyncio
 import logging
 import os
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -40,6 +41,7 @@ async def main():
     ingester = Ingester(store)
     ingester.start()
 
+    _build_frontend()
     app = make_app(store)
     server = uvicorn.Server(uvicorn.Config(
         app, host="0.0.0.0", port=API_PORT, log_level="info",
@@ -58,6 +60,16 @@ async def main():
         ingester.stop()
         await scheduler_http.aclose()
         store.close()
+
+
+def _build_frontend():
+    web_dir = Path(__file__).resolve().parent.parent.parent / "web"
+    if not (web_dir / "package.json").exists():
+        return
+    log.info("Building frontend...")
+    subprocess.run(["npm", "install"], cwd=web_dir, check=True)
+    subprocess.run(["npx", "tsc"], cwd=web_dir, check=True)
+    log.info("Frontend built")
 
 
 def _data_dir() -> Path:
