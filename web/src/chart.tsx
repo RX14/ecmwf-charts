@@ -117,7 +117,7 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
         data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
         lineStyle: { width: 0.5, color: 'rgba(70, 120, 220, 0.15)' },
         itemStyle: { color: 'rgba(70, 120, 220, 0)' },
-        showSymbol: false, silent: true, z: 3,
+        showSymbol: false, symbol: 'none', silent: true, z: 3,
       })
     }
   }
@@ -423,7 +423,7 @@ export function Chart({ data, config, compareData }: {
         nameGap: 40,
         min: range?.yMin,
         max: range?.yMax,
-        splitLine: { lineStyle: { color: '#eee' } },
+        splitLine: { lineStyle: { color: isPlume ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
       tooltip: {
         trigger: 'axis',
