@@ -199,42 +199,55 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   // Compute KDE at each pixel column by interpolating member values
   const nYBins = 300
   const nXSamples = Math.min(gridW, 400)
+  const yScale = nYBins / (yMax - yMin)
   const columns: Float32Array[] = []
   let maxDensity = 0
+
+  // Precompute all member values at all x-samples in one pass
+  // matrix[xi * n + mi] = interpolated value for member mi at x-sample xi
+  const matrix = new Float32Array(nXSamples * n)
+  const stepIndices = new Int32Array(n)  // warm-start index per member
 
   for (let xi = 0; xi < nXSamples; xi++) {
     const dataTime = xMinData + (xi / (nXSamples - 1)) * (xMaxData - xMinData)
     const stepHours = (dataTime - initTime) / 3600_000
+    const base = xi * n
 
-    // Interpolate each member's value at this time
-    const vals: number[] = []
-    for (const mt of memberTraces) {
-      let si = 0
+    for (let mi = 0; mi < n; mi++) {
+      const mt = memberTraces[mi]
+      // Continue from previous index (x-samples are monotonic)
+      let si = stepIndices[mi]
       while (si < mt.steps.length - 1 && mt.steps[si + 1] < stepHours) si++
+      stepIndices[mi] = si
+
       if (si >= mt.steps.length - 1) {
-        vals.push(mt.values[mt.values.length - 1])
+        matrix[base + mi] = mt.values[mt.values.length - 1]
       } else if (mt.steps[si] >= stepHours) {
-        vals.push(mt.values[si])
+        matrix[base + mi] = mt.values[si]
       } else {
         const f = (stepHours - mt.steps[si]) / (mt.steps[si + 1] - mt.steps[si])
-        vals.push(mt.values[si] * (1 - f) + mt.values[si + 1] * f)
+        matrix[base + mi] = mt.values[si] * (1 - f) + mt.values[si + 1] * f
       }
     }
+  }
 
-    // Silverman bandwidth from interpolated values
-    const sorted = [...vals].sort((a, b) => a - b)
-    const mean = vals.reduce((a, b) => a + b, 0) / n
-    const sigma = Math.sqrt(vals.reduce((a, v) => a + (v - mean) ** 2, 0) / n)
+  // KDE loop over precomputed matrix
+  for (let xi = 0; xi < nXSamples; xi++) {
+    const base = xi * n
+
+    // Silverman bandwidth from this column's values
+    const sorted = Array.from(matrix.subarray(base, base + n)).sort((a, b) => a - b)
+    const mean = sorted.reduce((a, b) => a + b, 0) / n
+    const sigma = Math.sqrt(sorted.reduce((a, v) => a + (v - mean) ** 2, 0) / n)
     const iqr = sorted[Math.floor(0.75 * (n - 1))] - sorted[Math.floor(0.25 * (n - 1))]
     const h = Math.max(0.9 * Math.min(sigma, iqr / 1.34) * Math.pow(n, -0.2), 0.1)
 
     const col = new Float32Array(nYBins)
     const invH = 1 / h
-    const yScale = nYBins / (yMax - yMin)
-    for (const v of vals) {
-      // For each member, stamp its gaussian contribution onto the y-bins
+    const reach = 4 * h * yScale
+    for (let mi = 0; mi < n; mi++) {
+      const v = matrix[base + mi]
       const center = (yMax - v) * yScale
-      const reach = 4 * h * yScale  // ±4σ in bin space
       const lo = Math.max(Math.floor(center - reach), 0)
       const hi = Math.min(Math.ceil(center + reach), nYBins - 1)
       for (let py = lo; py <= hi; py++) {
