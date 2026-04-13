@@ -339,9 +339,9 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
   const dataW = dataRight - dataLeft
 
-  // Additive accumulation buffer
-  const nX = Math.min(dataW, 400)
-  const nY = 300
+  // Additive accumulation buffer at native canvas resolution
+  const nX = dataW
+  const nY = gridH
   const buf = new Float32Array(nX * nY)  // accumulates density
   const fcBuf = new Float32Array(nX * nY)  // separate buffer for FC (oper) in grey
 
@@ -385,14 +385,14 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
     si = 0
   }
 
-  // Render to canvas
+  // Render directly at canvas resolution — no scaling, no smoothing
   canvas.width = canvas.offsetWidth
   canvas.height = canvas.offsetHeight
   const ctx = canvas.getContext('2d')!
   ctx.clearRect(0, 0, canvas.width, canvas.height)
 
-  const small = ctx.createImageData(nX, nY)
-  const pixels = small.data
+  const img = ctx.createImageData(nX, nY)
+  const pixels = img.data
 
   for (let i = 0; i < nX * nY; i++) {
     const blue = buf[i]
@@ -408,15 +408,10 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
     pixels[idx + 3] = Math.min(Math.round(Math.pow(total, 0.7) * 255), 255)
   }
 
-  const offscreen = new OffscreenCanvas(nX, nY)
-  const offCtx = offscreen.getContext('2d')!
-  offCtx.putImageData(small, 0, 0)
-  ctx.imageSmoothingEnabled = true
-  ctx.imageSmoothingQuality = 'high'
-  ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
+  ctx.putImageData(img, dataLeft, gridY)
 
   const t1 = performance.now()
-  console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} grid)`)
+  console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
 export function Chart({ data, allData, config, compareData, compareAllData }: {
