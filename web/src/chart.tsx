@@ -67,6 +67,24 @@ function percentiles(values: number[], ps: number[]): number[] {
   })
 }
 
+function ensembleStats(traces: Trace[], axisTime: number): { p10: number; p50: number; p90: number } | null {
+  const pfTraces = traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  if (pfTraces.length < 2) return null
+  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
+  const stepHours = (axisTime - initTime) / 3600_000
+  const values: number[] = []
+  for (const t of pfTraces) {
+    let best = 0, bestDiff = Math.abs(t.steps[0] - stepHours)
+    for (let i = 1; i < t.steps.length; i++) {
+      const diff = Math.abs(t.steps[i] - stepHours)
+      if (diff < bestDiff) { best = i; bestDiff = diff }
+    }
+    values.push(t.values[best])
+  }
+  const [p10, p50, p90] = percentiles(values, [10, 50, 90])
+  return { p10, p50, p90 }
+}
+
 function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
   const series: echarts.SeriesOption[] = []
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
@@ -552,20 +570,45 @@ export function Chart({ data, allData, config, compareData, compareAllData }: {
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'line' },
+        position: () => {
+          const cs = (chartRef.current as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number } } } } } | null)?.getModel().getComponent('grid', 0)?.coordinateSystem
+          const r = cs?.getRect()
+          return r ? [r.x + 8, r.y + 8] : [10, 10]
+        },
+        backgroundColor: 'rgba(255,255,255,0.95)',
+        borderColor: '#ddd',
+        textStyle: { fontSize: 12 },
         formatter: (params: unknown) => {
-          const ps = params as { value: [number, number] }[]
+          const ps = params as { axisValue: number; value: [number, number] }[]
           if (!ps?.length) return ''
-          const t = new Date(ps[0].value[0])
-          const time = t.toLocaleDateString('en-GB', {
+          const axisTime = ps[0].axisValue
+          const time = new Date(axisTime).toLocaleDateString('en-GB', {
             weekday: 'short', day: 'numeric', month: 'short',
             hour: '2-digit', minute: '2-digit', hour12: false,
           })
-          const vals = ps.map(p => p.value[1]).filter(v => v != null)
-          const min = Math.min(...vals)
-          const max = Math.max(...vals)
+
+          const fmt = (s: { p10: number; p50: number; p90: number }, unit: string) =>
+            `<b>${s.p50.toFixed(1)}</b> (${s.p10.toFixed(1)} – ${s.p90.toFixed(1)})${unit}`
+
+          if (isMeteogram) {
+            const tStats = ensembleStats(allData['2t'].traces, axisTime)
+            const dStats = allData['2d'] ? ensembleStats(allData['2d'].traces, axisTime) : null
+            const tUnit = allData['2t'].unit || ''
+            const dUnit = allData['2d']?.unit || ''
+            const lines = [time]
+            if (tStats) lines.push(`T&nbsp;&nbsp;${fmt(tStats, tUnit)}`)
+            if (dStats) lines.push(`Td&nbsp;${fmt(dStats, dUnit)}`)
+            return lines.join('<br/>')
+          }
+
+          const stats = ensembleStats(data.traces, axisTime)
           const unit = data.unit || ''
-          if (vals.length === 1) return `${time}<br/><b>${vals[0].toFixed(1)}${unit}</b>`
-          return `${time}<br/><b>${min.toFixed(1)} – ${max.toFixed(1)}${unit}</b>`
+          if (stats) return `${time}<br/>${fmt(stats, unit)}`
+
+          // Fallback: no ensemble — show first value
+          const vals = ps.map(p => p.value?.[1]).filter(v => v != null)
+          if (!vals.length) return time
+          return `${time}<br/><b>${vals[0].toFixed(1)}${unit}</b>`
         },
       },
       series,
