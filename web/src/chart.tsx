@@ -21,30 +21,18 @@ function deaccumulate(values: number[]): number[] {
   return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))
 }
 
-function computeRanges(datasets: ParamData[], isBar: boolean) {
-  let yMin = Infinity, yMax = -Infinity, xMin = Infinity, xMax = -Infinity
-  for (const d of datasets) {
-    if (!d.traces.length) continue
-    const init = new Date(d.traces[0].init_time + 'Z').getTime()
-    for (const t of d.traces) {
-      const vals = isBar ? deaccumulate(t.values) : t.values
-      for (let i = 0; i < t.steps.length; i++) {
-        const x = init + t.steps[i] * 3600_000
-        if (x < xMin) xMin = x
-        if (x > xMax) xMax = x
-        if (vals[i] < yMin) yMin = vals[i]
-        if (vals[i] > yMax) yMax = vals[i]
-      }
+function invisibleSeries(data: ParamData, isBar: boolean): echarts.SeriesOption[] {
+  return data.traces.map(t => {
+    const initMs = new Date(t.init_time + 'Z').getTime()
+    const vals = isBar ? deaccumulate(t.values) : t.values
+    return {
+      type: 'line' as const,
+      data: t.steps.map((s, i) => [initMs + s * 3600_000, vals[i]]),
+      lineStyle: { width: 0, color: 'transparent' },
+      itemStyle: { color: 'transparent' },
+      showSymbol: false, silent: true, symbol: 'none',
     }
-  }
-  // Round to nice intervals
-  const yRange = yMax - yMin || 1
-  const step = Math.pow(10, Math.floor(Math.log10(yRange))) / 2
-  return {
-    xMin, xMax,
-    yMin: Math.floor(yMin / step) * step,
-    yMax: Math.ceil(yMax / step) * step,
-  }
+  })
 }
 
 function nightBands(xMin: number, xMax: number): [number, number][] {
@@ -294,30 +282,13 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nXSamples}x${nYBins} grid, ${gridW}x${gridH} pixels)`)
 }
 
-function buildMeteogramSeries(allData: Record<string, ParamData>): echarts.SeriesOption[] {
-  // Just dummy data series for axis scaling — density rendered on canvas
-  const series: echarts.SeriesOption[] = []
-  const tempData = allData['2t']
-  const dewData = allData['2d']
-  if (!tempData || !dewData) return series
-
-  // Add invisible series covering the full temp+dew range for axis scaling
-  for (const traces of [tempData.traces, dewData.traces]) {
-    for (const t of traces) {
-      if (t.member_type !== 'pf' && t.member_type !== 'ef') continue
-      const initMs = new Date(t.init_time + 'Z').getTime()
-      series.push({
-        type: 'line',
-        data: t.steps.map((s: number, i: number) => [initMs + s * 3600_000, t.values[i]]),
-        lineStyle: { width: 0, color: 'transparent' },
-        itemStyle: { color: 'transparent' },
-        showSymbol: false, silent: true, symbol: 'none',
-      })
-      break  // one trace per param is enough for axis range
-    }
-  }
-
-  return series
+function buildMeteogramSeries(
+  allData: Record<string, ParamData>,
+  compareAllData: Record<string, ParamData> | null,
+): echarts.SeriesOption[] {
+  const datasets = [...Object.values(allData)]
+  if (compareAllData) datasets.push(...Object.values(compareAllData))
+  return datasets.flatMap(d => invisibleSeries(d, false))
 }
 
 function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allData: Record<string, ParamData>) {
@@ -476,28 +447,25 @@ export function Chart({ data, allData, config, compareData, compareAllData }: {
     const isBar = config.chartType === 'bar'
     const isPlume = config.chartType === 'plume'
     const isMeteogram = config.chartType === 'meteogram'
-    const lock = compareData?.traces.length
-
-    const range = lock
-      ? isMeteogram
-        ? computeRanges([...Object.values(allData), ...(compareAllData ? Object.values(compareAllData) : [])], false)
-        : computeRanges([data, compareData!], isBar)
-      : null
 
     // Compute x extent for night bands
     let xMin = Infinity, xMax = -Infinity
-    for (const t of data.traces) {
-      const tInit = new Date(t.init_time + 'Z').getTime()
-      for (const s of t.steps) {
-        const x = tInit + s * 3600_000
-        if (x < xMin) xMin = x
-        if (x > xMax) xMax = x
+    const traceSets = [data.traces]
+    if (compareData) traceSets.push(compareData.traces)
+    for (const traces of traceSets) {
+      for (const t of traces) {
+        const tInit = new Date(t.init_time + 'Z').getTime()
+        for (const s of t.steps) {
+          const x = tInit + s * 3600_000
+          if (x < xMin) xMin = x
+          if (x > xMax) xMax = x
+        }
       }
     }
-    const nights = nightBands(range?.xMin ?? xMin, range?.xMax ?? xMax)
+    const nights = nightBands(xMin, xMax)
 
     const series: echarts.SeriesOption[] = isMeteogram
-      ? buildMeteogramSeries(allData)
+      ? buildMeteogramSeries(allData, compareAllData)
       : isPlume
       ? buildPlumeSeries(data)
       : data.traces.map(trace => {
@@ -536,6 +504,11 @@ export function Chart({ data, allData, config, compareData, compareAllData }: {
       }
     })
 
+    // Invisible compare series for axis scaling when toggling
+    if (compareData && !isMeteogram) {
+      series.push(...invisibleSeries(compareData, isBar))
+    }
+
     // Invisible series for night shading
     if (nights.length) {
       series.push({
@@ -572,8 +545,6 @@ export function Chart({ data, allData, config, compareData, compareAllData }: {
       grid: { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
       xAxis: {
         type: 'time',
-        min: range?.xMin,
-        max: range?.xMax,
         splitLine: { show: false },
       },
       yAxis: {
@@ -581,8 +552,6 @@ export function Chart({ data, allData, config, compareData, compareAllData }: {
         name: data.unit,
         nameLocation: 'middle',
         nameGap: 40,
-        min: range?.yMin,
-        max: range?.yMax,
         splitLine: { lineStyle: { color: (isPlume || isMeteogram) ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
       tooltip: {
