@@ -14,12 +14,12 @@ from ecmwf_charts.scheduler import (
     AIFS_ENS,
     ProductConfig,
     Scheduler,
-    build_url,
     deadline_for,
     next_scheduled,
     startup_init_time,
 )
-from ecmwf_charts.store import MemberType, Run
+from ecmwf_charts.source import RemoteFile
+from ecmwf_charts.store import Run
 
 
 # -- Helpers --
@@ -32,55 +32,83 @@ def dt(year=2026, month=4, day=10, hour=0, minute=0):
     return datetime(year, month, day, hour, minute)
 
 
+# A test source that generates files like ECMWF: steps × member_types
+class FakeSource:
+    def __init__(self, member_types=None):
+        self.member_types = member_types or ["cf", "pf"]
+
+    def files_for_run(self, init_time, steps):
+        files = []
+        for step in steps:
+            for mt in self.member_types:
+                files.append(RemoteFile(
+                    url=f"http://fake/{mt}_{step:03d}.grib2",
+                    relative_path=f"{mt}_{step:03d}.grib2",
+                    step=step,
+                    member_type=mt,
+                ))
+        return files
+
+    def download(self, http, file, target):
+        pass
+
+
+def make_config(**overrides):
+    defaults = dict(
+        name="test-model",
+        model="test-model",
+        params=["2t"],
+        steps=[0, 6, 12],
+        run_hours=[0, 12],
+        earliest_release_minutes=300,
+        initial_detect_interval_seconds=300,
+        detect_interval_seconds=300,
+        chase_file_timeout_seconds=180,
+        source=FakeSource(),
+    )
+    defaults.update(overrides)
+    return ProductConfig(**defaults)
+
+
 # -- startup_init_time --
 
 class TestStartupInitTime:
     def test_morning_picks_previous_day_18z(self):
-        # 00:30 UTC — yesterday 18z earliest release = 23:00 yesterday, past
         now = dt(hour=0, minute=30)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=9, hour=18)
 
     def test_after_00z_release(self):
-        # 06:00 UTC — 00z earliest release at 05:00
         now = dt(hour=6)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=0)
 
     def test_after_06z_release(self):
-        # 12:00 UTC — 06z earliest release at 11:00
         now = dt(hour=12)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=6)
 
     def test_after_12z_release(self):
-        # 18:00 UTC — 12z earliest release at 17:00
         now = dt(hour=18)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=12)
 
     def test_after_18z_release(self):
-        # 00:30 next day — 18z earliest release at 23:00
         now = dt(day=11, hour=0, minute=30)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=10, hour=18)
 
     def test_exactly_at_release_time(self):
-        # 05:00 exactly — 00z just released
         now = dt(hour=5)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(hour=0)
 
     def test_just_before_release(self):
-        # 04:59 — 00z not released yet, falls back to yesterday 18z
         now = dt(hour=4, minute=59)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=9, hour=18)
 
     def test_nothing_released_returns_next_future(self):
-        # Very early — yesterday 18z release = day 9 23:00
-        # 22:59 on day 9 < 23:00 → not released
-        # Yesterday 12z release = day 9 17:00 → released
         now = dt(day=9, hour=22, minute=59)
         result = startup_init_time(now, make_config(run_hours=HOURS))
         assert result == dt(day=9, hour=12)
@@ -106,29 +134,29 @@ class TestNextScheduled:
 
 class TestDeadlineFor:
     def test_00z_deadline_is_06z_release(self):
-        # 06z earliest release = 06:00 + 5h = 11:00
         result = deadline_for(dt(hour=0), make_config(run_hours=HOURS))
         assert result == dt(hour=11)
 
     def test_18z_deadline_wraps_to_next_day(self):
-        # Next run is 00z next day, earliest release = 00:00+1d + 5h = 05:00+1d
         result = deadline_for(dt(hour=18), make_config(run_hours=HOURS))
         assert result == dt(day=11, hour=5)
 
 
-# -- build_url --
+# -- AIFS_ENS URL generation (via its source) --
 
-class TestBuildUrl:
-    def test_aifs_ens_cf(self):
-        url = build_url(AIFS_ENS, dt(hour=0), step=0, url_type="cf")
-        assert url == (
+class TestAifsEnsUrls:
+    def test_cf_at_step_0(self):
+        files = AIFS_ENS.source.files_for_run(dt(hour=0), [0])
+        cf = next(f for f in files if f.member_type == "cf")
+        assert cf.url == (
             "https://data.ecmwf.int/forecasts/20260410/00z/aifs-ens/0p25/enfo/"
             "20260410000000-0h-enfo-cf.grib2"
         )
 
-    def test_aifs_ens_pf_step_24(self):
-        url = build_url(AIFS_ENS, dt(hour=12), step=24, url_type="pf")
-        assert url == (
+    def test_pf_at_step_24(self):
+        files = AIFS_ENS.source.files_for_run(dt(hour=12), [24])
+        pf = next(f for f in files if f.member_type == "pf")
+        assert pf.url == (
             "https://data.ecmwf.int/forecasts/20260410/12z/aifs-ens/0p25/enfo/"
             "20260410120000-24h-enfo-pf.grib2"
         )
@@ -136,28 +164,9 @@ class TestBuildUrl:
 
 # -- Scheduler (async tests with mocked deps) --
 
-def make_config(**overrides):
-    defaults = dict(
-        name="test-model",
-        model="test-model",
-        params=["2t"],
-        steps=[0, 6, 12],
-        run_hours=[0, 12],
-        earliest_release_minutes=300,
-        initial_detect_interval_seconds=300,
-        detect_interval_seconds=300,
-        stream="enfo",
-        member_types=["cf", "pf"],
-    )
-    defaults.update(overrides)
-    return ProductConfig(**defaults)
-
-
 @pytest.fixture
 def mock_store():
     store = MagicMock()
-    store.get_grib_files.return_value = []
-    store.get_available_steps.return_value = []
     store.list_runs.return_value = []
     return store
 
@@ -174,17 +183,32 @@ def make_scheduler(store, ingester, config=None, now=None):
     return scheduler
 
 
+def advancing_wait_for(scheduler, start, step_seconds=30):
+    """Install a scheduler.clock that the returned function advances on each
+    call. Use as `side_effect` for `patch("asyncio.wait_for", ...)` — each call
+    advances the clock by `step_seconds` and raises TimeoutError (mimicking
+    "30s elapsed, stop not set"). Lets the chase's per-file timeout actually
+    expire in synchronous tests."""
+    now = [start]
+    scheduler.clock = lambda: now[0]
+
+    def side_effect(awaitable, timeout=None):
+        if hasattr(awaitable, "close"):
+            awaitable.close()  # avoid "coroutine never awaited" warning
+        now[0] += timedelta(seconds=step_seconds)
+        raise asyncio.TimeoutError
+
+    return side_effect
+
+
 class TestDetect:
     @pytest.mark.asyncio
     async def test_returns_true_on_200(self, mock_store, mock_ingester):
         scheduler = make_scheduler(mock_store, mock_ingester)
         scheduler._head = AsyncMock(return_value=200)
 
-        run = Run(model="test-model", init_time=dt(hour=0))
-        dl = dt(hour=11)
         stop = asyncio.Event()
-
-        result = await scheduler._detect(run, dl, stop)
+        result = await scheduler._detect("http://fake/cf_000.grib2", dt(hour=11), stop)
         assert result is True
 
     @pytest.mark.asyncio
@@ -192,11 +216,8 @@ class TestDetect:
         scheduler = make_scheduler(mock_store, mock_ingester, now=dt(hour=13))
         scheduler._head = AsyncMock(return_value=404)
 
-        run = Run(model="test-model", init_time=dt(hour=0))
-        dl = dt(hour=11)
         stop = asyncio.Event()
-
-        result = await scheduler._detect(run, dl, stop)
+        result = await scheduler._detect("http://fake/cf_000.grib2", dt(hour=11), stop)
         assert result is False
 
     @pytest.mark.asyncio
@@ -204,14 +225,10 @@ class TestDetect:
         scheduler = make_scheduler(mock_store, mock_ingester)
         scheduler._head = AsyncMock(return_value=404)
 
-        run = Run(model="test-model", init_time=dt(hour=0))
-        dl = dt(hour=11)
         stop = asyncio.Event()
         stop.set()
-
-        result = await scheduler._detect(run, dl, stop)
+        result = await scheduler._detect("http://fake/cf_000.grib2", dt(hour=11), stop)
         assert result is False
-
 
     @pytest.mark.asyncio
     async def test_exponential_backoff(self, mock_store, mock_ingester):
@@ -219,38 +236,28 @@ class TestDetect:
         config = make_config(initial_detect_interval_seconds=30, detect_interval_seconds=300)
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
 
-        # 404 four times, then 200 on the fifth
         scheduler._head = AsyncMock(side_effect=[404, 404, 404, 404, 200])
 
-        run = Run(model="test-model", init_time=dt(hour=0))
-        dl = dt(hour=11)
         stop = asyncio.Event()
-
         with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError) as mock_wait:
-            result = await scheduler._detect(run, dl, stop)
+            result = await scheduler._detect("http://fake/cf_000.grib2", dt(hour=11), stop)
 
         assert result is True
-        # Intervals: 30, 60, 120, 240 (four waits before the fifth HEAD returns 200)
         timeouts = [call.kwargs.get("timeout") or call.args[1] for call in mock_wait.call_args_list]
         assert timeouts == [30, 60, 120, 240]
 
     @pytest.mark.asyncio
     async def test_backoff_caps_at_detect_interval(self, mock_store, mock_ingester):
-        """Once doubled past detect_interval_seconds, it stays capped."""
         config = make_config(initial_detect_interval_seconds=100, detect_interval_seconds=300)
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
 
         scheduler._head = AsyncMock(side_effect=[404, 404, 404, 404, 200])
 
-        run = Run(model="test-model", init_time=dt(hour=0))
-        dl = dt(hour=11)
         stop = asyncio.Event()
-
         with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError) as mock_wait:
-            result = await scheduler._detect(run, dl, stop)
+            result = await scheduler._detect("http://fake/cf_000.grib2", dt(hour=11), stop)
 
         assert result is True
-        # 100, 200, 300 (capped), 300 (capped)
         timeouts = [call.kwargs.get("timeout") or call.args[1] for call in mock_wait.call_args_list]
         assert timeouts == [100, 200, 300, 300]
 
@@ -262,12 +269,9 @@ class TestDetect:
 
         scheduler._head = AsyncMock(side_effect=[404, 404, 200])
 
-        run = Run(model="test-model", init_time=dt(hour=0))
-        dl = dt(hour=11)
         stop = asyncio.Event()
-
         with patch("asyncio.wait_for", side_effect=asyncio.TimeoutError) as mock_wait:
-            result = await scheduler._detect(run, dl, stop)
+            result = await scheduler._detect("http://fake/cf_000.grib2", dt(hour=11), stop)
 
         assert result is True
         timeouts = [call.kwargs.get("timeout") or call.args[1] for call in mock_wait.call_args_list]
@@ -287,134 +291,266 @@ class TestStepsFor:
 
 
 class TestChase:
-    """Chase tests mock _sweep_backburner to avoid real asyncio sleeps.
-    The sweep is tested separately."""
+    """The chase iterates files in source order. Per file, it polls HEAD up to
+    `chase_file_timeout_seconds`; submits on 200, backburns otherwise. No
+    step-grouping, no leapfrog. Tests mock _sweep_backburner to inspect what
+    got backburned."""
 
     @pytest.mark.asyncio
-    async def test_skips_already_downloaded(self, mock_store, mock_ingester):
+    async def test_scheduler_submits_unconditionally(self, mock_store, mock_ingester):
+        """The scheduler does NOT consult the store about prior registrations.
+        Dedupe happens in the ingester (at the write boundary). Every file
+        with a 200 HEAD is submitted, and the scheduler never calls
+        get_grib_files / is_registered."""
         config = make_config(steps=[0, 6])
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._head = AsyncMock(return_value=200)
         scheduler._sweep_backburner = AsyncMock()
 
-        def fake_get_grib_files(run, steps=None, **kwargs):
-            if steps == [0]:
-                return [MagicMock(), MagicMock()]
-            return []
-        mock_store.get_grib_files.side_effect = fake_get_grib_files
-
         run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
         stop = asyncio.Event()
 
-        await scheduler._chase(run, dt(hour=11), stop)
+        await scheduler._chase(run, files, dt(hour=11), stop)
 
-        submitted_steps = {call.args[0].step for call in mock_ingester.submit.call_args_list}
-        assert 0 not in submitted_steps
-        assert 6 in submitted_steps
+        submitted_steps = {c.args[0].file.step for c in mock_ingester.submit.call_args_list}
+        assert submitted_steps == {0, 6}
+
+        mock_store.get_grib_files.assert_not_called()
+        mock_store.is_registered.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_backburns_missing_step_when_next_exists(self, mock_store, mock_ingester):
-        config = make_config(steps=[0, 6, 12])
-        scheduler = make_scheduler(mock_store, mock_ingester, config=config, now=dt(hour=8))
+    async def test_all_available_files_submitted(self, mock_store, mock_ingester):
+        """Happy path: every HEAD returns 200, every file submitted once."""
+        config = make_config(steps=[0, 6])
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+        scheduler._head = AsyncMock(return_value=200)
         scheduler._sweep_backburner = AsyncMock()
 
-        async def fake_head(url):
-            if "-0h-" in url:
-                return 404
-            return 200
-        scheduler._head = fake_head
-
         run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
         stop = asyncio.Event()
 
-        await scheduler._chase(run, dt(hour=11), stop)
+        await scheduler._chase(run, files, dt(hour=11), stop)
 
-        submitted_steps = {call.args[0].step for call in mock_ingester.submit.call_args_list}
-        assert 6 in submitted_steps
-        assert 12 in submitted_steps
-
-        sweep_call = scheduler._sweep_backburner.call_args
-        assert 0 in sweep_call.args[1]
+        submitted = {c.args[0].file.relative_path for c in mock_ingester.submit.call_args_list}
+        assert submitted == {"cf_000.grib2", "pf_000.grib2", "cf_006.grib2", "pf_006.grib2"}
+        # No polling needed when all files are immediately available
+        assert list(scheduler._sweep_backburner.call_args.args[1]) == []
 
     @pytest.mark.asyncio
-    async def test_step_exception_backburns(self, mock_store, mock_ingester):
+    async def test_files_iterated_in_source_order(self, mock_store, mock_ingester):
+        """Files are HEADed in the exact order the source returned them."""
+        config = make_config(steps=[0, 6, 12])
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+        scheduler._sweep_backburner = AsyncMock()
+
+        head_urls: list[str] = []
+
+        async def record_head(url):
+            head_urls.append(url)
+            return 200
+        scheduler._head = record_head
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6, 12])
+        stop = asyncio.Event()
+
+        await scheduler._chase(run, files, dt(hour=11), stop)
+
+        # Expected order: exactly the order `files` gave us.
+        assert head_urls == [f.url for f in files]
+
+    @pytest.mark.asyncio
+    async def test_file_404_times_out_and_is_backburned(
+        self, mock_store, mock_ingester,
+    ):
+        """A persistently-404 file polls until its per-file timeout elapses,
+        then goes to the backburner. Subsequent files are processed normally."""
+        config = make_config(
+            steps=[0, 6], source=FakeSource(member_types=["cf"]),
+            chase_file_timeout_seconds=180,
+        )
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+        scheduler._sweep_backburner = AsyncMock()
+
+        head_urls: list[str] = []
+
+        async def fake_head(url):
+            head_urls.append(url)
+            return 404 if "cf_000" in url else 200
+        scheduler._head = fake_head
+
+        wait_side = advancing_wait_for(scheduler, start=dt(hour=7), step_seconds=30)
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
+        stop = asyncio.Event()
+
+        with patch("asyncio.wait_for", side_effect=wait_side):
+            await scheduler._chase(run, files, dt(hour=11), stop)
+
+        # cf_000 never submitted (stayed 404); cf_006 submitted normally
+        submitted = {c.args[0].file.relative_path for c in mock_ingester.submit.call_args_list}
+        assert submitted == {"cf_006.grib2"}
+
+        # cf_000 in the backburner
+        backburned = {f.relative_path for f in scheduler._sweep_backburner.call_args.args[1]}
+        assert backburned == {"cf_000.grib2"}
+
+        # Polling budget = 180s / 30s = 6 iterations before timeout, all on cf_000
+        assert sum(1 for u in head_urls if "cf_000" in u) == 6
+        # Then one HEAD for cf_006 (200 → submit, no polling needed)
+        assert sum(1 for u in head_urls if "cf_006" in u) == 1
+
+    @pytest.mark.asyncio
+    async def test_polls_until_file_becomes_available(
+        self, mock_store, mock_ingester,
+    ):
+        """A file that's initially 404 but becomes 200 within the timeout is
+        submitted and the chase moves on without backburning anything."""
+        config = make_config(
+            steps=[0], source=FakeSource(member_types=["cf"]),
+            chase_file_timeout_seconds=180,
+        )
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+        scheduler._sweep_backburner = AsyncMock()
+
+        call_count = 0
+        async def becomes_available(url):
+            nonlocal call_count
+            call_count += 1
+            return 200 if call_count >= 3 else 404
+        scheduler._head = becomes_available
+
+        wait_side = advancing_wait_for(scheduler, start=dt(hour=7), step_seconds=30)
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0])
+        stop = asyncio.Event()
+
+        with patch("asyncio.wait_for", side_effect=wait_side):
+            await scheduler._chase(run, files, dt(hour=11), stop)
+
+        submitted = {c.args[0].file.relative_path for c in mock_ingester.submit.call_args_list}
+        assert submitted == {"cf_000.grib2"}
+        assert list(scheduler._sweep_backburner.call_args.args[1]) == []
+        # 3 HEADs: 404, 404, 200 (submit → break before polling again)
+        assert call_count == 3
+
+    @pytest.mark.asyncio
+    async def test_head_exception_isolates_to_one_file(self, mock_store, mock_ingester):
+        """A HEAD exception on one file backburns that file only; other files
+        are processed normally. Per-file iteration means file failures are
+        independent."""
         config = make_config(steps=[0, 6])
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._sweep_backburner = AsyncMock()
 
         async def flaky_head(url):
-            if "-0h-" in url:
+            if "cf_000." in url:
                 raise RuntimeError("boom")
             return 200
         scheduler._head = flaky_head
 
         run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
         stop = asyncio.Event()
 
-        await scheduler._chase(run, dt(hour=11), stop)
+        await scheduler._chase(run, files, dt(hour=11), stop)
 
-        submitted_steps = {call.args[0].step for call in mock_ingester.submit.call_args_list}
-        assert 6 in submitted_steps
+        submitted = {
+            (c.args[0].file.step, c.args[0].file.member_type)
+            for c in mock_ingester.submit.call_args_list
+        }
+        # Siblings and later files are unaffected by cf_000's exception
+        assert (0, "pf") in submitted
+        assert (6, "cf") in submitted
+        assert (6, "pf") in submitted
+        assert (0, "cf") not in submitted
 
-        sweep_call = scheduler._sweep_backburner.call_args
-        assert 0 in sweep_call.args[1]
+        backburned = {
+            (f.step, f.member_type)
+            for f in scheduler._sweep_backburner.call_args.args[1]
+        }
+        assert backburned == {(0, "cf")}
 
     @pytest.mark.asyncio
-    async def test_submits_available_types_independently(self, mock_store, mock_ingester):
-        config = make_config(steps=[0])
+    async def test_429_treated_as_not_ready(self, mock_store, mock_ingester):
+        """A 429 response is non-200, so the chase polls up to the per-file
+        timeout and backburns."""
+        config = make_config(
+            steps=[0, 6], source=FakeSource(member_types=["cf"]),
+            chase_file_timeout_seconds=180,
+        )
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._sweep_backburner = AsyncMock()
 
-        async def partial_head(url):
-            if "-cf." in url:
-                return 200
-            return 404
-        scheduler._head = partial_head
+        async def rate_limited_head(url):
+            return 429 if "cf_000" in url else 200
+        scheduler._head = rate_limited_head
+
+        wait_side = advancing_wait_for(scheduler, start=dt(hour=7), step_seconds=30)
 
         run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
         stop = asyncio.Event()
 
-        async def stop_soon():
-            await asyncio.sleep(0.01)
-            stop.set()
-        asyncio.create_task(stop_soon())
+        with patch("asyncio.wait_for", side_effect=wait_side):
+            await scheduler._chase(run, files, dt(hour=11), stop)
 
-        await scheduler._chase(run, dt(hour=11), stop)
+        submitted = {c.args[0].file.relative_path for c in mock_ingester.submit.call_args_list}
+        assert submitted == {"cf_006.grib2"}
 
-        submitted = [(c.args[0].step, c.args[0].member_type) for c in mock_ingester.submit.call_args_list]
-        assert (0, MemberType.CF) in submitted
-        assert (0, MemberType.PF) not in submitted
-
-        sweep_call = scheduler._sweep_backburner.call_args
-        assert 0 in sweep_call.args[1]
+        backburned = {f.relative_path for f in scheduler._sweep_backburner.call_args.args[1]}
+        assert backburned == {"cf_000.grib2"}
 
     @pytest.mark.asyncio
     async def test_deadline_exits_without_submitting(self, mock_store, mock_ingester):
+        """If the run deadline is already past when chase starts, nothing is
+        submitted."""
         config = make_config(steps=[0, 6])
         scheduler = make_scheduler(mock_store, mock_ingester, config=config, now=dt(hour=13))
         scheduler._head = AsyncMock(return_value=200)
 
         run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
         stop = asyncio.Event()
 
-        await scheduler._chase(run, dt(hour=11), stop)
+        await scheduler._chase(run, files, dt(hour=11), stop)
 
         mock_ingester.submit.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_all_available_steps_submitted(self, mock_store, mock_ingester):
-        config = make_config(steps=[0, 6])
+    async def test_stop_exits_polling_loop(self, mock_store, mock_ingester):
+        """Setting stop during a per-file poll must terminate the chase."""
+        config = make_config(
+            steps=[0, 6], source=FakeSource(member_types=["cf"]),
+            chase_file_timeout_seconds=600,  # long timeout; we rely on stop
+        )
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
-        scheduler._head = AsyncMock(return_value=200)
         scheduler._sweep_backburner = AsyncMock()
+        scheduler._head = AsyncMock(return_value=404)
 
-        run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
-        await scheduler._chase(run, dt(hour=11), stop)
+        # First wait_for: set stop (and report as such by returning without raising)
+        async def stop_on_first_wait(awaitable, timeout=None):
+            stop.set()
+            # The real wait_for returns normally when the awaitable completes
+            # (i.e. stop was set). Simulate that: just return.
+            if hasattr(awaitable, "close"):
+                awaitable.close()
+            return None
 
-        submitted_steps = {call.args[0].step for call in mock_ingester.submit.call_args_list}
-        assert submitted_steps == {0, 6}
+        run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
+
+        with patch("asyncio.wait_for", side_effect=stop_on_first_wait):
+            await scheduler._chase(run, files, dt(hour=11), stop)
+
+        # No submissions; chase exited cleanly on stop
+        mock_ingester.submit.assert_not_called()
 
 
 class TestSweepBackburner:
@@ -427,10 +563,14 @@ class TestSweepBackburner:
         run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
-        await scheduler._sweep_backburner(run, [0], dt(hour=11), stop)
+        file = RemoteFile(
+            url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
+            step=0, member_type="cf",
+        )
+        await scheduler._sweep_backburner(run, [file], dt(hour=11), stop)
 
-        submitted_steps = {call.args[0].step for call in mock_ingester.submit.call_args_list}
-        assert 0 in submitted_steps
+        submitted = [c.args[0].file.relative_path for c in mock_ingester.submit.call_args_list]
+        assert "cf_000.grib2" in submitted
 
     @pytest.mark.asyncio
     async def test_exits_when_deadline_passed(self, mock_store, mock_ingester):
@@ -441,7 +581,11 @@ class TestSweepBackburner:
         run = Run(model="test-model", init_time=dt(hour=0))
         stop = asyncio.Event()
 
-        await scheduler._sweep_backburner(run, [0], dt(hour=11), stop)
+        file = RemoteFile(
+            url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
+            step=0, member_type="cf",
+        )
+        await scheduler._sweep_backburner(run, [file], dt(hour=11), stop)
 
         mock_ingester.submit.assert_not_called()
 

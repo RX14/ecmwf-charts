@@ -344,6 +344,14 @@ class Store:
         ).fetchall()
         return [r["step"] for r in rows]
 
+    def is_registered(self, file_path: str | Path) -> bool:
+        """Return True if at least one message references this file_path."""
+        row = self._conn.execute(
+            "SELECT 1 FROM grib_messages WHERE file_path = ? LIMIT 1",
+            (str(file_path),),
+        ).fetchone()
+        return row is not None
+
     def close(self):
         conn: Any = getattr(self._local, "conn", None)
         if conn is not None:

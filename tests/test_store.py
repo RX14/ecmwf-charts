@@ -221,6 +221,32 @@ class TestAvailableSteps:
         assert store.get_available_steps(run) == [0]
 
 
+class TestIsRegistered:
+    def test_false_before_registration(self, store):
+        run = make_run()
+        store.create_run(run)
+        assert store.is_registered(Path("cf_000.grib2")) is False
+
+    def test_true_after_registration(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_grib(run, 0, MemberType.CF, Path("cf_000.grib2"), _msgs("2t"))
+        assert store.is_registered(Path("cf_000.grib2")) is True
+
+    def test_false_for_different_path(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_grib(run, 0, MemberType.CF, Path("cf_000.grib2"), _msgs("2t"))
+        assert store.is_registered(Path("pf_000.grib2")) is False
+
+    def test_accepts_str_or_path(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_grib(run, 0, MemberType.CF, Path("/data/cf_000.grib2"), _msgs("2t"))
+        assert store.is_registered("/data/cf_000.grib2") is True
+        assert store.is_registered(Path("/data/cf_000.grib2")) is True
+
+
 class TestListRuns:
     def test_lists_all(self, store):
         store.create_run(make_run(hour=0))

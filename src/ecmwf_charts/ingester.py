@@ -1,12 +1,15 @@
 """Download worker pool — fetches GRIB files and registers them in the store.
 
 The ingester owns no state of its own. The scheduler submits DownloadJob
-objects; workers pull from the queue, download via httpx byte-range
-requests, re-encode from CCSDS to grid_simple, and register in the store.
+objects; workers pull from the queue, call the job's Source to download
+the file, scan it for message offsets, and register it in the store.
 
-Each worker is a long-running thread. Downloads, re-encoding, index
-building, and store registration all happen in the worker thread —
-nothing blocks the asyncio event loop.
+Each worker is a long-running thread. Downloads, scanning, and store
+registration all happen in the worker thread — nothing blocks the
+asyncio event loop.
+
+The ingester is source-agnostic: it wraps source.download() with retry
+and error handling, then runs the universal scan + register pipeline.
 """
 
 import logging
@@ -20,7 +23,7 @@ import eccodes
 import httpx
 from httpx_retries import Retry, RetryTransport
 
-from ecmwf_charts.downloader import GribRef, download_step
+from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import GribMessage, MemberType, Run, Store
 
 log = logging.getLogger(__name__)
@@ -53,35 +56,11 @@ def _scan_messages(grib_path: Path) -> list[GribMessage]:
     return messages
 
 
-def _reencode_grib(src: Path, dst: Path):
-    """Re-encode all messages from CCSDS to grid_simple packing.
-
-    ECMWF publishes with CCSDS compression which requires decompressing
-    the entire field for point extraction. grid_simple allows direct
-    index seeking — ~25x faster for point reads.
-    """
-    with open(src, "rb") as fin, open(dst, "wb") as fout:
-        while True:
-            msgid = eccodes.codes_grib_new_from_file(fin)
-            if msgid is None:
-                break
-            try:
-                vals = eccodes.codes_get_values(msgid)
-                eccodes.codes_set(msgid, "packingType", "grid_simple")
-                eccodes.codes_set(msgid, "bitsPerValue", 12)
-                eccodes.codes_set_values(msgid, vals)
-                eccodes.codes_write(msgid, fout)
-            finally:
-                eccodes.codes_release(msgid)
-
-
 @dataclass
 class DownloadJob:
     run: Run
-    step: int
-    member_type: MemberType
-    params: list[str]
-    ref: GribRef
+    file: RemoteFile
+    source: object  # duck-typed: has .download(http, file, target)
 
 
 class Ingester:
@@ -130,19 +109,20 @@ class Ingester:
             try:
                 self._download(job)
             except Exception:
-                log.exception("Worker %d: failed %s", worker_id, job.ref.label)
+                log.exception("Worker %d: failed %s", worker_id, job.file.relative_path)
             finally:
                 self._queue.task_done()
 
     def _download(self, job: DownloadJob) -> None:
-        target = self._target_path(job)
+        target = _target_path(self.store.grib_dir, job.run, job.file)
+        if self.store.is_registered(target):
+            log.debug("Already registered, skipping %s", job.file.relative_path)
+            return
         target.parent.mkdir(parents=True, exist_ok=True)
-        tmp = target.with_suffix(".tmp")
 
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
-                download_step(self.http, job.ref, job.params, tmp)
-                _reencode_grib(tmp, target)
+                job.source.download(self.http, job.file, target)
                 break
             except httpx.HTTPStatusError as e:
                 if e.response.status_code in TRANSPORT_RETRY_CODES:
@@ -151,7 +131,8 @@ class Ingester:
                     raise
                 delay = 60 * attempt
                 log.warning("Attempt %d/%d failed for %s, retrying in %ds: %s",
-                            attempt, self.MAX_RETRIES, job.ref.label, delay, e)
+                            attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
+                time.sleep(delay)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 raise
             except Exception as e:
@@ -159,23 +140,22 @@ class Ingester:
                     raise
                 delay = 60 * attempt
                 log.warning("Attempt %d/%d failed for %s, retrying in %ds: %s",
-                            attempt, self.MAX_RETRIES, job.ref.label, delay, e)
+                            attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
-            finally:
-                tmp.unlink(missing_ok=True)
 
         messages = _scan_messages(target)
 
         self.store.register_grib(
-            job.run, job.step, job.member_type, target, messages,
+            job.run, job.file.step, MemberType(job.file.member_type), target, messages,
         )
-        log.info("Registered %s", job.ref.label)
+        log.info("Registered %s", job.file.relative_path)
 
-    def _target_path(self, job: DownloadJob) -> Path:
-        init = job.run.init_time
-        return (
-            self.store.grib_dir
-            / job.run.model
-            / f"{init:%Y-%m-%d-%Hz}"
-            / f"{job.member_type.value}_{job.step:03d}.grib2"
-        )
+
+def _target_path(grib_dir: Path, run: Run, file: RemoteFile) -> Path:
+    init = run.init_time
+    return (
+        grib_dir
+        / run.model
+        / f"{init:%Y-%m-%d-%Hz}"
+        / file.relative_path
+    )

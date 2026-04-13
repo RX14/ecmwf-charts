@@ -1,9 +1,10 @@
 """Integration tests for the ingester.
 
-Uses a real Store (SQLite on tmp_path) with a mocked downloader.
-Tests the full chain: submit job → worker downloads → store registration.
+Uses a real Store (SQLite on tmp_path) with a mocked Source.
+Tests the full chain: submit job → worker calls source.download → scan → register.
 """
 
+import shutil
 from datetime import datetime
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -11,24 +12,41 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-import eccodes
-
-from ecmwf_charts.downloader import GribRef
 from ecmwf_charts.ingester import DownloadJob, Ingester
+from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
-FAKE_REF = GribRef("aifs-ens", "enfo", datetime(2026, 4, 10, 12), 24, "cf")
 
 
 def make_run(model="aifs-ens", hour=12):
     return Run(model=model, init_time=datetime(2026, 4, 10, hour))
 
 
-def make_job(run, step=24, member_type=MemberType.CF, params=None):
+def make_file(step=24, member_type="cf"):
+    return RemoteFile(
+        url=f"http://fake/{member_type}_{step:03d}.grib2",
+        relative_path=f"{member_type}_{step:03d}.grib2",
+        step=step,
+        member_type=member_type,
+    )
+
+
+def fake_source(side_effect=None):
+    """Return a MagicMock source whose download copies a grid_simple fixture."""
+    def default_download(http, file, target):
+        shutil.copy(FIXTURES / "cf_000.grib2", target)
+
+    source = MagicMock()
+    source.download.side_effect = side_effect or default_download
+    return source
+
+
+def make_job(run, step=24, member_type="cf", source=None):
     return DownloadJob(
-        run=run, step=step, member_type=member_type,
-        params=params or ["2t", "2d"], ref=FAKE_REF,
+        run=run,
+        file=make_file(step, member_type),
+        source=source or fake_source(),
     )
 
 
@@ -45,17 +63,6 @@ def ingester(store):
     ing.start()
     yield ing
     ing.stop()
-
-
-def fake_download_step(http, ref, params, target):
-    """Copy a real CCSDS fixture as if we downloaded it."""
-    import shutil
-    shutil.copy(FIXTURES / "cf_000_ccsds.grib2", target)
-
-
-def _patch_download():
-    """Patch only download_step — reencode and index run for real."""
-    return patch("ecmwf_charts.ingester.download_step", side_effect=fake_download_step)
 
 
 def _drain(ingester):
@@ -91,27 +98,14 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        with _patch_download():
-            ingester.submit(make_job(run, step=24, params=["2t", "2d"]))
-            _drain(ingester)
+        ingester.submit(make_job(run, step=24))
+        _drain(ingester)
 
         files = store.get_grib_files(run, steps=[24])
         assert len(files) == 1
         assert files[0].step == 24
         assert files[0].member_type == MemberType.CF
         assert files[0].file_path.exists()
-
-        # Source fixture is CCSDS (not already grid_simple)
-        with open(FIXTURES / "cf_000_ccsds.grib2", "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            assert eccodes.codes_get(msgid, "packingType") == "grid_ccsds"
-            eccodes.codes_release(msgid)
-
-        # Re-encoded to grid_simple
-        with open(files[0].file_path, "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            assert eccodes.codes_get(msgid, "packingType") == "grid_simple"
-            eccodes.codes_release(msgid)
 
         # Message offsets registered
         msgs = store.get_message_offsets(run, 24, MemberType.CF, "2t")
@@ -123,35 +117,72 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        with _patch_download():
-            ingester.submit(make_job(run, step=6, member_type=MemberType.PF, params=["2t"]))
-            _drain(ingester)
+        ingester.submit(make_job(run, step=6, member_type="pf"))
+        _drain(ingester)
 
         files = store.get_grib_files(run, steps=[6])
         expected = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "pf_006.grib2"
         assert files[0].file_path == expected
 
-    def test_tmp_file_cleaned_up(self, store, ingester):
+    def test_skips_already_registered_file(self, store, ingester):
+        """If the target file_path is already registered in the store, the
+        ingester must NOT call source.download. This is the dedupe point:
+        the scheduler submits optimistically and the ingester is the
+        source-of-truth gate at the write boundary."""
         run = make_run()
         store.create_run(run)
 
-        with _patch_download():
-            ingester.submit(make_job(run, step=0, params=["2t"]))
-            _drain(ingester)
+        # Pre-register the target file
+        target = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "cf_024.grib2"
+        from ecmwf_charts.store import GribMessage
+        store.register_grib(
+            run, 24, MemberType.CF, target,
+            [GribMessage(param="2t", member=0, offset=0)],
+        )
 
-        files = store.get_grib_files(run, steps=[0])
-        assert files[0].file_path.exists()
-        assert not files[0].file_path.with_suffix(".tmp").exists()
+        source = fake_source()
+        ingester.submit(make_job(run, step=24, source=source))
+        _drain(ingester)
+
+        # source.download should never be called for already-registered files
+        source.download.assert_not_called()
+
+    def test_unregistered_file_proceeds_normally(self, store, ingester):
+        """Sanity: when the target isn't registered, the ingester proceeds
+        to download (companion to test_skips_already_registered_file)."""
+        run = make_run()
+        store.create_run(run)
+
+        source = fake_source()
+        ingester.submit(make_job(run, step=24, source=source))
+        _drain(ingester)
+
+        source.download.assert_called_once()
+        assert len(store.get_grib_files(run, steps=[24])) == 1
+
+    def test_source_called_with_correct_target(self, store, ingester):
+        run = make_run()
+        store.create_run(run)
+
+        source = fake_source()
+        ingester.submit(make_job(run, step=24, source=source))
+        _drain(ingester)
+
+        call_args = source.download.call_args
+        http_arg, file_arg, target_arg = call_args.args
+        assert file_arg.step == 24
+        assert file_arg.member_type == "cf"
+        expected = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "cf_024.grib2"
+        assert target_arg == expected
 
     def test_multiple_jobs_processed(self, store, ingester):
         run = make_run()
         store.create_run(run)
 
-        with _patch_download():
-            for step in [0, 6, 12]:
-                for mt in [MemberType.CF, MemberType.PF]:
-                    ingester.submit(make_job(run, step=step, member_type=mt, params=["2t"]))
-            _drain(ingester)
+        for step in [0, 6, 12]:
+            for mt in ["cf", "pf"]:
+                ingester.submit(make_job(run, step=step, member_type=mt))
+        _drain(ingester)
 
         files = store.get_grib_files(run)
         assert len(files) == 6  # 3 steps × 2 types
@@ -160,34 +191,20 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        with patch("ecmwf_charts.ingester.download_step", side_effect=ConnectionError("down")), \
-             patch("time.sleep"):
-            ingester.submit(make_job(run, step=0, params=["2t"]))
+        fail_source = MagicMock()
+        fail_source.download.side_effect = ConnectionError("down")
+
+        with patch("time.sleep"):
+            ingester.submit(make_job(run, step=0, source=fail_source))
             _drain(ingester)
 
         # Nothing registered, but worker survives for next job
         assert store.get_grib_files(run, steps=[0]) == []
 
-        with _patch_download():
-            ingester.submit(make_job(run, step=6, params=["2t"]))
-            _drain(ingester)
+        ingester.submit(make_job(run, step=6))
+        _drain(ingester)
 
         assert len(store.get_grib_files(run, steps=[6])) == 1
-
-    def test_download_step_called_with_correct_args(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
-
-        mock_dl = MagicMock(side_effect=fake_download_step)
-        with patch("ecmwf_charts.ingester.download_step", mock_dl):
-            ingester.submit(make_job(run, step=24, params=["2t", "tp"]))
-            _drain(ingester)
-
-        call_args = mock_dl.call_args
-        assert call_args.args[1] == FAKE_REF
-        assert call_args.args[2] == ["2t", "tp"]
-        # Target should be .tmp
-        assert str(call_args.args[3]).endswith(".tmp")
 
     def test_retries_mid_stream_failure(self, store, ingester):
         """Mid-stream errors (ReadError) are retried, not passed to httpx-retries."""
@@ -195,16 +212,18 @@ class TestIngester:
         store.create_run(run)
 
         call_count = 0
-        def fail_then_succeed(http, ref, params, target):
+        def fail_then_succeed(http, file, target):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
                 raise httpx.ReadError("peer closed connection")
-            fake_download_step(http, ref, params, target)
+            shutil.copy(FIXTURES / "cf_000.grib2", target)
 
-        with patch("ecmwf_charts.ingester.download_step", side_effect=fail_then_succeed), \
-             patch("time.sleep") as mock_sleep:
-            ingester.submit(make_job(run, step=24, params=["2t"]))
+        source = MagicMock()
+        source.download.side_effect = fail_then_succeed
+
+        with patch("time.sleep") as mock_sleep:
+            ingester.submit(make_job(run, step=24, source=source))
             _drain(ingester)
 
         assert call_count == 2
@@ -217,34 +236,38 @@ class TestIngester:
         store.create_run(run)
 
         call_count = 0
-        def always_fail(http, ref, params, target):
+        def always_fail(http, file, target):
             nonlocal call_count
             call_count += 1
             raise httpx.ConnectError("connection refused")
 
-        with patch("ecmwf_charts.ingester.download_step", side_effect=always_fail):
-            ingester.submit(make_job(run, step=0, params=["2t"]))
-            _drain(ingester)
+        source = MagicMock()
+        source.download.side_effect = always_fail
+
+        ingester.submit(make_job(run, step=0, source=source))
+        _drain(ingester)
 
         assert call_count == 1
         assert store.get_grib_files(run, steps=[0]) == []
 
     def test_no_retry_on_http_status_error(self, store, ingester):
-        """HTTPStatusError (already retried by httpx-retries) is not retried again."""
+        """HTTPStatusError in forcelist (already retried by httpx-retries) is not retried again."""
         run = make_run()
         store.create_run(run)
 
         call_count = 0
-        def always_fail(http, ref, params, target):
+        def always_fail(http, file, target):
             nonlocal call_count
             call_count += 1
             raise httpx.HTTPStatusError(
                 "503", request=httpx.Request("GET", "http://x"), response=httpx.Response(503),
             )
 
-        with patch("ecmwf_charts.ingester.download_step", side_effect=always_fail):
-            ingester.submit(make_job(run, step=0, params=["2t"]))
-            _drain(ingester)
+        source = MagicMock()
+        source.download.side_effect = always_fail
+
+        ingester.submit(make_job(run, step=0, source=source))
+        _drain(ingester)
 
         assert call_count == 1
         assert store.get_grib_files(run, steps=[0]) == []
@@ -255,46 +278,24 @@ class TestIngester:
         store.create_run(run)
 
         call_count = 0
-        def fail_then_succeed(http, ref, params, target):
+        def fail_then_succeed(http, file, target):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
                 raise httpx.HTTPStatusError(
                     "404", request=httpx.Request("GET", "http://x"), response=httpx.Response(404),
                 )
-            fake_download_step(http, ref, params, target)
+            shutil.copy(FIXTURES / "cf_000.grib2", target)
 
-        with patch("ecmwf_charts.ingester.download_step", side_effect=fail_then_succeed), \
-             patch("time.sleep"):
-            ingester.submit(make_job(run, step=24, params=["2t"]))
+        source = MagicMock()
+        source.download.side_effect = fail_then_succeed
+
+        with patch("time.sleep"):
+            ingester.submit(make_job(run, step=24, source=source))
             _drain(ingester)
 
         assert call_count == 2
         assert len(store.get_grib_files(run, steps=[24])) == 1
-
-    def test_retry_cleans_tmp_between_attempts(self, store, ingester):
-        """Tmp file is cleaned up between retry attempts."""
-        run = make_run()
-        store.create_run(run)
-
-        tmp_existed_on_retry = None
-        call_count = 0
-        def check_tmp_then_succeed(http, ref, params, target):
-            nonlocal call_count, tmp_existed_on_retry
-            call_count += 1
-            if call_count == 1:
-                target.write_bytes(b"partial data")
-                raise httpx.ReadError("peer closed")
-            tmp_existed_on_retry = target.exists()
-            fake_download_step(http, ref, params, target)
-
-        with patch("ecmwf_charts.ingester.download_step", side_effect=check_tmp_then_succeed), \
-             patch("time.sleep"):
-            ingester.submit(make_job(run, step=0, params=["2t"]))
-            _drain(ingester)
-
-        assert call_count == 2
-        assert tmp_existed_on_retry is False
 
     def test_retry_exhaustion_raises(self, store, ingester):
         """After MAX_RETRIES mid-stream failures, the error propagates."""
@@ -302,14 +303,16 @@ class TestIngester:
         store.create_run(run)
 
         call_count = 0
-        def always_fail(http, ref, params, target):
+        def always_fail(http, file, target):
             nonlocal call_count
             call_count += 1
             raise httpx.ReadError("peer closed connection")
 
-        with patch("ecmwf_charts.ingester.download_step", side_effect=always_fail), \
-             patch("time.sleep"):
-            ingester.submit(make_job(run, step=0, params=["2t"]))
+        source = MagicMock()
+        source.download.side_effect = always_fail
+
+        with patch("time.sleep"):
+            ingester.submit(make_job(run, step=0, source=source))
             _drain(ingester)
 
         assert call_count == ingester.MAX_RETRIES
@@ -327,9 +330,8 @@ class TestIngester:
         assert target.exists()
         assert store.get_grib_files(run, steps=[0]) == []
 
-        with _patch_download():
-            ingester.submit(make_job(run, step=0, params=["2t"]))
-            _drain(ingester)
+        ingester.submit(make_job(run, step=0))
+        _drain(ingester)
 
         assert target.exists()
         assert target.read_bytes() != b"partial garbage from a crash"
