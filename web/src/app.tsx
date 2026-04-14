@@ -26,11 +26,14 @@ function initTimesForGroup(runs: RunInfo[], label: string): string[] {
 
 interface Prev { model: string; initTime: string; data: Record<string, ParamData> | null }
 
+type Shading = 'off' | 'contour' | 'kde' | 'adaptive'
+
 interface State {
   runs: RunInfo[]
   model: string
   initTime: string
   param: string
+  shading: Shading
   data: Record<string, ParamData> | null
   prev: Prev | null
   loading: boolean
@@ -42,6 +45,7 @@ type Action =
   | { type: 'SELECT_MODEL'; model: string }
   | { type: 'SELECT_INIT_TIME'; initTime: string }
   | { type: 'SELECT_PARAM'; param: string }
+  | { type: 'SELECT_SHADING'; shading: Shading }
   | { type: 'TOGGLE_PREV' }
   | { type: 'FETCH_START' }
   | { type: 'DATA_LOADED'; data: Record<string, ParamData> }
@@ -74,6 +78,8 @@ function reducer(state: State, action: Action): State {
       }
     case 'SELECT_PARAM':
       return { ...state, param: action.param, data: null, prev: null }
+    case 'SELECT_SHADING':
+      return { ...state, shading: action.shading }
     case 'TOGGLE_PREV': {
       if (!state.prev) return state
       return {
@@ -103,20 +109,23 @@ function closestTime(times: string[], target: string): string {
   return best
 }
 
-function readURL(): { model?: string; param?: string; initTime?: string } {
+function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading } {
   const p = new URLSearchParams(location.search)
+  const s = p.get('shading')
   return {
     model: p.get('model') ?? undefined,
     param: p.get('param') ?? undefined,
     initTime: p.get('init_time') ?? undefined,
+    shading: (s === 'off' || s === 'contour' || s === 'kde' || s === 'adaptive') ? s : undefined,
   }
 }
 
-function writeURL(model: string, param: string, initTime: string) {
+function writeURL(model: string, param: string, initTime: string, shading: Shading) {
   const p = new URLSearchParams()
   if (model) p.set('model', model)
   if (param) p.set('param', param)
   if (initTime) p.set('init_time', initTime)
+  if (shading !== 'off') p.set('shading', shading)
   history.replaceState(null, '', '?' + p.toString())
 }
 
@@ -128,7 +137,7 @@ function App() {
   const url = readURL()
   const [state, dispatch] = useReducer(reducer, {
     runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
-    data: null, prev: null, loading: true, error: null,
+    shading: url.shading ?? 'off', data: null, prev: null, loading: true, error: null,
   })
   const abortRef = useRef<AbortController | null>(null)
 
@@ -171,8 +180,8 @@ function App() {
 
   // Sync state to URL
   useEffect(() => {
-    if (state.model && state.param) writeURL(state.model, state.param, state.initTime)
-  }, [state.model, state.param, state.initTime])
+    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading)
+  }, [state.model, state.param, state.initTime, state.shading])
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = PARAMS.find(p => p.key === state.param)!
@@ -197,6 +206,7 @@ function App() {
             data={primaryData}
             allData={state.data!}
             config={paramConfig}
+            shading={state.shading}
             compareData={state.prev?.data?.[primaryKey] ?? null}
             compareAllData={state.prev?.data ?? null}
           />
@@ -223,6 +233,15 @@ function App() {
           onChange={e => dispatch({ type: 'SELECT_INIT_TIME', initTime: e.target.value })}
         >
           {initTimes.map(t => <option key={t} value={t}>{formatTime(t)}</option>)}
+        </select>
+        <select
+          value={state.shading}
+          onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
+        >
+          <option value="off">Shading off</option>
+          <option value="kde">Gaussian KDE</option>
+          <option value="contour">Contour (bins)</option>
+          <option value="adaptive">Contour (adaptive KDE)</option>
         </select>
         {showToggle && (
           <button className="toggle-btn" onClick={() => dispatch({ type: 'TOGGLE_PREV' })}>

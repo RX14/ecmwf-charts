@@ -127,21 +127,13 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
       return percentiles(vals, [50])[0]
     })
 
-    // Median line
-    series.push({
-      type: 'line', data: times.map((t, i) => [t, p50[i]]),
-      lineStyle: { width: 1.5, color: 'rgba(70, 120, 220, 0.8)' },
-      itemStyle: { color: 'rgba(70, 120, 220, 0.8)' },
-      showSymbol: false, silent: true, z: 5,
-    })
-
     // Faint spaghetti
     for (const trace of pfTraces) {
       const traceInit = new Date(trace.init_time + 'Z').getTime()
       series.push({
         type: 'line',
         data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
-        lineStyle: { width: 0.5, color: 'rgba(70, 120, 220, 0.15)' },
+        lineStyle: { width: 1, color: 'rgba(70, 120, 220, 0.31)' },
         itemStyle: { color: 'rgba(70, 120, 220, 0)' },
         showSymbol: false, symbol: 'none', silent: true, z: 3,
       })
@@ -150,19 +142,180 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
 
   // CF / FC lines
   for (const trace of boldTraces) {
+    const isFC = trace.member_type === 'fc'
     const isCF = trace.member_type === 'cf'
-    const color = isCF ? 'rgba(29, 78, 216, 0.5)' : 'rgba(0, 0, 0, 0.35)'
+    const color = isFC ? 'rgba(0, 0, 0, 0.38)' : isCF ? 'rgba(80, 50, 200, 0.55)' : 'rgba(70, 120, 220, 0.31)'
     const traceInit = new Date(trace.init_time + 'Z').getTime()
     series.push({
       type: 'line',
       data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
-      lineStyle: { width: 1.2, color },
-      itemStyle: { color },
-      showSymbol: false, z: 10,
+      lineStyle: { width: 1, color },
+      itemStyle: { color: 'transparent' },
+      showSymbol: false, silent: true, z: 3,
     })
   }
 
   return series
+}
+
+function marchingSquares(
+  ctx: CanvasRenderingContext2D, grid: Float64Array, nX: number, nY: number,
+  pxX: number[], pxY: number[],
+  bands: [number, string][],
+) {
+  for (const [minFrac, color] of bands) {
+    ctx.fillStyle = color
+    ctx.beginPath()
+    for (let xi = 0; xi < nX - 1; xi++) {
+      for (let yi = 0; yi < nY - 1; yi++) {
+        const v00 = grid[xi * nY + yi], v10 = grid[(xi + 1) * nY + yi]
+        const v11 = grid[(xi + 1) * nY + (yi + 1)], v01 = grid[xi * nY + (yi + 1)]
+        const idx = (v00 >= minFrac ? 1 : 0) | (v10 >= minFrac ? 2 : 0)
+                  | (v11 >= minFrac ? 4 : 0) | (v01 >= minFrac ? 8 : 0)
+        if (idx === 0) continue
+        const x0 = pxX[xi], x1 = pxX[xi + 1], y0 = pxY[yi], y1 = pxY[yi + 1]
+        if (idx === 15) { ctx.rect(x0, y1, x1 - x0, y0 - y1); continue }
+        const lerp = (a: number, b: number, va: number, vb: number) =>
+          a + (minFrac - va) / (vb - va) * (b - a)
+        const B: [number, number] = [lerp(x0, x1, v00, v10), y0]
+        const R: [number, number] = [x1, lerp(y0, y1, v10, v11)]
+        const T: [number, number] = [lerp(x0, x1, v01, v11), y1]
+        const L: [number, number] = [x0, lerp(y0, y1, v00, v01)]
+        const C00: [number, number] = [x0, y0], C10: [number, number] = [x1, y0]
+        const C11: [number, number] = [x1, y1], C01: [number, number] = [x0, y1]
+        let polys: [number, number][][]
+        switch (idx) {
+          case 1:  polys = [[C00, B, L]]; break
+          case 2:  polys = [[B, C10, R]]; break
+          case 3:  polys = [[C00, C10, R, L]]; break
+          case 4:  polys = [[R, C11, T]]; break
+          case 5:  { const c = (v00+v10+v11+v01)/4; polys = c >= minFrac ? [[C00,B,R,C11,T,L]] : [[C00,B,L],[R,C11,T]]; break }
+          case 6:  polys = [[B, C10, C11, T]]; break
+          case 7:  polys = [[C00, C10, C11, T, L]]; break
+          case 8:  polys = [[L, T, C01]]; break
+          case 9:  polys = [[C00, B, T, C01]]; break
+          case 10: { const c = (v00+v10+v11+v01)/4; polys = c >= minFrac ? [[B,C10,R,T,C01,L]] : [[B,C10,R],[L,T,C01]]; break }
+          case 11: polys = [[C00, C10, R, T, C01]]; break
+          case 12: polys = [[L, R, C11, C01]]; break
+          case 13: polys = [[C00, B, R, C11, C01]]; break
+          case 14: polys = [[B, C10, C11, C01, L]]; break
+          default: polys = []; break
+        }
+        for (const poly of polys) {
+          ctx.moveTo(poly[0][0], poly[0][1])
+          for (let k = 1; k < poly.length; k++) ctx.lineTo(poly[k][0], poly[k][1])
+          ctx.closePath()
+        }
+      }
+    }
+    ctx.fill()
+  }
+}
+
+// Abramowitz & Stegun normal CDF approximation
+function normalCDF(x: number): number {
+  if (x < -8) return 0
+  if (x > 8) return 1
+  const t = 1 / (1 + 0.2316419 * Math.abs(x))
+  const d = 0.3989422804014327 * Math.exp(-0.5 * x * x)
+  const p = d * t * (0.319381530 + t * (-0.356563782 + t * (1.781477937 + t * (-1.821255978 + t * 1.330274429))))
+  return x > 0 ? 1 - p : p
+}
+
+function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+  const t0 = performance.now()
+  const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  if (pfTraces.length < 2) return
+
+  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
+  const byStep = new Map<number, number[]>()
+  for (const t of pfTraces) {
+    for (let i = 0; i < t.steps.length; i++) {
+      const s = t.steps[i]
+      if (!byStep.has(s)) byStep.set(s, [])
+      byStep.get(s)!.push(t.values[i])
+    }
+  }
+  const steps = [...byStep.keys()].sort((a, b) => a - b)
+  const times = steps.map(s => initTime + s * 3600_000)
+
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+  const [, yMax] = chart.convertFromPixel('grid', [Math.round(rect.x), Math.round(rect.y)])
+  const [, yMin] = chart.convertFromPixel('grid', [Math.round(rect.x), Math.round(rect.y + rect.height)])
+
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height))
+  ctx.clip()
+
+  const HALF_W = 0.5
+  const EVAL_STEP = 0.2
+  const nY = Math.ceil((yMax - yMin) / EVAL_STEP) + 1
+  const nX = steps.length
+  const grid = new Float64Array(nX * nY)
+
+  for (let si = 0; si < nX; si++) {
+    const sorted = byStep.get(steps[si])!.slice().sort((a, b) => a - b)
+    const N = sorted.length
+
+    // Silverman pilot bandwidth
+    const mean = sorted.reduce((a, b) => a + b, 0) / N
+    const variance = sorted.reduce((a, b) => a + (b - mean) ** 2, 0) / N
+    const sigma = Math.sqrt(variance)
+    const q1 = sorted[Math.floor(N * 0.25)]
+    const q3 = sorted[Math.floor(N * 0.75)]
+    const iqr = q3 - q1
+    const h0 = 0.9 * Math.min(sigma, iqr / 1.34) * Math.pow(N, -0.2)
+
+    // Pilot density → local bandwidths
+    const pilot: number[] = []
+    const invH0 = 1 / h0
+    for (let i = 0; i < N; i++) {
+      let d = 0
+      for (let j = 0; j < N; j++) {
+        d += Math.exp(-0.5 * ((sorted[i] - sorted[j]) * invH0) ** 2)
+      }
+      pilot.push(d * invH0 * 0.3989422804014327 / N)
+    }
+    const logMean = pilot.reduce((a, d) => a + Math.log(Math.max(d, 1e-10)), 0) / N
+    const geoMean = Math.exp(logMean)
+    const localH = pilot.map(d => h0 * Math.pow(Math.max(d, 1e-10) / geoMean, -0.5))
+
+    // Interval probability at each grid point
+    for (let yi = 0; yi < nY; yi++) {
+      const y = yMin + yi * EVAL_STEP
+      let p = 0
+      for (let j = 0; j < N; j++) {
+        const hj = localH[j]
+        p += normalCDF((y + HALF_W - sorted[j]) / hj) - normalCDF((y - HALF_W - sorted[j]) / hj)
+      }
+      grid[si * nY + yi] = p / N
+    }
+  }
+
+  const pxX = times.map(t => Math.round(chart.convertToPixel('grid', [t, 0])[0]))
+  const pxY: number[] = []
+  for (let yi = 0; yi < nY; yi++) {
+    pxY.push(Math.round(chart.convertToPixel('grid', [0, yMin + yi * EVAL_STEP])[1]))
+  }
+
+  const BANDS: [number, string][] = [
+    [0.005, 'rgba(140, 140, 200, 0.15)'],
+    [0.06,  'rgba(120, 80, 180, 0.20)'],
+    [0.14,  'rgba(160, 50, 120, 0.25)'],
+    [0.24,  'rgba(200, 150, 30, 0.30)'],
+  ]
+
+  marchingSquares(ctx, grid, nX, nY, pxX, pxY, BANDS)
+
+  ctx.restore()
+  console.log(`Adaptive contour: ${(performance.now() - t0).toFixed(0)}ms (${nX} steps)`)
 }
 
 function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
@@ -215,54 +368,20 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   const ctx = canvas.getContext('2d')!
   ctx.clearRect(0, 0, canvas.width, canvas.height)
 
-  // Build per-member step→value maps for interpolation
-  const memberTraces: { steps: number[]; values: number[] }[] = []
-  for (const t of pfTraces) {
-    memberTraces.push({ steps: t.steps, values: t.values })
-  }
-  const n = memberTraces.length
-
-  // Compute KDE at each pixel column by interpolating member values
+  const n = pfTraces.length
   const nYBins = 300
-  const nXSamples = Math.min(gridW, 400)
+  const nSteps = steps.length
   const yScale = nYBins / (yMax - yMin)
-  const columns: Float32Array[] = []
+
+  // Compute KDE independently at each step
+  const stepColumns: Float32Array[] = []
   let maxDensity = 0
 
-  // Precompute all member values at all x-samples in one pass
-  // matrix[xi * n + mi] = interpolated value for member mi at x-sample xi
-  const matrix = new Float32Array(nXSamples * n)
-  const stepIndices = new Int32Array(n)  // warm-start index per member
+  for (let si = 0; si < nSteps; si++) {
+    const members = byStep.get(steps[si])!
+    const sorted = [...members].sort((a, b) => a - b)
 
-  for (let xi = 0; xi < nXSamples; xi++) {
-    const dataTime = xMinData + (xi / (nXSamples - 1)) * (xMaxData - xMinData)
-    const stepHours = (dataTime - initTime) / 3600_000
-    const base = xi * n
-
-    for (let mi = 0; mi < n; mi++) {
-      const mt = memberTraces[mi]
-      // Continue from previous index (x-samples are monotonic)
-      let si = stepIndices[mi]
-      while (si < mt.steps.length - 1 && mt.steps[si + 1] < stepHours) si++
-      stepIndices[mi] = si
-
-      if (si >= mt.steps.length - 1) {
-        matrix[base + mi] = mt.values[mt.values.length - 1]
-      } else if (mt.steps[si] >= stepHours) {
-        matrix[base + mi] = mt.values[si]
-      } else {
-        const f = (stepHours - mt.steps[si]) / (mt.steps[si + 1] - mt.steps[si])
-        matrix[base + mi] = mt.values[si] * (1 - f) + mt.values[si + 1] * f
-      }
-    }
-  }
-
-  // KDE loop over precomputed matrix
-  for (let xi = 0; xi < nXSamples; xi++) {
-    const base = xi * n
-
-    // Silverman bandwidth from this column's values
-    const sorted = Array.from(matrix.subarray(base, base + n)).sort((a, b) => a - b)
+    // Silverman bandwidth
     const mean = sorted.reduce((a, b) => a + b, 0) / n
     const sigma = Math.sqrt(sorted.reduce((a, v) => a + (v - mean) ** 2, 0) / n)
     const iqr = sorted[Math.floor(0.75 * (n - 1))] - sorted[Math.floor(0.25 * (n - 1))]
@@ -272,7 +391,7 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
     const invH = 1 / h
     const reach = 4 * h * yScale
     for (let mi = 0; mi < n; mi++) {
-      const v = matrix[base + mi]
+      const v = members[mi]
       const center = (yMax - v) * yScale
       const lo = Math.max(Math.floor(center - reach), 0)
       const hi = Math.min(Math.ceil(center + reach), nYBins - 1)
@@ -286,26 +405,46 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
     for (let py = 0; py < nYBins; py++) col[py] *= norm
     const colMax = col.reduce((a, b) => Math.max(a, b), 0)
     if (colMax > maxDensity) maxDensity = colMax
-    columns.push(col)
+    stepColumns.push(col)
   }
 
   if (maxDensity === 0) return
   const t1 = performance.now()
 
-  // Render to small ImageData, then scale up with drawImage
-  const small = ctx.createImageData(nXSamples, nYBins)
+  // Render: linearly interpolate density between steps for each pixel column
+  const nXPixels = dataW
+  const small = ctx.createImageData(nXPixels, nYBins)
   const buf = small.data
   const invMax = 1 / maxDensity
 
-  for (let cx = 0; cx < nXSamples; cx++) {
-    const col = columns[cx]
+  // Pixel X positions for each step
+  const stepPx = times.map(t => Math.round(chart.convertToPixel('grid', [t, 0])[0]) - dataLeft)
+
+  for (let px = 0; px < nXPixels; px++) {
+    // Find surrounding steps
+    let si = 0
+    while (si < nSteps - 1 && stepPx[si + 1] < px) si++
+
+    let col: Float32Array
+    if (si >= nSteps - 1 || stepPx[si] >= px) {
+      col = stepColumns[si]
+    } else {
+      // Linearly interpolate density between steps
+      const f = (px - stepPx[si]) / (stepPx[si + 1] - stepPx[si])
+      col = new Float32Array(nYBins)
+      const colA = stepColumns[si], colB = stepColumns[si + 1]
+      for (let py = 0; py < nYBins; py++) {
+        col[py] = colA[py] * (1 - f) + colB[py] * f
+      }
+    }
+
     for (let cy = 0; cy < nYBins; cy++) {
       const d = col[cy] * invMax
       if (d === 0) continue
       const alpha = Math.min(Math.pow(d, ALPHA_GAMMA) * 255, 255)
       const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
       const cOff = huePos * 3
-      const idx = (cy * nXSamples + cx) * 4
+      const idx = (cy * nXPixels + px) * 4
       buf[idx]     = PLASMA[cOff]
       buf[idx + 1] = PLASMA[cOff + 1]
       buf[idx + 2] = PLASMA[cOff + 2]
@@ -313,15 +452,114 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
     }
   }
 
-  // Write to offscreen canvas, then scale up to grid area
-  const offscreen = new OffscreenCanvas(nXSamples, nYBins)
+  // Render at native X resolution, scale Y only
+  const offscreen = new OffscreenCanvas(nXPixels, nYBins)
   const offCtx = offscreen.getContext('2d')!
   offCtx.putImageData(small, 0, 0)
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
   const t2 = performance.now()
-  console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nXSamples}x${nYBins} grid, ${gridW}x${gridH} pixels)`)
+  console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nSteps} steps → ${nXPixels}x${nYBins} pixels)`)
+}
+
+function renderContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+  const t0 = performance.now()
+  const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  if (pfTraces.length < 2) return
+
+  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
+  const byStep = new Map<number, number[]>()
+  for (const t of pfTraces) {
+    for (let i = 0; i < t.steps.length; i++) {
+      const s = t.steps[i]
+      if (!byStep.has(s)) byStep.set(s, [])
+      byStep.get(s)!.push(t.values[i])
+    }
+  }
+  const steps = [...byStep.keys()].sort((a, b) => a - b)
+  const times = steps.map(s => initTime + s * 3600_000)
+
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+
+  const [, yMax] = chart.convertFromPixel('grid', [Math.round(rect.x), Math.round(rect.y)])
+  const [, yMin] = chart.convertFromPixel('grid', [Math.round(rect.x), Math.round(rect.y + rect.height)])
+
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+  ctx.save()
+  ctx.beginPath()
+  ctx.rect(Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height))
+  ctx.clip()
+
+  // Build 2D grid: fixed 1K bins
+  const EVAL_STEP = 0.2
+  const nY = Math.ceil((yMax - yMin) / EVAL_STEP) + 1
+  const nX = steps.length
+  const grid = new Float64Array(nX * nY)
+
+  for (let si = 0; si < nX; si++) {
+    const members = byStep.get(steps[si])!
+    const N = members.length
+    const bins = new Map<number, number>()
+    for (const m of members) {
+      const bin = Math.floor(m)
+      bins.set(bin, (bins.get(bin) ?? 0) + 1)
+    }
+    for (let yi = 0; yi < nY; yi++) {
+      const y = yMin + yi * EVAL_STEP
+      grid[si * nY + yi] = (bins.get(Math.floor(y)) ?? 0) / N
+    }
+  }
+
+  // Light 2D gaussian blur
+  const BLUR_R = 2
+  const kernel: number[] = []
+  for (let i = -BLUR_R; i <= BLUR_R; i++) kernel.push(Math.exp(-0.5 * (i / 1.0) ** 2))
+  const kSum = kernel.reduce((a, b) => a + b)
+  const tmp = new Float64Array(nX * nY)
+  for (let yi = 0; yi < nY; yi++) {
+    for (let xi = 0; xi < nX; xi++) {
+      let s = 0
+      for (let k = -BLUR_R; k <= BLUR_R; k++) {
+        s += grid[Math.min(Math.max(xi + k, 0), nX - 1) * nY + yi] * kernel[k + BLUR_R]
+      }
+      tmp[xi * nY + yi] = s / kSum
+    }
+  }
+  const contourGrid = new Float64Array(nX * nY)
+  for (let xi = 0; xi < nX; xi++) {
+    for (let yi = 0; yi < nY; yi++) {
+      let s = 0
+      for (let k = -BLUR_R; k <= BLUR_R; k++) {
+        s += tmp[xi * nY + Math.min(Math.max(yi + k, 0), nY - 1)] * kernel[k + BLUR_R]
+      }
+      contourGrid[xi * nY + yi] = s / kSum
+    }
+  }
+
+  // Pixel coordinates
+  const pxX = times.map(t => Math.round(chart.convertToPixel('grid', [t, 0])[0]))
+  const pxY: number[] = []
+  for (let yi = 0; yi < nY; yi++) {
+    pxY.push(Math.round(chart.convertToPixel('grid', [0, yMin + yi * EVAL_STEP])[1]))
+  }
+
+  const BANDS: [number, string][] = [
+    [0.005, 'rgba(140, 140, 200, 0.15)'],
+    [0.06,  'rgba(120, 80, 180, 0.20)'],
+    [0.14,  'rgba(160, 50, 120, 0.25)'],
+    [0.24,  'rgba(200, 150, 30, 0.30)'],
+  ]
+
+  marchingSquares(ctx, contourGrid, nX, nY, pxX, pxY, BANDS)
+
+  ctx.restore()
+  console.log(`Contour: ${(performance.now() - t0).toFixed(0)}ms (${nX} steps)`)
 }
 
 function buildMeteogramSeries(
@@ -451,8 +689,9 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
-export function Chart({ data, allData, config, compareData, compareAllData }: {
+export function Chart({ data, allData, config, shading, compareData, compareAllData }: {
   data: ParamData; allData: Record<string, ParamData>; config: ParamConfig
+  shading: 'off' | 'contour' | 'kde' | 'adaptive'
   compareData: ParamData | null; compareAllData: Record<string, ParamData> | null
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -636,15 +875,19 @@ export function Chart({ data, allData, config, compareData, compareAllData }: {
     console.log(`setOption: ${(performance.now() - setOptStart).toFixed(0)}ms (${series.length} series)`)
 
     // Render density overlay
-    if (isPlume && densityRef.current) {
+    if (isPlume && densityRef.current && shading === 'kde') {
       renderDensity(densityRef.current, chartRef.current, data)
+    } else if (isPlume && densityRef.current && shading === 'contour') {
+      renderContour(densityRef.current, chartRef.current, data)
+    } else if (isPlume && densityRef.current && shading === 'adaptive') {
+      renderAdaptiveContour(densityRef.current, chartRef.current, data)
     } else if (isMeteogram && densityRef.current) {
       renderMeteogram(densityRef.current, chartRef.current, allData)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
     }
-  }, [data, config, compareData, allData, compareAllData])
+  }, [data, config, shading, compareData, allData, compareAllData])
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
