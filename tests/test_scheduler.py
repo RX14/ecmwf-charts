@@ -57,7 +57,6 @@ def make_config(**overrides):
     defaults = dict(
         name="test-model",
         model="test-model",
-        params=["2t"],
         steps=[0, 6, 12],
         run_hours=[0, 12],
         earliest_release_minutes=300,

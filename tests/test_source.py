@@ -6,6 +6,7 @@ End-to-end EcmwfSource.download is tested with a real eccodes fixture
 to verify the reencode and atomic-write behaviour.
 """
 
+import bz2
 from datetime import datetime
 from pathlib import Path
 
@@ -14,6 +15,7 @@ import httpx
 import pytest
 
 from ecmwf_charts.source import (
+    DwdSource,
     EcmwfSource,
     RemoteFile,
     _GribRef,
@@ -21,6 +23,7 @@ from ecmwf_charts.source import (
     _compress_parts,
     _download_parts,
     _download_step,
+    _fetch_bz2,
     _fetch_index,
     _parse_multipart,
     _split_parts,
@@ -458,6 +461,131 @@ class TestEcmwfSourceDownload:
         with httpx.Client(transport=httpx.MockTransport(handler)) as http:
             with pytest.raises(httpx.HTTPStatusError):
                 source.download(http, file, target)
+
+        assert not tmp.exists()
+        assert not target.exists()
+
+
+# -- DwdSource --
+
+class TestDwdSourceUrls:
+    """files_for_run URL pattern, ordering, member_type stamping, and
+    the WMO→DWD param name translation applied at the URL boundary."""
+
+    def test_forecast_url_icon_d2_single(self):
+        source = DwdSource("icon-d2", "fc", ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 13, 0), [6])[0]
+        assert file.url == (
+            "https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/t_2m/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
+        )
+
+    def test_forecast_url_icon_d2_eps(self):
+        source = DwdSource("icon-d2-eps", "pf", ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 13, 12), [0])[0]
+        assert file.url == (
+            "https://opendata.dwd.de/weather/nwp/icon-d2-eps/grib/12/t_2m/"
+            "icon-d2-eps_germany_icosahedral_single-level_2026041312_000_2d_t_2m.grib2.bz2"
+        )
+
+    def test_url_translates_wmo_shortname_to_dwd_path(self):
+        """WMO ``10u`` must map to DWD ``u_10m`` in both the path segment and
+        the filename — the rest of the system only speaks WMO."""
+        source = DwdSource("icon-d2", "fc", ["10u", "tcc"])
+        urls = [f.url for f in source.files_for_run(datetime(2026, 4, 13, 0), [0])]
+        assert "/u_10m/" in urls[0]
+        assert "_u_10m.grib2.bz2" in urls[0]
+        assert "/clct/" in urls[1]
+        assert "_clct.grib2.bz2" in urls[1]
+
+    def test_relative_path_prefixed_by_member_type(self):
+        """Both icon-d2 and icon-d2-eps share model='icon-d2' in the store;
+        member_type in the filename prevents on-disk collisions between the
+        deterministic and ensemble products at the same (step, param)."""
+        single = DwdSource("icon-d2", "fc", ["2t"])
+        ens = DwdSource("icon-d2-eps", "pf", ["2t"])
+        single_file = single.files_for_run(datetime(2026, 4, 13, 0), [24])[0]
+        ens_file = ens.files_for_run(datetime(2026, 4, 13, 0), [24])[0]
+        assert single_file.relative_path == "fc_2t_024.grib2"
+        assert ens_file.relative_path == "pf_2t_024.grib2"
+        assert single_file.relative_path != ens_file.relative_path
+
+    def test_publication_order_step_first_param_second(self):
+        """DWD publishes all params of a step together; iterating step-major
+        keeps the scheduler's sequential cursor aligned with upload order."""
+        source = DwdSource("icon-d2", "fc", ["2t", "2d", "tp"])
+        files = source.files_for_run(datetime(2026, 4, 13, 0), [0, 1, 2])
+        # Expect step 0 × 3 params, then step 1 × 3 params, then step 2.
+        assert [f.step for f in files] == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+        # Within a step, params appear in config order (URL path has /<dwd>/).
+        assert [f.url for f in files[:3]] == [
+            "https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/t_2m/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_000_2d_t_2m.grib2.bz2",
+            "https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/td_2m/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_000_2d_td_2m.grib2.bz2",
+            "https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/tot_prec/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_000_2d_tot_prec.grib2.bz2",
+        ]
+
+    def test_member_type_stamped_on_every_remote_file(self):
+        source = DwdSource("icon-d2-eps", "pf", ["2t", "2d"])
+        files = source.files_for_run(datetime(2026, 4, 13, 0), [0, 6])
+        assert {f.member_type for f in files} == {"pf"}
+
+
+# -- _fetch_bz2 --
+
+class TestFetchBz2:
+    """Streaming download + bz2 decompress + atomic rename + tmp cleanup."""
+
+    def _mock_ok(self, payload: bytes) -> httpx.MockTransport:
+        return httpx.MockTransport(lambda r: httpx.Response(200, content=payload))
+
+    def test_decompresses_and_writes_to_target(self, tmp_path):
+        original = b"hello icon-d2 " * 10_000
+        compressed = bz2.compress(original)
+        target = tmp_path / "out.grib2"
+
+        with httpx.Client(transport=self._mock_ok(compressed)) as http:
+            _fetch_bz2(http, "https://x.com/file.grib2.bz2", target)
+
+        assert target.read_bytes() == original
+
+    def test_atomic_write_leaves_no_tmp_on_success(self, tmp_path):
+        compressed = bz2.compress(b"payload")
+        target = tmp_path / "out.grib2"
+        tmp = target.with_suffix(target.suffix + ".tmp")
+
+        with httpx.Client(transport=self._mock_ok(compressed)) as http:
+            _fetch_bz2(http, "https://x.com/file.grib2.bz2", target)
+
+        assert target.exists()
+        assert not tmp.exists()
+
+    def test_tmp_cleaned_on_http_error(self, tmp_path):
+        transport = httpx.MockTransport(lambda r: httpx.Response(500))
+        target = tmp_path / "out.grib2"
+        tmp = target.with_suffix(target.suffix + ".tmp")
+
+        with httpx.Client(transport=transport) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                _fetch_bz2(http, "https://x.com/file.grib2.bz2", target)
+
+        assert not tmp.exists()
+        assert not target.exists()
+
+    def test_tmp_cleaned_on_malformed_bz2(self, tmp_path):
+        """A garbage body that isn't valid bz2 must propagate as an error
+        and leave neither target nor tmp behind."""
+        transport = httpx.MockTransport(
+            lambda r: httpx.Response(200, content=b"not a bz2 stream"),
+        )
+        target = tmp_path / "out.grib2"
+        tmp = target.with_suffix(target.suffix + ".tmp")
+
+        with httpx.Client(transport=transport) as http:
+            with pytest.raises(OSError):  # bz2 raises OSError subclass
+                _fetch_bz2(http, "https://x.com/file.grib2.bz2", target)
 
         assert not tmp.exists()
         assert not target.exists()

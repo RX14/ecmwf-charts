@@ -12,8 +12,13 @@ Source protocol (duck-typed):
 ECMWF download mechanics (index-based byte-range requests) and the
 multipart response parser are internal to EcmwfSource.  Adapted from
 ecmwf-opendata and multiurl (both Apache 2.0).
+
+DWD ICON download mechanics (plain bz2 GET) are internal to DwdSource.
+The unstructured-grid coordinate files (clat/clon) are shipped in the
+repo under ``grids/icon-d2/``; the Reader loads them directly.
 """
 
+import bz2
 import json
 import logging
 import re
@@ -296,3 +301,107 @@ class EcmwfSource:
             _reencode_grib(tmp, target)
         finally:
             tmp.unlink(missing_ok=True)
+
+
+# -- DWD internals --
+
+DWD_BASE = "https://opendata.dwd.de/weather/nwp"
+
+
+def _fetch_bz2(http: httpx.Client, url: str, target: Path) -> None:
+    """Stream-download a .bz2 URL, decompress, write atomically to target."""
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    decompressor = bz2.BZ2Decompressor()
+    try:
+        with http.stream("GET", url) as r:
+            r.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_bytes(1024 * 1024):
+                    f.write(decompressor.decompress(chunk))
+        tmp.replace(target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+# WMO shortName → DWD URL-path param name. DWD publishes per-param files
+# under directories named after their local convention; the GRIB contents
+# themselves use WMO shortNames (what the Store stores).
+_WMO_TO_DWD_PARAM = {
+    "2t": "t_2m",
+    "2d": "td_2m",
+    "10u": "u_10m",
+    "10v": "v_10m",
+    "tp": "tot_prec",
+    "tcc": "clct",
+}
+
+
+# -- DwdSource --
+
+class DwdSource:
+    """DWD ICON open data — bz2-compressed per-(step, param) GRIB files.
+
+    ``endpoint`` is the upstream URL path segment — ``icon-d2`` for the
+    deterministic product, ``icon-d2-eps`` for the ensemble. The Store's
+    model identity is separate (both share ``model="icon-d2"``).
+
+    ``member_type`` labels every RemoteFile this source emits. DWD files
+    don't encode control vs perturbed at the distribution level; the Source
+    stamps ``"fc"`` for single products and ``"pf"`` for ensemble (all 20
+    members are equally perturbed — no control member in ICON-D2-EPS).
+
+    The unstructured grid description (clat/clon) is shipped in the repo
+    under ``grids/{model}/`` and read by the Reader directly — the Source
+    doesn't manage it.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        member_type: str,
+        params: list[str],
+    ):
+        self._endpoint = endpoint
+        self._member_type = member_type
+        self._params = params
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """All files for a run, ordered step-first then param-within-step.
+
+        DWD publishes all params of a step together, so iterating step-major
+        keeps the scheduler's sequential cursor aligned with publication
+        order (minimises chase-phase polling).
+        """
+        files = []
+        for step in steps:
+            for param in self._params:
+                files.append(RemoteFile(
+                    url=self._forecast_url(init_time, step, param),
+                    relative_path=f"{self._member_type}_{param}_{step:03d}.grib2",
+                    step=step,
+                    member_type=self._member_type,
+                ))
+        return files
+
+    def download(
+        self, http: httpx.Client, file: RemoteFile, target: Path,
+    ) -> None:
+        _fetch_bz2(http, file.url, target)
+
+    def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
+        """URL for one (step, WMO param) forecast file.
+
+        Translates WMO shortName → DWD URL-path param at the boundary.
+        The rest of the pipeline (store, reader, API) only sees WMO names.
+        """
+        dt = init_time.strftime("%Y%m%d%H")
+        hh = init_time.strftime("%H")
+        dwd_param = _WMO_TO_DWD_PARAM[param]
+        return (
+            f"{DWD_BASE}/{self._endpoint}/grib/{hh}/{dwd_param}/"
+            f"{self._endpoint}_germany_icosahedral_single-level_"
+            f"{dt}_{step:03d}_2d_{dwd_param}.grib2.bz2"
+        )

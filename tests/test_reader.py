@@ -160,3 +160,110 @@ class TestLocation:
         # Should snap to a grid point near our fixture grid
         assert 52.0 <= result.lat <= 53.0
         assert 13.0 <= result.lon <= 14.0
+
+
+ICON_D2_FIXTURE_DIR = FIXTURE_DIR / "icon-d2"
+ICON_D2_UUID = "c6b12daa91ad64045b26c1b6452a2a20"
+
+
+class TestUnstructuredGrid:
+    """KDTree over shipped clat/clon grid files. No I/O beyond opening the
+    two GRIBs at module-level path."""
+
+    def test_from_files_exposes_expected_uuid(self):
+        """The shipped grid files must match the UUID the Reader expects.
+        If this fails, either the grid files were swapped or the constant
+        in reader.py wasn't updated alongside."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-d2" / "clat.grib2",
+            _GRIDS_DIR / "icon-d2" / "clon.grib2",
+        )
+        assert grid.uuid == ICON_D2_UUID
+
+    def test_nearest_index_returns_sensible_cell_for_berlin(self):
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-d2" / "clat.grib2",
+            _GRIDS_DIR / "icon-d2" / "clon.grib2",
+        )
+        idx, lat, lon = grid.nearest_index(52.52, 13.40)  # Berlin
+        assert 0 <= idx < 542_040
+        # Nearest grid cell should be within ~2km (the model resolution).
+        assert abs(lat - 52.52) < 0.05
+        assert abs(lon - 13.40) < 0.05
+
+    def test_clat_clon_uuid_mismatch_raises(self, tmp_path):
+        """If clat and clon disagree on uuidOfHGrid, loading is a hard
+        error — the two arrays wouldn't be positionally aligned."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        import shutil
+        # Good clat, and a fake "clon" that's actually another clat copy —
+        # its uuidOfHGrid matches itself, which matches the real clat, so
+        # we need to pick two files with *different* uuids. Simplest: fake
+        # one by copying an ECMWF fixture that lacks the key entirely.
+        bad_clon = tmp_path / "bad_clon.grib2"
+        shutil.copy(FIXTURE_DIR / "cf_000.grib2", bad_clon)
+        with pytest.raises(Exception):
+            UnstructuredGrid.from_files(
+                _GRIDS_DIR / "icon-d2" / "clat.grib2",
+                bad_clon,
+            )
+
+
+class TestReaderUnstructuredDispatch:
+    """Reader dispatches on gridType. For unstructured grids it uses the
+    shipped clat/clon + KDTree; for regular grids it delegates to eccodes.
+    """
+
+    def _store_with_icon_d2(self, tmp_path):
+        """Build a store populated with a single ICON-D2 forecast file."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("icon-d2", datetime(2026, 4, 13, 0))
+        store.create_run(run)
+        path = ICON_D2_FIXTURE_DIR / "fc_2t_000.grib2"
+        store.register_grib(run, 0, MemberType.FC, path, _scan_messages(path))
+        return store, run
+
+    def test_reads_unstructured_grid_forecast(self, tmp_path):
+        """End-to-end: given an ICON-D2 forecast on disk, the Reader
+        resolves the cell via KDTree and returns a sensible temperature."""
+        store, run = self._store_with_icon_d2(tmp_path)
+        reader = Reader(store)
+        # Berlin is inside the ICON-D2 domain — should give real data.
+        result = reader.read("2t", 52.52, 13.40, runs=[run])
+        store.close()
+
+        assert len(result.traces) == 1
+        trace = result.traces[0]
+        assert trace.steps == [0]
+        # Surface temp in °C should be plausibly within normal terrestrial range.
+        assert -40 < trace.values[0] < 50
+
+    def test_uuid_mismatch_raises(self, tmp_path, monkeypatch):
+        """If the forecast's uuidOfHGrid doesn't match _EXPECTED_GRID_UUID
+        (shipped grid has gone stale) the Reader refuses to guess."""
+        from ecmwf_charts import reader as reader_mod
+        store, run = self._store_with_icon_d2(tmp_path)
+
+        monkeypatch.setitem(
+            reader_mod._EXPECTED_GRID_UUID, "icon-d2", "ffffffff" * 4,
+        )
+        reader = Reader(store)
+        with pytest.raises(RuntimeError, match="UUID mismatch"):
+            reader.read("2t", 52.52, 13.40, runs=[run])
+        store.close()
+
+    def test_missing_value_cell_returns_nan(self, tmp_path):
+        """Halo cells outside the forecast domain carry the 9999 sentinel.
+        The Reader converts them to NaN rather than returning a lie."""
+        import math
+        store, run = self._store_with_icon_d2(tmp_path)
+        reader = Reader(store)
+        # 62°N over the Norwegian Sea — far outside the ICON-D2 domain;
+        # its nearest mesh cell is in the boundary halo (value 9999).
+        result = reader.read("2t", 62.0, 5.0, runs=[run])
+        store.close()
+
+        assert len(result.traces) == 1
+        assert math.isnan(result.traces[0].values[0])

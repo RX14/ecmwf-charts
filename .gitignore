@@ -11,7 +11,8 @@ wheels/
 
 # GRIB data
 *.grib2
-!tests/fixtures/*.grib2
+!tests/fixtures/**
+!src/ecmwf_charts/grids/**
 *.idx
 grib/
 

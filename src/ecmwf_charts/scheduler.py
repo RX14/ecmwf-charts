@@ -28,7 +28,7 @@ from typing import Any, Callable
 import httpx
 
 from ecmwf_charts.ingester import DownloadJob, Ingester
-from ecmwf_charts.source import EcmwfSource, RemoteFile
+from ecmwf_charts.source import DwdSource, EcmwfSource, RemoteFile
 from ecmwf_charts.store import Run, Store
 
 log = logging.getLogger(__name__)
@@ -40,7 +40,6 @@ log = logging.getLogger(__name__)
 class ProductConfig:
     name: str    # display name for logging
     model: str   # model identifier (used in the store)
-    params: list[str]
     steps: list[int] | dict[int, list[int]]  # plain list or keyed by run hour
     run_hours: list[int]
     earliest_release_minutes: int | dict[int, int]  # init time → sleep until this, then start polling
@@ -66,7 +65,6 @@ _ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]
 AIFS_ENS = ProductConfig(
     name="aifs-ens",
     model="aifs-ens",
-    params=_ECMWF_PARAMS,
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
     earliest_release_minutes=330,       # 5h30m
@@ -85,7 +83,6 @@ _IFS_STEPS_SHORT = list(range(0, 147, 3))
 IFS_ENS = ProductConfig(
     name="ifs-ens",
     model="ifs",
-    params=_ECMWF_PARAMS,
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
            12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
     run_hours=[0, 6, 12, 18],
@@ -102,7 +99,6 @@ IFS_ENS = ProductConfig(
 IFS_SINGLE = ProductConfig(
     name="ifs-single",
     model="ifs",
-    params=_ECMWF_PARAMS,
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
            12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
     run_hours=[0, 6, 12, 18],
@@ -119,7 +115,6 @@ IFS_SINGLE = ProductConfig(
 AIFS_SINGLE = ProductConfig(
     name="aifs-single",
     model="aifs-single",
-    params=_ECMWF_PARAMS,
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
     earliest_release_minutes=300,       # 5h
@@ -129,6 +124,39 @@ AIFS_SINGLE = ProductConfig(
     source=EcmwfSource(
         model="aifs-single", stream="oper",
         member_types=["fc"], params=_ECMWF_PARAMS,
+    ),
+)
+
+
+_ICON_D2_PARAMS = _ECMWF_PARAMS  # same WMO shortNames; DwdSource translates at URL boundary
+_ICON_D2_STEPS = list(range(0, 49))           # hourly, 0–48h
+_ICON_D2_RUN_HOURS = [0, 3, 6, 9, 12, 15, 18, 21]
+
+ICON_D2_SINGLE = ProductConfig(
+    name="icon-d2-single",
+    model="icon-d2",
+    steps=_ICON_D2_STEPS,
+    run_hours=_ICON_D2_RUN_HOURS,
+    earliest_release_minutes=43,         # empirical: step 0 publishes ~44m after init
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=180,
+    source=DwdSource(
+        endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
+    ),
+)
+
+ICON_D2_ENS = ProductConfig(
+    name="icon-d2-ens",
+    model="icon-d2",
+    steps=_ICON_D2_STEPS,
+    run_hours=_ICON_D2_RUN_HOURS,
+    earliest_release_minutes=91,         # empirical: EPS step 0 publishes ~92m after init
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=180,
+    source=DwdSource(
+        endpoint="icon-d2-eps", member_type="pf", params=_ICON_D2_PARAMS,
     ),
 )
 
