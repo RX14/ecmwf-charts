@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -64,6 +65,7 @@ async def main():
     try:
         async with asyncio.TaskGroup() as tg:
             tg.create_task(server.serve())
+            tg.create_task(_retention_loop(store))
             for config in CONFIGS:
                 scheduler = Scheduler(store, ingester, config, http=scheduler_http)
                 tg.create_task(scheduler.run())
@@ -72,6 +74,25 @@ async def main():
         ingester.stop()
         await scheduler_http.aclose()
         store.close()
+
+
+RETENTION_HOURS = 48
+RETENTION_CHECK_SECONDS = 1800  # 30 min
+
+
+async def _retention_loop(store: Store):
+    """Periodically delete forecast runs older than RETENTION_HOURS.
+
+    Runs alongside the schedulers. Deletes both DB rows and GRIB files
+    on disk via Store.delete_runs_before.
+    """
+    while True:
+        await asyncio.sleep(RETENTION_CHECK_SECONDS)
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=RETENTION_HOURS)
+        try:
+            store.delete_runs_before(cutoff)
+        except Exception:
+            log.exception("Retention cleanup failed")
 
 
 def _build_frontend():
