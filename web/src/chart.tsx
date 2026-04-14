@@ -14,6 +14,26 @@ const EXP_RES = 100  // entries per unit of z
 const EXP_LUT = new Float32Array(401)
 for (let i = 0; i <= 400; i++) { const z = i / EXP_RES; EXP_LUT[i] = Math.exp(-0.5 * z * z) }
 
+// Plasma colormap — 256-entry RGB lookup, interpolated from 11 matplotlib control points
+const PLASMA_CTRL: [number, number, number][] = [
+  [13, 8, 135], [62, 4, 156], [99, 0, 167], [137, 3, 165], [170, 31, 156],
+  [199, 55, 139], [223, 84, 115], [242, 117, 93], [252, 155, 65], [254, 201, 42], [240, 249, 33],
+]
+const PLASMA = new Uint8ClampedArray(256 * 3)
+for (let i = 0; i < 256; i++) {
+  const x = (i / 255) * (PLASMA_CTRL.length - 1)
+  const lo = Math.floor(x), hi = Math.min(Math.ceil(x), PLASMA_CTRL.length - 1)
+  const f = x - lo
+  PLASMA[i * 3]     = PLASMA_CTRL[lo][0] * (1 - f) + PLASMA_CTRL[hi][0] * f
+  PLASMA[i * 3 + 1] = PLASMA_CTRL[lo][1] * (1 - f) + PLASMA_CTRL[hi][1] * f
+  PLASMA[i * 3 + 2] = PLASMA_CTRL[lo][2] * (1 - f) + PLASMA_CTRL[hi][2] * f
+}
+
+// Density → color/alpha: alpha ramps fast (gamma 0.5), hue ramps slow (gamma 1.5)
+// so edges are visibly cool, body stays cool-to-mid, peak gets the full warm shift.
+const ALPHA_GAMMA = 0.5
+const HUE_GAMMA = 1.0
+
 const LAT = 52.5257
 const LON = 13.5697
 
@@ -280,11 +300,15 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   for (let cx = 0; cx < nXSamples; cx++) {
     const col = columns[cx]
     for (let cy = 0; cy < nYBins; cy++) {
-      const alpha = Math.min(Math.pow(col[cy] * invMax, 0.7) * 240, 255)
+      const d = col[cy] * invMax
+      if (d === 0) continue
+      const alpha = Math.min(Math.pow(d, ALPHA_GAMMA) * 255, 255)
+      const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
+      const cOff = huePos * 3
       const idx = (cy * nXSamples + cx) * 4
-      buf[idx] = 70
-      buf[idx + 1] = 120
-      buf[idx + 2] = 220
+      buf[idx]     = PLASMA[cOff]
+      buf[idx + 1] = PLASMA[cOff + 1]
+      buf[idx + 2] = PLASMA[cOff + 2]
       buf[idx + 3] = alpha
     }
   }
@@ -360,13 +384,10 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   // Additive accumulation buffer at native canvas resolution
   const nX = dataW
   const nY = gridH
-  const buf = new Float32Array(nX * nY)  // accumulates density
-  const fcBuf = new Float32Array(nX * nY)  // separate buffer for FC (oper) in grey
+  const buf = new Float32Array(nX * nY)
 
   for (const { temp, dew, weight } of pairs) {
     const tInit = new Date(temp.init_time + 'Z').getTime()
-    const isFC = temp.member_type === 'fc'
-    const target = isFC ? fcBuf : buf
     const contribution = weight / pfCount
 
     // Warm-start step indices
@@ -396,7 +417,7 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
       const yTop = Math.max(Math.floor((yMax - tempVal) / (yMax - yMin) * nY), 0)
       const yBot = Math.min(Math.ceil((yMax - dewVal) / (yMax - yMin) * nY), nY - 1)
       for (let yi = yTop; yi <= yBot; yi++) {
-        target[yi * nX + xi] += contribution
+        buf[yi * nX + xi] += contribution
       }
     }
     // Reset step index for next member
@@ -413,17 +434,15 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const pixels = img.data
 
   for (let i = 0; i < nX * nY; i++) {
-    const blue = buf[i]
-    const grey = fcBuf[i]
-    const total = blue + grey
-    if (total === 0) continue
+    const d = buf[i]
+    if (d === 0) continue
     const idx = i * 4
-    // Weighted color blend, density as alpha
-    const br = blue / total
-    pixels[idx] = Math.round(70 * br + 50 * (1 - br))
-    pixels[idx + 1] = Math.round(130 * br + 50 * (1 - br))
-    pixels[idx + 2] = Math.round(180 * br + 50 * (1 - br))
-    pixels[idx + 3] = Math.min(Math.round(Math.pow(total, 0.7) * 255), 255)
+    const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
+    const cOff = huePos * 3
+    pixels[idx]     = PLASMA[cOff]
+    pixels[idx + 1] = PLASMA[cOff + 1]
+    pixels[idx + 2] = PLASMA[cOff + 2]
+    pixels[idx + 3] = Math.min(Math.round(Math.pow(d, ALPHA_GAMMA) * 255), 255)
   }
 
   ctx.putImageData(img, dataLeft, gridY)
