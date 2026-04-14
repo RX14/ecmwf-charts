@@ -4,9 +4,10 @@ import SunCalc from 'suncalc3'
 import type { ParamData, ParamConfig, Trace } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
-  'aifs-ens':    { label: 'AIFS', color: '#2563eb' },
-  'aifs-single': { label: 'AIFS', color: '#2563eb' },
-  'ifs':         { label: 'IFS',  color: '#d97706' },
+  'aifs-ens':      { label: 'AIFS',    color: '#2563eb' },
+  'aifs-single':   { label: 'AIFS',    color: '#2563eb' },
+  'ifs':           { label: 'IFS',     color: '#d97706' },
+  'icon-d2':       { label: 'ICON-D2', color: '#059669' },
 }
 
 // Precomputed exp(-0.5*z*z) lookup table for z in [0, 4] at 0.01 resolution
