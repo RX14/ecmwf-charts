@@ -1,12 +1,13 @@
-import { useReducer, useEffect, useRef } from 'react'
+import { useReducer, useEffect, useRef, useState, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
+import * as L from 'leaflet'
 import { Chart } from './chart.js'
 import { MODELS, PARAMS } from './types.js'
 import type { RunInfo, ParamData } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
-const LAT = 52.5257
-const LON = 13.5697
+const DEFAULT_LAT = 52.5257
+const DEFAULT_LON = 13.5697
 
 const METEOGRAM_PARAMS = ['2t', '2d']
 
@@ -34,6 +35,8 @@ interface State {
   initTime: string
   param: string
   shading: Shading
+  lat: number
+  lon: number
   data: Record<string, ParamData> | null
   prev: Prev | null
   loading: boolean
@@ -46,6 +49,7 @@ type Action =
   | { type: 'SELECT_INIT_TIME'; initTime: string }
   | { type: 'SELECT_PARAM'; param: string }
   | { type: 'SELECT_SHADING'; shading: Shading }
+  | { type: 'SELECT_LOCATION'; lat: number; lon: number }
   | { type: 'TOGGLE_PREV' }
   | { type: 'FETCH_START' }
   | { type: 'DATA_LOADED'; data: Record<string, ParamData> }
@@ -80,6 +84,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, param: action.param, data: null, prev: null }
     case 'SELECT_SHADING':
       return { ...state, shading: action.shading }
+    case 'SELECT_LOCATION':
+      return { ...state, lat: action.lat, lon: action.lon, data: null, prev: null }
     case 'TOGGLE_PREV': {
       if (!state.prev) return state
       return {
@@ -109,23 +115,30 @@ function closestTime(times: string[], target: string): string {
   return best
 }
 
-function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading } {
+function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; lat?: number; lon?: number } {
   const p = new URLSearchParams(location.search)
   const s = p.get('shading')
+  const lat = p.get('lat'), lon = p.get('lon')
   return {
     model: p.get('model') ?? undefined,
     param: p.get('param') ?? undefined,
     initTime: p.get('init_time') ?? undefined,
     shading: (s === 'off' || s === 'contour' || s === 'kde' || s === 'adaptive') ? s : undefined,
+    lat: lat ? parseFloat(lat) : undefined,
+    lon: lon ? parseFloat(lon) : undefined,
   }
 }
 
-function writeURL(model: string, param: string, initTime: string, shading: Shading) {
+function writeURL(model: string, param: string, initTime: string, shading: Shading, lat: number, lon: number) {
   const p = new URLSearchParams()
   if (model) p.set('model', model)
   if (param) p.set('param', param)
   if (initTime) p.set('init_time', initTime)
   if (shading !== 'off') p.set('shading', shading)
+  if (lat !== DEFAULT_LAT || lon !== DEFAULT_LON) {
+    p.set('lat', lat.toFixed(4))
+    p.set('lon', lon.toFixed(4))
+  }
   history.replaceState(null, '', '?' + p.toString())
 }
 
@@ -133,11 +146,59 @@ function formatTime(iso: string): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 13)}z`
 }
 
+function LocationPicker({ lat, lon, onSelect }: {
+  lat: number; lon: number; onSelect: (lat: number, lon: number) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const mapRef = useRef<HTMLDivElement>(null)
+  const leafletRef = useRef<L.Map | null>(null)
+  const markerRef = useRef<L.Marker | null>(null)
+
+  useEffect(() => {
+    if (!open || !mapRef.current || leafletRef.current) return
+    const map = L.map(mapRef.current).setView([lat, lon], 6)
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; OSM', detectRetina: true,
+    } as L.TileLayerOptions).addTo(map)
+    const marker = L.marker([lat, lon]).addTo(map)
+    map.on('click', (e: L.LeafletMouseEvent) => {
+      marker.setLatLng([e.latlng.lat, e.latlng.lng])
+      onSelect(parseFloat(e.latlng.lat.toFixed(4)), parseFloat(e.latlng.lng.toFixed(4)))
+    })
+    leafletRef.current = map
+    markerRef.current = marker
+    setTimeout(() => map.invalidateSize(), 0)
+    return () => { map.remove(); leafletRef.current = null; markerRef.current = null }
+  }, [open])
+
+  useEffect(() => {
+    markerRef.current?.setLatLng([lat, lon])
+  }, [lat, lon])
+
+  return (
+    <div style={{ position: 'relative' }}>
+      <button className="toggle-btn" onClick={() => setOpen(!open)}>
+        {lat.toFixed(2)}°N {lon.toFixed(2)}°E
+      </button>
+      {open && (
+        <div style={{
+          position: 'absolute', bottom: '100%', right: 0, marginBottom: 4,
+          width: 300, height: 200, borderRadius: 6, overflow: 'hidden',
+          border: '1px solid #ccc', boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+        }}>
+          <div ref={mapRef} style={{ width: '100%', height: '100%' }} />
+        </div>
+      )}
+    </div>
+  )
+}
+
 function App() {
   const url = readURL()
   const [state, dispatch] = useReducer(reducer, {
     runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
-    shading: url.shading ?? 'off', data: null, prev: null, loading: true, error: null,
+    shading: url.shading ?? 'off', lat: url.lat ?? DEFAULT_LAT, lon: url.lon ?? DEFAULT_LON,
+    data: null, prev: null, loading: true, error: null,
   })
   const abortRef = useRef<AbortController | null>(null)
 
@@ -165,7 +226,7 @@ function App() {
         const q = new URLSearchParams({
           model: group.apiModels.join(','),
           init_time: state.initTime,
-          param: p, lat: String(LAT), lon: String(LON),
+          param: p, lat: String(state.lat), lon: String(state.lon),
         })
         const r = await fetch(`${API}/traces?${q}`, { signal: controller.signal })
         data[p] = await r.json()
@@ -176,12 +237,12 @@ function App() {
     })
 
     return () => controller.abort()
-  }, [state.model, state.initTime, state.param])
+  }, [state.model, state.initTime, state.param, state.lat, state.lon])
 
   // Sync state to URL
   useEffect(() => {
-    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading)
-  }, [state.model, state.param, state.initTime, state.shading])
+    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.lat, state.lon)
+  }, [state.model, state.param, state.initTime, state.shading, state.lat, state.lon])
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = PARAMS.find(p => p.key === state.param)!
@@ -243,6 +304,10 @@ function App() {
           <option value="contour">Contour (bins)</option>
           <option value="adaptive">Contour (adaptive KDE)</option>
         </select>
+        <LocationPicker
+          lat={state.lat} lon={state.lon}
+          onSelect={(lat, lon) => dispatch({ type: 'SELECT_LOCATION', lat, lon })}
+        />
         {showToggle && (
           <button className="toggle-btn" onClick={() => dispatch({ type: 'TOGGLE_PREV' })}>
             {state.prev!.model} {formatTime(state.prev!.initTime)}
