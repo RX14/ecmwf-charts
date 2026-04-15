@@ -2,7 +2,7 @@ import { useReducer, useEffect, useRef, useState, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as L from 'leaflet'
 import { Chart } from './chart.js'
-import { MODELS, PARAMS } from './types.js'
+import { MODELS, PARAMS, MODEL_COLORS } from './types.js'
 import type { RunInfo, ParamData } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
@@ -180,14 +180,14 @@ function LocationPicker({ lat, lon, onSelect }: {
 
   return (
     <div style={{ position: 'relative' }}>
-      <button className="toggle-btn" onClick={() => setOpen(!open)}>
-        {lat.toFixed(2)}°N {lon.toFixed(2)}°E
+      <button className="label-btn" onClick={() => setOpen(!open)}>
+        {lat.toFixed(2)}°N {lon.toFixed(2)}°E ▾
       </button>
       {open && (
         <div style={{
-          position: 'absolute', bottom: '100%', right: 0, marginBottom: 4,
-          width: 300, height: 200, borderRadius: 6, overflow: 'hidden',
-          border: '1px solid #ccc', boxShadow: '0 2px 8px rgba(0,0,0,0.15)',
+          position: 'absolute', top: '100%', left: '50%', transform: 'translateX(-50%)',
+          marginTop: 4, width: 300, height: 200, borderRadius: 6, overflow: 'hidden',
+          border: '1px solid #ccc', boxShadow: '0 2px 8px rgba(0,0,0,0.15)', zIndex: 10,
         }}>
           <div ref={mapRef} style={{ width: '100%', height: '100%' }} />
         </div>
@@ -266,6 +266,38 @@ function App() {
     <div className="page">
       {state.error && <div className="error">{state.error}</div>}
 
+      <nav className="chart-tabs">
+        {PARAMS.map(p => (
+          <button
+            key={p.key}
+            className={'tab' + (state.param === p.key ? ' active' : '')}
+            onClick={() => dispatch({ type: 'SELECT_PARAM', param: p.key })}
+          >
+            {p.label}
+          </button>
+        ))}
+      </nav>
+
+      <header className="chart-header">
+        <span />
+        <div className="header-title">
+          <select
+            className="label-select"
+            value={state.model}
+            style={{ color: MODEL_COLORS[state.model] ?? '#222', fontWeight: 700 }}
+            onChange={e => dispatch({ type: 'SELECT_MODEL', model: e.target.value })}
+          >
+            {MODELS.map(g => <option key={g.label} value={g.label}>{g.label}</option>)}
+          </select>
+          <span className="sep">·</span>
+          <LocationPicker
+            lat={state.lat} lon={state.lon}
+            onSelect={(lat, lon) => dispatch({ type: 'SELECT_LOCATION', lat, lon })}
+          />
+        </div>
+        <span />
+      </header>
+
       <main className="chart-area">
         {primaryData ? (
           <Chart
@@ -281,27 +313,37 @@ function App() {
         ) : null}
       </main>
 
-      <footer className="controls">
+      <footer className="chart-footer">
+        <span />{/* left slot, reserved */}
+        <div className="footer-center">
+          <select
+            className="label-select"
+            value={state.initTime}
+            onChange={e => dispatch({ type: 'SELECT_INIT_TIME', initTime: e.target.value })}
+          >
+            {initTimes.map(t => <option key={t} value={t}>{formatTime(t)}</option>)}
+          </select>
+          <button className="label-btn" onClick={refreshRuns} title="Refresh run list">↻</button>
+          <span className="sep">·</span>
+          <button
+            className="label-btn"
+            onClick={() => dispatch({ type: 'TOGGLE_PREV' })}
+            disabled={!showToggle}
+            title="Swap with previous run"
+          >
+            {showToggle ? `↔ ${state.prev!.model} ${formatTime(state.prev!.initTime)}` : '↔ No compare'}
+          </button>
+          <button
+            className="label-btn"
+            onClick={() => dispatch({ type: 'CLEAR_PREV' })}
+            disabled={!showToggle}
+            title="Clear compare"
+          >×</button>
+        </div>
         <select
-          value={state.param}
-          onChange={e => dispatch({ type: 'SELECT_PARAM', param: e.target.value })}
-        >
-          {PARAMS.map(p => <option key={p.key} value={p.key}>{p.label}</option>)}
-        </select>
-        <select
-          value={state.model}
-          onChange={e => dispatch({ type: 'SELECT_MODEL', model: e.target.value })}
-        >
-          {MODELS.map(g => <option key={g.label} value={g.label}>{g.label}</option>)}
-        </select>
-        <select
-          value={state.initTime}
-          onChange={e => dispatch({ type: 'SELECT_INIT_TIME', initTime: e.target.value })}
-        >
-          {initTimes.map(t => <option key={t} value={t}>{formatTime(t)}</option>)}
-        </select>
-        <select
+          className="label-select"
           value={state.shading}
+          disabled={paramConfig.chartType !== 'plume'}
           onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
         >
           <option value="off">Shading off</option>
@@ -309,19 +351,6 @@ function App() {
           <option value="contour">Contour (bins)</option>
           <option value="adaptive">Contour (adaptive KDE)</option>
         </select>
-        <LocationPicker
-          lat={state.lat} lon={state.lon}
-          onSelect={(lat, lon) => dispatch({ type: 'SELECT_LOCATION', lat, lon })}
-        />
-        <button className="toggle-btn" onClick={refreshRuns} title="Refresh run list">↻</button>
-        {showToggle && (
-          <>
-            <button className="toggle-btn" onClick={() => dispatch({ type: 'TOGGLE_PREV' })}>
-              {state.prev!.model} {formatTime(state.prev!.initTime)}
-            </button>
-            <button className="toggle-btn" onClick={() => dispatch({ type: 'CLEAR_PREV' })} title="Clear compare">×</button>
-          </>
-        )}
       </footer>
     </div>
   )

@@ -794,26 +794,11 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
       } as echarts.SeriesOption)
     }
 
-    const models = [...new Set(data.traces.map(t => t.model))]
-    const ms = MODEL_STYLE[models[0]] ?? { label: models[0], color: '#888' }
-
     const setOptStart = performance.now()
     chartRef.current.setOption({
       animation: false,
       useUTC: false,
       backgroundColor: 'transparent',
-      graphic: {
-        type: 'text',
-        right: 20,
-        top: 8,
-        style: {
-          text: ms.label,
-          fontSize: 28,
-          fontWeight: 'bold',
-          fill: ms.color,
-          opacity: 0.8,
-        },
-      },
       grid: { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
       xAxis: {
         type: 'time',

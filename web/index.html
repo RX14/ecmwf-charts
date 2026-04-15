@@ -23,17 +23,52 @@
     body { font-family: system-ui, sans-serif; background: #fff; color: #222; }
     .page { display: flex; flex-direction: column; height: 100%; padding: 12px; }
     .chart-area { flex: 1; min-height: 0; }
-    .controls { display: flex; gap: 8px; flex-shrink: 0; padding: 8px 0 4px; }
-    select {
-      flex: 1; background: #f5f5f5; color: #222; border: 1px solid #ccc;
-      padding: 8px 12px; border-radius: 6px; font-size: 0.9rem;
+    .chart-tabs {
+      display: flex; gap: 2px; flex-shrink: 0;
+      border-bottom: 1px solid #eee; padding: 0;
     }
-    .toggle-btn {
-      background: #e8e8f0; color: #444; border: 1px solid #ccc;
-      padding: 8px 12px; border-radius: 6px; font-size: 0.85rem;
-      cursor: pointer; white-space: nowrap;
+    .tab {
+      background: transparent; border: none; cursor: pointer;
+      padding: 8px 14px; font: inherit; color: #666;
+      border-bottom: 2px solid transparent; margin-bottom: -1px;
     }
-    .toggle-btn:hover { background: #ddd; }
+    .tab:hover:not(.active) { background: rgba(0,0,0,0.04); }
+    .tab.active {
+      color: #111; font-weight: 600;
+      border-bottom-color: #2563eb;
+    }
+    .chart-header, .chart-footer {
+      display: grid; grid-template-columns: 1fr auto 1fr;
+      align-items: center; flex-shrink: 0;
+      padding: 4px 0; font-size: 0.95rem;
+    }
+    .chart-header > :first-child  { justify-self: start; }
+    .chart-header > :nth-child(2) { justify-self: center; }
+    .chart-header > :last-child   { justify-self: end; }
+    .chart-footer > :first-child  { justify-self: start; }
+    .chart-footer > :nth-child(2) { justify-self: center; }
+    .chart-footer > :last-child   { justify-self: end; }
+    .header-title, .footer-center { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+    .sep { opacity: 0.4; }
+    .label-select {
+      appearance: none; background: transparent; border: none;
+      font: inherit; color: inherit; cursor: pointer;
+      padding: 4px 20px 4px 6px; border-radius: 4px;
+      background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 10 10'><path d='M2 4l3 3 3-3' fill='none' stroke='%23888' stroke-width='1.5' stroke-linecap='round'/></svg>");
+      background-repeat: no-repeat;
+      background-position: right 4px center;
+    }
+    .label-select:hover:not(:disabled) { background-color: rgba(0,0,0,0.06); }
+    .label-select:disabled { opacity: 0.4; cursor: not-allowed; }
+    .label-btn {
+      background: transparent; border: none;
+      font: inherit; color: inherit; cursor: pointer;
+      padding: 4px 8px; border-radius: 4px;
+    }
+    .label-btn:hover:not(:disabled) { background: rgba(0,0,0,0.06); }
+    .label-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .param-label { font-weight: 500; }
+    .stale { opacity: 0.6; font-size: 0.85em; margin-left: 4px; }
     .loading { display: flex; align-items: center; justify-content: center; height: 100%; color: #999; }
     .error { padding: 16px; text-align: center; color: #c0392b; }
   </style>

@@ -37,6 +37,12 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
 ]
 
+export const MODEL_COLORS: Record<string, string> = {
+  AIFS: '#2563eb',
+  IFS: '#d97706',
+  'ICON-D2': '#059669',
+}
+
 export const PARAMS: ParamConfig[] = [
   { key: 'meteogram', label: 'Meteogram', chartType: 'meteogram' },
   { key: '2t', label: '2m Temperature', chartType: 'plume' },
