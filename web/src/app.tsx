@@ -202,12 +202,14 @@ function App() {
   })
   const abortRef = useRef<AbortController | null>(null)
 
-  useEffect(() => {
+  const refreshRuns = useCallback(() => {
     fetch(`${API}/runs`)
       .then(r => r.json())
       .then((runs: RunInfo[]) => dispatch({ type: 'RUNS_LOADED', runs }))
       .catch(e => dispatch({ type: 'ERROR', error: String(e) }))
   }, [])
+
+  useEffect(() => { refreshRuns() }, [refreshRuns])
 
   useEffect(() => {
     if (!state.model || !state.initTime || !state.param) return
@@ -308,6 +310,7 @@ function App() {
           lat={state.lat} lon={state.lon}
           onSelect={(lat, lon) => dispatch({ type: 'SELECT_LOCATION', lat, lon })}
         />
+        <button className="toggle-btn" onClick={refreshRuns} title="Refresh run list">↻</button>
         {showToggle && (
           <button className="toggle-btn" onClick={() => dispatch({ type: 'TOGGLE_PREV' })}>
             {state.prev!.model} {formatTime(state.prev!.initTime)}
