@@ -51,6 +51,7 @@ type Action =
   | { type: 'SELECT_SHADING'; shading: Shading }
   | { type: 'SELECT_LOCATION'; lat: number; lon: number }
   | { type: 'TOGGLE_PREV' }
+  | { type: 'CLEAR_PREV' }
   | { type: 'FETCH_START' }
   | { type: 'DATA_LOADED'; data: Record<string, ParamData> }
   | { type: 'ERROR'; error: string }
@@ -94,6 +95,8 @@ function reducer(state: State, action: Action): State {
         prev: { model: state.model, initTime: state.initTime, data: state.data },
       }
     }
+    case 'CLEAR_PREV':
+      return { ...state, prev: null }
     case 'FETCH_START':
       return { ...state, loading: true, error: null }
     case 'DATA_LOADED':
@@ -312,9 +315,12 @@ function App() {
         />
         <button className="toggle-btn" onClick={refreshRuns} title="Refresh run list">↻</button>
         {showToggle && (
-          <button className="toggle-btn" onClick={() => dispatch({ type: 'TOGGLE_PREV' })}>
-            {state.prev!.model} {formatTime(state.prev!.initTime)}
-          </button>
+          <>
+            <button className="toggle-btn" onClick={() => dispatch({ type: 'TOGGLE_PREV' })}>
+              {state.prev!.model} {formatTime(state.prev!.initTime)}
+            </button>
+            <button className="toggle-btn" onClick={() => dispatch({ type: 'CLEAR_PREV' })} title="Clear compare">×</button>
+          </>
         )}
       </footer>
     </div>
