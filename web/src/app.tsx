@@ -153,9 +153,30 @@ function LocationPicker({ lat, lon, onSelect }: {
   lat: number; lon: number; onSelect: (lat: number, lon: number) => void
 }) {
   const [open, setOpen] = useState(false)
+  const [placeName, setPlaceName] = useState<string | null>(null)
   const mapRef = useRef<HTMLDivElement>(null)
   const leafletRef = useRef<L.Map | null>(null)
   const markerRef = useRef<L.Marker | null>(null)
+
+  // Reverse geocode via Nominatim (zoom=10 → city/town level)
+  useEffect(() => {
+    const controller = new AbortController()
+    setPlaceName(null)
+    fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&zoom=13`,
+      { signal: controller.signal }
+    )
+      .then(r => r.json())
+      .then(d => {
+        const a = d.address ?? {}
+        // town > city: UK districts misuse `city` (Mole Valley for Dorking);
+        // Berlin has no town, falls through to city correctly
+        const name = a.town || a.city || a.village || a.hamlet || a.suburb || a.municipality || d.name
+        if (name) setPlaceName(name)
+      })
+      .catch(() => {})
+    return () => controller.abort()
+  }, [lat, lon])
 
   useEffect(() => {
     if (!open || !mapRef.current || leafletRef.current) return
@@ -181,7 +202,7 @@ function LocationPicker({ lat, lon, onSelect }: {
   return (
     <div style={{ position: 'relative' }}>
       <button className="label-btn" onClick={() => setOpen(!open)}>
-        {lat.toFixed(2)}°N {lon.toFixed(2)}°E ▾
+        {placeName ?? `${lat.toFixed(2)}°N ${lon.toFixed(2)}°E`} ▾
       </button>
       {open && (
         <div style={{
