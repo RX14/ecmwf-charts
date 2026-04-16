@@ -129,21 +129,18 @@ async def test_full_pipeline_happy_path(tmp_path):
 
     # -- Store state --
     run = Run(model="test-model", init_time=init_time)
-    files = store.get_grib_files(run)
-    assert len(files) == 4
+    # 2 steps × 2 member_types = 4 forecast entries per param
+    forecasts_2t = store.get_forecasts(run, "2t")
+    forecasts_2d = store.get_forecasts(run, "2d")
+    assert len(forecasts_2t) == 4
+    assert len(forecasts_2d) == 4
 
-    # Scan recorded messages for each file (cf_000 fixture has 2t + 2d)
-    msgs_cf = store.get_message_offsets(run, 0, MemberType.CF, "2t")
-    assert len(msgs_cf) == 1
-    msgs_pf = store.get_message_offsets(run, 6, MemberType.PF, "2d")
-    assert len(msgs_pf) == 1
-
-    # -- Files on disk in the expected layout --
+    # -- OM files on disk, GRIB files deleted --
+    run_dir = store.grib_dir / "test-model" / "2026-04-10-00z"
     for mt in ["cf", "pf"]:
         for step in [0, 6]:
-            assert (
-                store.grib_dir / "test-model" / "2026-04-10-00z" / f"{mt}_{step:03d}.grib2"
-            ).exists()
+            assert (run_dir / f"2t_{step:03d}_{mt}.om").exists()
+            assert not (run_dir / f"{mt}_{step:03d}.grib2").exists()
 
     store.close()
 
@@ -196,10 +193,10 @@ async def test_backburner_picks_up_initially_unavailable_file(tmp_path):
     assert state["cf_000_calls"] >= 3
 
     run = Run(model="test-model", init_time=init_time)
-    files = store.get_grib_files(run)
-    assert len(files) == 1
-    assert files[0].step == 0
-    assert files[0].member_type == MemberType.CF
+    forecasts = store.get_forecasts(run, "2t")
+    assert len(forecasts) == 1
+    assert forecasts[0].step == 0
+    assert forecasts[0].member_type == MemberType.CF
 
     store.close()
 
@@ -285,20 +282,16 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
     assert "/t_2m/" in get_url
     assert get_url.endswith("_2d_t_2m.grib2.bz2")
 
-    # -- Store state: one file, one 2t message registered --
+    # -- Store state: one OM file for 2t, GRIB deleted --
     run = Run(model="icon-d2", init_time=init_time)
-    files = store.get_grib_files(run)
-    assert len(files) == 1
-    assert files[0].step == 0
-    assert files[0].member_type == MemberType.FC
-    # On-disk path uses DwdSource's member_type+param+step relative path.
-    assert files[0].file_path == (
-        store.grib_dir / "icon-d2" / "2026-04-13-00z" / "fc_2t_000.grib2"
+    forecasts = store.get_forecasts(run, "2t")
+    assert len(forecasts) == 1
+    assert forecasts[0].step == 0
+    assert forecasts[0].member_type == MemberType.FC
+    assert forecasts[0].file_path == (
+        store.grib_dir / "icon-d2" / "2026-04-13-00z" / "2t_000_fc.om"
     )
-    # Ingester's _scan_messages reads WMO 'shortName' — so the store says 2t,
-    # never the DWD 't_2m' URL token.
-    msgs = store.get_message_offsets(run, 0, MemberType.FC, "2t")
-    assert len(msgs) == 1
+    assert not (store.grib_dir / "icon-d2" / "2026-04-13-00z" / "fc_2t_000.grib2").exists()
 
     # -- Reader: extracts a plausible temperature for Berlin via the KDTree --
     reader = Reader(store)

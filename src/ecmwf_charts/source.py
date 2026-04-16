@@ -230,28 +230,6 @@ def _download_step(
     _download_parts(http, url, parts, target)
 
 
-def _reencode_grib(src: Path, dst: Path):
-    """Re-encode all messages from CCSDS to grid_simple packing.
-
-    ECMWF publishes with CCSDS compression which requires decompressing
-    the entire field for point extraction.  grid_simple allows direct
-    index seeking — ~25× faster for point reads.
-    """
-    with open(src, "rb") as fin, open(dst, "wb") as fout:
-        while True:
-            msgid = eccodes.codes_grib_new_from_file(fin)
-            if msgid is None:
-                break
-            try:
-                vals = eccodes.codes_get_values(msgid)
-                eccodes.codes_set(msgid, "packingType", "grid_simple")
-                eccodes.codes_set(msgid, "bitsPerValue", 12)
-                eccodes.codes_set_values(msgid, vals)
-                eccodes.codes_write(msgid, fout)
-            finally:
-                eccodes.codes_release(msgid)
-
-
 # -- EcmwfSource --
 
 class EcmwfSource:
@@ -294,13 +272,9 @@ class EcmwfSource:
     def download(
         self, http: httpx.Client, file: RemoteFile, target: Path,
     ) -> None:
-        """Download via index + byte-range, then reencode CCSDS → grid_simple."""
-        tmp = target.with_suffix(".tmp")
-        try:
-            _download_step(http, file.url, self.params, tmp)
-            _reencode_grib(tmp, target)
-        finally:
-            tmp.unlink(missing_ok=True)
+        """Download via index + byte-range. No re-encoding — the ingester
+        reads values directly via eccodes and converts to OM."""
+        _download_step(http, file.url, self.params, target)
 
 
 # -- DWD internals --

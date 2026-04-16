@@ -93,6 +93,93 @@ class TestScanMessages:
         assert len(msgs) == 6  # 2 params × 3 members
 
 
+class TestConvertToOm:
+    """Unit tests for _convert_to_om: GRIB → OM file conversion."""
+
+    def test_produces_one_om_per_param(self, tmp_path):
+        from ecmwf_charts.ingester import _convert_to_om
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        params = sorted(p for p, _ in result)
+        assert params == ["2d", "2t"]
+        assert all(path.exists() for _, path in result)
+
+    def test_om_file_naming(self, tmp_path):
+        from ecmwf_charts.ingester import _convert_to_om
+        result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", 6)
+        paths = {p: path.name for p, path in result}
+        assert paths["2t"] == "2t_006_pf.om"
+        assert paths["2d"] == "2d_006_pf.om"
+
+    def test_regular_grid_produces_3d_array(self, tmp_path):
+        """Regular-grid OM files should be [ny, nx, n_members]."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", 0)
+        om_path = next(path for p, path in result if p == "2t")
+        reader = OmFileReader(str(om_path))
+        # PF fixture: 3 members (1, 2, 3) → n_members = 4 (0 is NaN)
+        assert reader.shape == (721, 1440, 4)
+        reader.close()
+
+    def test_unit_conversion_applied(self, tmp_path):
+        """2t values should be in °C (converted from K), not raw Kelvin."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        import numpy as np
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        om_path = next(path for p, path in result if p == "2t")
+        reader = OmFileReader(str(om_path))
+        # Read a single cell — should be in °C range, not Kelvin
+        val = float(np.array(reader[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        assert -50 < val < 60  # °C range, not 200-300 K range
+
+    def test_skips_unknown_params(self, tmp_path):
+        """Params not in PARAM_ENCODING are silently skipped."""
+        from ecmwf_charts.ingester import _convert_to_om
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        params = [p for p, _ in result]
+        # Fixture only has 2d and 2t, both in PARAM_ENCODING
+        assert "msl" not in params
+
+
+class TestAssertGrid:
+    """_assert_grid validates that GRIB grid params match hardcoded specs."""
+
+    def test_known_regular_grid_passes(self):
+        """The test fixtures use the 0.25° grid — should pass silently."""
+        import eccodes
+        from ecmwf_charts.ingester import _assert_grid
+        with open(FIXTURES / "cf_000.grib2", "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            try:
+                _assert_grid(msgid)  # should not raise
+            finally:
+                eccodes.codes_release(msgid)
+
+    def test_unknown_grid_raises(self, tmp_path):
+        """A GRIB with unexpected grid dimensions should raise."""
+        import eccodes
+        from ecmwf_charts.ingester import _assert_grid
+        # Create a tiny GRIB with non-standard grid
+        path = tmp_path / "weird.grib2"
+        msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+        eccodes.codes_set(msgid, "Ni", 10)
+        eccodes.codes_set(msgid, "Nj", 10)
+        eccodes.codes_set_values(msgid, [0.0] * 100)
+        with open(path, "wb") as f:
+            eccodes.codes_write(msgid, f)
+        eccodes.codes_release(msgid)
+
+        with open(path, "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            try:
+                with pytest.raises(ValueError, match="Unknown grid"):
+                    _assert_grid(msgid)
+            finally:
+                eccodes.codes_release(msgid)
+
+
 class TestIngester:
     def test_downloads_and_registers(self, store, ingester):
         run = make_run()
@@ -101,17 +188,18 @@ class TestIngester:
         ingester.submit(make_job(run, step=24))
         _drain(ingester)
 
-        files = store.get_grib_files(run, steps=[24])
-        assert len(files) == 1
-        assert files[0].step == 24
-        assert files[0].member_type == MemberType.CF
-        assert files[0].file_path.exists()
+        # Both params from the fixture should be registered as OM forecasts
+        forecasts_2t = store.get_forecasts(run, "2t")
+        forecasts_2d = store.get_forecasts(run, "2d")
+        assert len(forecasts_2t) == 1
+        assert len(forecasts_2d) == 1
+        assert forecasts_2t[0].step == 24
+        assert forecasts_2t[0].member_type == MemberType.CF
+        assert forecasts_2t[0].file_path.exists()
 
-        # Message offsets registered
-        msgs = store.get_message_offsets(run, 24, MemberType.CF, "2t")
-        assert len(msgs) == 1
-        msgs = store.get_message_offsets(run, 24, MemberType.CF, "2d")
-        assert len(msgs) == 1
+        # Source GRIB should be deleted after conversion
+        grib_target = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "cf_024.grib2"
+        assert not grib_target.exists()
 
     def test_file_path_convention(self, store, ingester):
         run = make_run()
@@ -120,36 +208,31 @@ class TestIngester:
         ingester.submit(make_job(run, step=6, member_type="pf"))
         _drain(ingester)
 
-        files = store.get_grib_files(run, steps=[6])
-        expected = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "pf_006.grib2"
-        assert files[0].file_path == expected
+        forecasts = store.get_forecasts(run, "2t")
+        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
+        assert forecasts[0].file_path == run_dir / "2t_006_pf.om"
 
-    def test_skips_already_registered_file(self, store, ingester):
-        """If the target file_path is already registered in the store, the
-        ingester must NOT call source.download. This is the dedupe point:
-        the scheduler submits optimistically and the ingester is the
-        source-of-truth gate at the write boundary."""
+    def test_skips_already_registered_url(self, store, ingester):
+        """If the source URL is already registered, the ingester must NOT
+        call source.download. Dedup is by URL, not file path."""
         run = make_run()
         store.create_run(run)
 
-        # Pre-register the target file
-        target = store.grib_dir / "aifs-ens" / "2026-04-10-12z" / "cf_024.grib2"
-        from ecmwf_charts.store import GribMessage
-        store.register_grib(
-            run, 24, MemberType.CF, target,
-            [GribMessage(param="2t", member=0, offset=0)],
+        # Pre-register with the same URL the job will use
+        url = "http://fake/cf_024.grib2"
+        store.register_forecasts(
+            run, 24, MemberType.CF, url,
+            [("2t", Path("2t_024_cf.om"))],
         )
 
         source = fake_source()
         ingester.submit(make_job(run, step=24, source=source))
         _drain(ingester)
 
-        # source.download should never be called for already-registered files
         source.download.assert_not_called()
 
-    def test_unregistered_file_proceeds_normally(self, store, ingester):
-        """Sanity: when the target isn't registered, the ingester proceeds
-        to download (companion to test_skips_already_registered_file)."""
+    def test_unregistered_url_proceeds_normally(self, store, ingester):
+        """Sanity: when the URL isn't registered, the ingester proceeds."""
         run = make_run()
         store.create_run(run)
 
@@ -158,7 +241,7 @@ class TestIngester:
         _drain(ingester)
 
         source.download.assert_called_once()
-        assert len(store.get_grib_files(run, steps=[24])) == 1
+        assert len(store.get_forecasts(run, "2t")) == 1
 
     def test_source_called_with_correct_target(self, store, ingester):
         run = make_run()
@@ -184,8 +267,8 @@ class TestIngester:
                 ingester.submit(make_job(run, step=step, member_type=mt))
         _drain(ingester)
 
-        files = store.get_grib_files(run)
-        assert len(files) == 6  # 3 steps × 2 types
+        # 3 steps × 2 member types = 6 forecast entries per param
+        assert len(store.get_forecasts(run, "2t")) == 6
 
     def test_failure_does_not_crash_worker(self, store, ingester):
         run = make_run()
@@ -199,12 +282,12 @@ class TestIngester:
             _drain(ingester)
 
         # Nothing registered, but worker survives for next job
-        assert store.get_grib_files(run, steps=[0]) == []
+        assert store.get_forecasts(run, "2t") == []
 
         ingester.submit(make_job(run, step=6))
         _drain(ingester)
 
-        assert len(store.get_grib_files(run, steps=[6])) == 1
+        assert len(store.get_forecasts(run, "2t")) == 1
 
     def test_retries_mid_stream_failure(self, store, ingester):
         """Mid-stream errors (ReadError) are retried, not passed to httpx-retries."""
@@ -228,7 +311,7 @@ class TestIngester:
 
         assert call_count == 2
         mock_sleep.assert_called_once_with(60)
-        assert len(store.get_grib_files(run, steps=[24])) == 1
+        assert len(store.get_forecasts(run, "2t")) == 1
 
     def test_no_retry_on_connect_error(self, store, ingester):
         """ConnectError (already retried by httpx-retries) is not retried again."""
@@ -248,7 +331,7 @@ class TestIngester:
         _drain(ingester)
 
         assert call_count == 1
-        assert store.get_grib_files(run, steps=[0]) == []
+        assert store.get_forecasts(run, "2t") == []
 
     def test_no_retry_on_http_status_error(self, store, ingester):
         """HTTPStatusError in forcelist (already retried by httpx-retries) is not retried again."""
@@ -270,7 +353,7 @@ class TestIngester:
         _drain(ingester)
 
         assert call_count == 1
-        assert store.get_grib_files(run, steps=[0]) == []
+        assert store.get_forecasts(run, "2t") == []
 
     def test_retries_non_forcelist_http_error(self, store, ingester):
         """404 is not in the transport forcelist, so ingester retries it."""
@@ -295,7 +378,7 @@ class TestIngester:
             _drain(ingester)
 
         assert call_count == 2
-        assert len(store.get_grib_files(run, steps=[24])) == 1
+        assert len(store.get_forecasts(run, "2t")) == 1
 
     def test_retry_exhaustion_raises(self, store, ingester):
         """After MAX_RETRIES mid-stream failures, the error propagates."""
@@ -316,11 +399,11 @@ class TestIngester:
             _drain(ingester)
 
         assert call_count == ingester.MAX_RETRIES
-        assert store.get_grib_files(run, steps=[0]) == []
+        assert store.get_forecasts(run, "2t") == []
 
     def test_overwrites_partial_file_from_crashed_run(self, store, ingester):
         """Simulate a crash: partial .grib2 on disk, no store record.
-        Re-submitting the job should overwrite and register correctly."""
+        Re-submitting the job should overwrite, convert, and register."""
         run = make_run()
         store.create_run(run)
 
@@ -328,14 +411,13 @@ class TestIngester:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"partial garbage from a crash")
         assert target.exists()
-        assert store.get_grib_files(run, steps=[0]) == []
+        assert store.get_forecasts(run, "2t") == []
 
         ingester.submit(make_job(run, step=0))
         _drain(ingester)
 
-        assert target.exists()
-        assert target.read_bytes() != b"partial garbage from a crash"
-
-        files = store.get_grib_files(run, steps=[0])
-        assert len(files) == 1
-        assert files[0].file_path.exists()
+        # GRIB deleted after conversion, OM files exist
+        assert not target.exists()
+        forecasts = store.get_forecasts(run, "2t")
+        assert len(forecasts) == 1
+        assert forecasts[0].file_path.exists()

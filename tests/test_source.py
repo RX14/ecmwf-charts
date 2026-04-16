@@ -411,58 +411,40 @@ class TestEcmwfSourceDownload:
 
         return httpx.MockTransport(handler)
 
-    def test_downloads_reencodes_and_cleans_tmp(self, tmp_path):
+    def test_downloads_to_target(self, tmp_path):
         fixture = FIXTURES / "cf_000_ccsds.grib2"
         grib_bytes = fixture.read_bytes()
         index_text = _build_ecmwf_index(fixture)
 
-        # Sanity: the fixture really is CCSDS so we're exercising a reencode,
-        # not just watching a grid_simple file stay grid_simple.
-        with open(fixture, "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            assert eccodes.codes_get(msgid, "packingType") == "grid_ccsds"
-            eccodes.codes_release(msgid)
-
         source = EcmwfSource("aifs-ens", "enfo", ["cf"], ["2t", "2d"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "cf_000.grib2"
-        tmp = target.with_suffix(".tmp")
 
         with httpx.Client(transport=self._mock_http(index_text, grib_bytes)) as http:
             source.download(http, file, target)
 
-        # Target exists and tmp was cleaned up
         assert target.exists()
-        assert not tmp.exists()
-
-        # All messages reencoded to grid_simple
+        # GRIB is readable with the expected number of messages
         with open(target, "rb") as f:
             count = 0
             while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
-                try:
-                    assert eccodes.codes_get(msgid, "packingType") == "grid_simple"
-                    count += 1
-                finally:
-                    eccodes.codes_release(msgid)
+                count += 1
+                eccodes.codes_release(msgid)
         assert count == 2  # 2t + 2d, 1 member
 
-    def test_download_failure_cleans_tmp(self, tmp_path):
-        """If the download raises, the tmp file must be removed."""
+    def test_download_failure_leaves_no_target(self, tmp_path):
+        """If the download raises, no file should be left on disk."""
         def handler(request):
-            if str(request.url).endswith(".index"):
-                return httpx.Response(500)
             return httpx.Response(500)
 
         source = EcmwfSource("aifs-ens", "enfo", ["cf"], ["2t"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "cf_000.grib2"
-        tmp = target.with_suffix(".tmp")
 
         with httpx.Client(transport=httpx.MockTransport(handler)) as http:
             with pytest.raises(httpx.HTTPStatusError):
                 source.download(http, file, target)
 
-        assert not tmp.exists()
         assert not target.exists()
 
 
