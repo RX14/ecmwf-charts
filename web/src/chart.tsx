@@ -831,8 +831,9 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
             hour: '2-digit', minute: '2-digit', hour12: false,
           })
 
+          const fmtUnit = (u: string) => u && !u.startsWith('°') ? ` ${u}` : u
           const fmt = (s: { p10: number; p50: number; p90: number }, unit: string) =>
-            `<b>${s.p50.toFixed(1)}</b> (${s.p10.toFixed(1)} – ${s.p90.toFixed(1)})${unit}`
+            `<b>${s.p50.toFixed(1)}</b> (${s.p10.toFixed(1)} – ${s.p90.toFixed(1)})${fmtUnit(unit)}`
 
           if (isMeteogram) {
             const tStats = ensembleStats(allData['2t'].traces, axisTime)
@@ -852,7 +853,7 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
           // Fallback: no ensemble — show first value
           const vals = ps.map(p => p.value?.[1]).filter(v => v != null)
           if (!vals.length) return time
-          return `${time}<br/><b>${vals[0].toFixed(1)}${unit}</b>`
+          return `${time}<br/><b>${vals[0].toFixed(1)}${fmtUnit(unit)}</b>`
         },
       },
       series,

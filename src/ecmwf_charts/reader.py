@@ -41,9 +41,13 @@ log = logging.getLogger(__name__)
 
 # (offset, scale, unit) — result = (raw + offset) * scale
 CONVERSIONS = {
-    "2t": (-273.15, 1.0, "°C"),
-    "2d": (-273.15, 1.0, "°C"),
-    "skt": (-273.15, 1.0, "°C"),
+    "2t":  (-273.15, 1.0,    "°C"),
+    "2d":  (-273.15, 1.0,    "°C"),
+    "skt": (-273.15, 1.0,    "°C"),
+    "10u": (0.0,     1.0,    "m/s"),
+    "10v": (0.0,     1.0,    "m/s"),
+    "tp":  (0.0,     1000.0, "mm"),
+    "tcc": (0.0,     100.0,  "%"),
 }
 
 # DWD unstructured-grid halo cells (outside the forecast domain) carry
