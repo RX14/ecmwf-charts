@@ -1,7 +1,9 @@
-"""Generate small synthetic GRIB fixtures for testing.
+"""Generate synthetic GRIB and OM fixtures for testing.
 
-Creates cf and pf files with a 4x4 grid, grid_simple packing, 2 params (2d, 2t).
-Values are deterministic so tests can assert exact numbers.
+Creates cf and pf files on the real ECMWF 0.25° grid (1440×721),
+grid_simple packing, 2 params (2d, 2t). Values are deterministic
+so tests can assert exact numbers. OM fixtures mirror the GRIB data
+in meteorological display units.
 
 Run this once: uv run python tests/make_fixtures.py
 """
@@ -16,21 +18,32 @@ STEPS = [0, 6, 12]
 PF_MEMBERS = [1, 2, 3]
 PARAMS = {"2d": 273.15, "2t": 283.15}  # base values in Kelvin
 
-# 4x4 grid centred on ~52.5N, 13.5E
+# Real ECMWF 0.25° grid — matches GRID_0_25 in reader.py
+NI, NJ = 1440, 721
+N_GRID = NI * NJ  # 1,038,240
+
 GRID = {
-    "Ni": 4, "Nj": 4,
-    "latitudeOfFirstGridPointInDegrees": 53.0,
-    "latitudeOfLastGridPointInDegrees": 52.0,
-    "longitudeOfFirstGridPointInDegrees": 13.0,
-    "longitudeOfLastGridPointInDegrees": 14.0,
-    "iDirectionIncrementInDegrees": 0.333,
-    "jDirectionIncrementInDegrees": 0.333,
+    "Ni": NI, "Nj": NJ,
+    "latitudeOfFirstGridPointInDegrees": 90.0,
+    "latitudeOfLastGridPointInDegrees": -90.0,
+    "longitudeOfFirstGridPointInDegrees": 180.0,
+    "longitudeOfLastGridPointInDegrees": 179.75,
+    "iDirectionIncrementInDegrees": 0.25,
+    "jDirectionIncrementInDegrees": 0.25,
 }
 
 
 def make_values(base: float, step: int, member: int) -> np.ndarray:
-    """Deterministic values: base + step/10 + member/100 + grid_index/1000."""
-    return np.array([base + step / 10 + member / 100 + i / 1000 for i in range(16)])
+    """Random ±1 around base, reproducible per (base, step, member).
+
+    Adjacent cells differ by >> 0.05 (OM encoding precision at sf=20),
+    so cross-format tests detect off-by-one and transposition errors.
+    The ±1 range preserves existing test assertions (2d near 0°C,
+    2t - 2d > 5°C).
+    """
+    seed = hash((base, step, member)) & 0xFFFFFFFF
+    rng = np.random.default_rng(seed)
+    return base + rng.uniform(-1, 1, N_GRID)
 
 
 def write_message(f, param: str, base: float, step: int, member: int | None = None):
@@ -101,6 +114,38 @@ def main():
             eccodes.codes_index_write(idx, str(gidx))
             eccodes.codes_index_release(idx)
             print(f"wrote {gidx} ({gidx.stat().st_size} bytes)")
+
+    # -- OM fixtures (meteorological display units) --
+    from omfiles import OmFileWriter
+
+    # Conversion: K → °C for 2t/2d
+    OM_CONVERSIONS = {"2d": -273.15, "2t": -273.15}
+    OM_SF = 20.0  # 0.05°C precision, matching the encoding table
+
+    om_dir = FIXTURE_DIR / "om"
+    om_dir.mkdir(exist_ok=True)
+
+    for step in STEPS:
+        for mt, members in [("cf", [0]), ("pf", PF_MEMBERS)]:
+            n_members = max(members) + 1
+            for param, base in PARAMS.items():
+                # 3D layout: [ny, nx, n_members]
+                arr = np.full((NJ, NI, n_members), np.nan, dtype=np.float32)
+                offset = OM_CONVERSIONS.get(param, 0.0)
+                for m in members:
+                    flat = (make_values(base, step, m) + offset).astype(np.float32)
+                    arr[:, :, m] = flat.reshape(NJ, NI)
+
+                om_path = om_dir / f"{mt}_{param}_{step:03d}.om"
+                writer = OmFileWriter(str(om_path))
+                child = writer.write_array(
+                    arr, chunks=[8, 8, n_members],
+                    scale_factor=OM_SF, add_offset=0.0,
+                    compression="pfor_delta_2d",
+                    name="data",
+                )
+                writer.close(child)
+            print(f"wrote {mt}_{step:03d} om files ({om_path.stat().st_size} bytes each)")
 
 
 if __name__ == "__main__":

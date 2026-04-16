@@ -4,7 +4,7 @@ import pytest
 from datetime import datetime
 from pathlib import Path
 
-from ecmwf_charts.store import GribMessage, Store, MemberType, Run
+from ecmwf_charts.store import ForecastFile, GribMessage, Store, MemberType, Run
 
 
 def make_run(model="aifs-ens", hour=12):
@@ -364,4 +364,117 @@ class TestSchemaMigration:
         ).fetchall()]
         assert "grib_files" not in tables
         assert "grib_messages" in tables
+        assert "forecasts" in tables
         store.close()
+
+
+# -- Forecasts (OM path) --
+
+
+class TestRegisterForecasts:
+    def test_registers_and_retrieves(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_forecasts(
+            run, 0, MemberType.EF, "https://example.com/ef_000.grib2",
+            [("2t", Path("ef_2t_000.om")), ("2d", Path("ef_2d_000.om"))],
+        )
+        forecasts = store.get_forecasts(run, "2t")
+        assert len(forecasts) == 1
+        assert forecasts[0].step == 0
+        assert forecasts[0].param == "2t"
+        assert forecasts[0].file_path == Path("ef_2t_000.om")
+
+    def test_multiple_steps(self, store):
+        run = make_run()
+        store.create_run(run)
+        for step in [0, 6, 12]:
+            store.register_forecasts(
+                run, step, MemberType.CF, f"https://example.com/cf_{step:03d}",
+                [("2t", Path(f"cf_2t_{step:03d}.om"))],
+            )
+        forecasts = store.get_forecasts(run, "2t")
+        assert len(forecasts) == 3
+        assert [f.step for f in forecasts] == [0, 6, 12]
+
+    def test_replace_on_duplicate(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://old",
+            [("2t", Path("old.om"))],
+        )
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://new",
+            [("2t", Path("new.om"))],
+        )
+        forecasts = store.get_forecasts(run, "2t")
+        assert len(forecasts) == 1
+        assert forecasts[0].file_path == Path("new.om")
+
+    def test_no_match_returns_empty(self, store):
+        run = make_run()
+        store.create_run(run)
+        assert store.get_forecasts(run, "msl") == []
+
+
+class TestIsSourceRegistered:
+    def test_false_before_registration(self, store):
+        assert store.is_source_registered("https://example.com/ef_000") is False
+
+    def test_true_after_registration(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_forecasts(
+            run, 0, MemberType.EF, "https://example.com/ef_000",
+            [("2t", Path("ef_2t_000.om"))],
+        )
+        assert store.is_source_registered("https://example.com/ef_000") is True
+
+    def test_false_for_different_url(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_forecasts(
+            run, 0, MemberType.EF, "https://example.com/ef_000",
+            [("2t", Path("ef_2t_000.om"))],
+        )
+        assert store.is_source_registered("https://example.com/ef_006") is False
+
+
+class TestDualPathSharedMethods:
+    """Shared methods (list_runs, get_available_steps, delete_runs_before)
+    must query both grib_messages and forecasts tables."""
+
+    def test_has_data_includes_forecast_only_run(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://example.com/cf_000",
+            [("2t", Path("cf_2t_000.om"))],
+        )
+        runs = store.list_runs(has_data=True)
+        assert len(runs) == 1
+
+    def test_available_steps_unions_both_tables(self, store):
+        run = make_run()
+        store.create_run(run)
+        store.register_grib(run, 0, MemberType.CF, Path("cf_000.grib2"), _msgs("2t"))
+        store.register_forecasts(
+            run, 6, MemberType.CF, "https://example.com/cf_006",
+            [("2t", Path("cf_2t_006.om"))],
+        )
+        steps = store.get_available_steps(run)
+        assert steps == [0, 6]
+
+    def test_retention_deletes_forecasts(self, store):
+        run = Run(model="aifs-ens", init_time=datetime(2026, 4, 8, 0))
+        store.create_run(run)
+        om_path = store.grib_dir / "old.om"
+        om_path.write_bytes(b"fake om")
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://example.com/cf_000",
+            [("2t", om_path)],
+        )
+        store.delete_runs_before(datetime(2026, 4, 9, 0))
+        assert store.list_runs() == []
+        assert not om_path.exists()

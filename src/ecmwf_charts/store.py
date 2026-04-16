@@ -1,32 +1,26 @@
 """Core data store — the single point of contact between ingester and renderer.
 
 The store owns two things:
-  1. A SQLite database that indexes what GRIB data has been downloaded.
-  2. A directory of GRIB files on disk.
+  1. A SQLite database that indexes what forecast data has been downloaded.
+  2. A directory of data files on disk (GRIB and/or OM format).
 
-The ingester writes: it creates runs, downloads GRIB files, and registers them.
-The renderer reads: it queries what's available and opens GRIB files to extract data.
+The ingester writes: it creates runs, downloads files, and registers them.
+The renderer reads: it queries what's available and opens files to extract data.
 Neither side knows about the other — they only share this module.
 
-Records
--------
-Run: A single model forecast run (e.g. AIFS ENS 2026-04-10 12z).
-     Identified by (model, init_time). Existence means the scheduler saw it.
+Two parallel table/dataclass families coexist during the GRIB→OM migration:
 
-GribFile: A single downloaded GRIB file within a run.
-     Each file covers one forecast step and one member type (cf or pf),
-     containing multiple parameters and members.
-     Existence means the file is downloaded, re-encoded, and ready to read.
+  grib_messages / GribFile / FileMessages — legacy GRIB path
+  forecasts / ForecastFile               — OM path (one row per file)
 
-GribMessage: Byte offset of a single GRIB message within a file.
-     Keyed by (file identity + param + member). The reader uses these
-     offsets to seek directly to the messages it needs.
+Shared methods (list_runs, get_available_steps, delete_runs_before) query
+both tables. Once migration is complete the GRIB family can be removed.
 
 Design notes
 ------------
 - SQLite with WAL mode — safe for concurrent reads while the ingester writes.
-- GRIB files are the source of truth for weather data; the DB is just an index.
-  If the DB is lost, it can be rebuilt by scanning the GRIB directory.
+- Data files are the source of truth; the DB is just an index.
+  If the DB is lost, it can be rebuilt by scanning the data directory.
 - Retention is handled by delete_runs_before, which removes both DB rows and files.
 """
 
@@ -35,7 +29,7 @@ import sqlite3
 import enum
 import threading
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +74,15 @@ class FileMessages:
     step: int
     member_type: MemberType
     messages: list[GribMessage]
+
+
+@dataclass
+class ForecastFile:
+    run: Run
+    step: int
+    member_type: MemberType
+    param: str
+    file_path: Path
 
 
 class Store:
@@ -136,6 +139,20 @@ class Store:
         self._conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_grib_messages_lookup
             ON grib_messages (model, init_time, step, member_type, param)
+        """)
+
+        self._conn.execute("""
+            CREATE TABLE IF NOT EXISTS forecasts (
+                model       TEXT NOT NULL,
+                init_time   TEXT NOT NULL,
+                step        INTEGER NOT NULL,
+                member_type TEXT NOT NULL,
+                param       TEXT NOT NULL,
+                file_path   TEXT NOT NULL,
+                source_url  TEXT NOT NULL,
+                created_at  TEXT NOT NULL,
+                PRIMARY KEY (model, init_time, step, member_type, param)
+            )
         """)
         self._conn.commit()
 
@@ -196,6 +213,25 @@ class Store:
         )
         self._conn.commit()
 
+    def register_forecasts(
+        self,
+        run: Run,
+        step: int,
+        member_type: MemberType,
+        source_url: str,
+        param_files: list[tuple[str, Path]],
+    ):
+        """Register OM files from a single download. Atomic — all or nothing."""
+        now = datetime.now(tz=timezone.utc).isoformat()
+        key = (*run._key, step, member_type.value)
+        self._conn.executemany(
+            """INSERT OR REPLACE INTO forecasts
+               (model, init_time, step, member_type, param, file_path, source_url, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            [(*key, param, str(path), source_url, now) for param, path in param_files],
+        )
+        self._conn.commit()
+
     def delete_runs_before(self, cutoff: datetime):
         rows = self._conn.execute(
             "SELECT model, init_time FROM runs WHERE init_time < ?",
@@ -203,17 +239,19 @@ class Store:
         ).fetchall()
         for row in rows:
             key = (row["model"], row["init_time"])
-            files = self._conn.execute(
-                "SELECT DISTINCT file_path FROM grib_messages WHERE model = ? AND init_time = ?",
-                key,
-            ).fetchall()
-            for f in files:
-                p = Path(f["file_path"])
-                if p.exists():
-                    p.unlink()
-            self._conn.execute(
-                "DELETE FROM grib_messages WHERE model = ? AND init_time = ?", key,
-            )
+            # Collect file paths from both tables
+            for table in ("grib_messages", "forecasts"):
+                files = self._conn.execute(
+                    f"SELECT DISTINCT file_path FROM {table} WHERE model = ? AND init_time = ?",
+                    key,
+                ).fetchall()
+                for f in files:
+                    p = Path(f["file_path"])
+                    if p.exists():
+                        p.unlink()
+                self._conn.execute(
+                    f"DELETE FROM {table} WHERE model = ? AND init_time = ?", key,
+                )
             self._conn.execute(
                 "DELETE FROM runs WHERE model = ? AND init_time = ?", key,
             )
@@ -227,8 +265,10 @@ class Store:
         clauses: list[str] = []
         if has_data:
             clauses.append(
-                "EXISTS (SELECT 1 FROM grib_messages g"
+                "(EXISTS (SELECT 1 FROM grib_messages g"
                 " WHERE g.model = r.model AND g.init_time = r.init_time)"
+                " OR EXISTS (SELECT 1 FROM forecasts f"
+                " WHERE f.model = r.model AND f.init_time = r.init_time))"
             )
         if model:
             clauses.append("r.model = ?")
@@ -339,8 +379,12 @@ class Store:
 
     def get_available_steps(self, run: Run) -> list[int]:
         rows = self._conn.execute(
-            "SELECT DISTINCT step FROM grib_messages WHERE model = ? AND init_time = ? ORDER BY step",
-            run._key,
+            """SELECT DISTINCT step FROM (
+                SELECT step FROM grib_messages WHERE model = ? AND init_time = ?
+                UNION
+                SELECT step FROM forecasts WHERE model = ? AND init_time = ?
+            ) ORDER BY step""",
+            (*run._key, *run._key),
         ).fetchall()
         return [r["step"] for r in rows]
 
@@ -349,6 +393,35 @@ class Store:
         row = self._conn.execute(
             "SELECT 1 FROM grib_messages WHERE file_path = ? LIMIT 1",
             (str(file_path),),
+        ).fetchone()
+        return row is not None
+
+    # -- OM read side --
+
+    def get_forecasts(self, run: Run, param: str) -> list[ForecastFile]:
+        """Get all OM forecast files for a run+param, ordered by step."""
+        rows = self._conn.execute(
+            """SELECT step, member_type, param, file_path FROM forecasts
+               WHERE model = ? AND init_time = ? AND param = ?
+               ORDER BY step, member_type""",
+            (*run._key, param),
+        ).fetchall()
+        return [
+            ForecastFile(
+                run=run,
+                step=r["step"],
+                member_type=MemberType(r["member_type"]),
+                param=r["param"],
+                file_path=Path(r["file_path"]),
+            )
+            for r in rows
+        ]
+
+    def is_source_registered(self, source_url: str) -> bool:
+        """Return True if a forecast was already registered from this URL."""
+        row = self._conn.execute(
+            "SELECT 1 FROM forecasts WHERE source_url = ? LIMIT 1",
+            (source_url,),
         ).fetchone()
         return row is not None
 

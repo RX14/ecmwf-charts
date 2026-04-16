@@ -11,10 +11,15 @@ wheels/
 
 # GRIB data
 *.grib2
-!tests/fixtures/**
+!tests/fixtures/icon-d2/**
 !src/ecmwf_charts/grids/**
 *.idx
+*.gidx
 grib/
+
+# Generated test fixtures (rebuilt by conftest.py on first test run)
+tests/fixtures/*.grib2
+tests/fixtures/om/
 
 # Prototype outputs
 *.png

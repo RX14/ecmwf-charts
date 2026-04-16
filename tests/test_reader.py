@@ -1,3 +1,6 @@
+import math
+
+import numpy as np
 import pytest
 from datetime import datetime
 from pathlib import Path
@@ -181,15 +184,15 @@ class TestUnstructuredGrid:
         )
         assert grid.uuid == ICON_D2_UUID
 
-    def test_nearest_index_returns_sensible_cell_for_berlin(self):
+    def test_nearest_returns_sensible_cell_for_berlin(self):
         from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
         grid = UnstructuredGrid.from_files(
             _GRIDS_DIR / "icon-d2" / "clat.grib2",
             _GRIDS_DIR / "icon-d2" / "clon.grib2",
         )
-        idx, lat, lon = grid.nearest_index(52.52, 13.40)  # Berlin
+        slices, lat, lon = grid.nearest(52.52, 13.40)  # Berlin
+        idx = slices[0].start
         assert 0 <= idx < 542_040
-        # Nearest grid cell should be within ~2km (the model resolution).
         assert abs(lat - 52.52) < 0.05
         assert abs(lon - 13.40) < 0.05
 
@@ -267,3 +270,223 @@ class TestReaderUnstructuredDispatch:
 
         assert len(result.traces) == 1
         assert math.isnan(result.traces[0].values[0])
+
+
+# -- RegularGrid --
+
+class TestRegularGrid:
+    """Verify the hardcoded grid index math matches eccodes find_nearest."""
+
+    def test_first_grid_point(self):
+        from ecmwf_charts.reader import GRID_0_25
+        slices, lat, lon = GRID_0_25.nearest(90.0, 180.0)
+        assert slices == (slice(0, 1), slice(0, 1))
+        assert lat == 90.0
+        assert lon == 180.0
+
+    def test_known_location_berlin(self):
+        from ecmwf_charts.reader import GRID_0_25
+        slices, lat, lon = GRID_0_25.nearest(52.52, 13.40)
+        assert abs(lat - 52.5) < 0.25
+        assert abs(lon - 13.5) < 0.25
+        # Verify row/col are consistent
+        row, col = slices[0].start, slices[1].start
+        assert row == round((90.0 - lat) / 0.25)
+        assert col == round((lon - 180.0) / 0.25) % 1440
+
+    def test_matches_eccodes_find_nearest(self):
+        """The hardcoded math must agree with eccodes on real GRIB data."""
+        import eccodes
+        from ecmwf_charts.reader import GRID_0_25
+        grib_path = FIXTURE_DIR / "cf_000.grib2"
+        with open(grib_path, "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            try:
+                for lat, lon in [(52.5, 13.5), (0.0, 0.0), (-33.9, 151.2), (90.0, 180.0)]:
+                    slices, our_lat, _ = GRID_0_25.nearest(lat, lon)
+                    our_idx = slices[0].start * 1440 + slices[1].start
+                    ec = eccodes.codes_grib_find_nearest(msgid, lat, lon)[0]
+                    assert our_idx == ec["index"], f"Index mismatch at ({lat}, {lon})"
+                    assert abs(our_lat - ec["lat"]) < 0.01, f"Lat mismatch at ({lat}, {lon})"
+            finally:
+                eccodes.codes_release(msgid)
+
+    def test_clamps_to_bounds(self):
+        from ecmwf_charts.reader import GRID_0_25
+        _, lat, _ = GRID_0_25.nearest(-90.0, 0.0)
+        assert lat == -90.0
+        _, lat, _ = GRID_0_25.nearest(90.0, 0.0)
+        assert lat == 90.0
+
+    def test_wraps_longitude(self):
+        from ecmwf_charts.reader import GRID_0_25
+        s1, _, _ = GRID_0_25.nearest(0.0, 180.0)
+        s2, _, _ = GRID_0_25.nearest(0.0, -180.0)
+        assert s1 == s2  # 180° and -180° are the same column
+
+
+# -- OM reader path --
+
+OM_FIXTURE_DIR = FIXTURE_DIR / "om"
+
+
+class TestOmReaderPath:
+    """Reader.read() via the OM path — values are pre-converted display units."""
+
+    @pytest.fixture
+    def om_store(self, tmp_path):
+        """Store with OM-only data registered from on-disk fixtures."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+
+        for step in STEPS:
+            for mt in [MemberType.CF, MemberType.PF]:
+                for param in ["2d", "2t"]:
+                    om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
+                    store.register_forecasts(
+                        run, step, mt, f"https://test/{mt.value}_{step:03d}",
+                        [(param, om_path)],
+                    )
+
+        yield store, run
+        store.close()
+
+    def test_returns_traces(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2t", LAT, LON, runs=[run])
+        assert isinstance(result, ParamData)
+        assert result.param == "2t"
+
+    def test_trace_count(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        cf = [t for t in result.traces if t.member_type == "cf"]
+        pf = [t for t in result.traces if t.member_type == "pf"]
+        assert len(cf) == 1
+        assert len(pf) == len(PF_MEMBERS)
+
+    def test_steps_on_each_trace(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        for trace in result.traces:
+            assert trace.steps == STEPS
+
+    def test_no_conversion_applied(self, om_store):
+        """OM values are already in display units — Reader must not re-convert."""
+        from omfiles import OmFileReader
+        from ecmwf_charts.reader import GRID_0_25
+
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2t", LAT, LON, runs=[run])
+        cf = next(t for t in result.traces if t.member_type == "cf")
+
+        # Read the same cell directly from the OM file — no Reader involvement
+        slices, _, _ = GRID_0_25.nearest(LAT, LON)
+        om_path = OM_FIXTURE_DIR / "cf_2t_000.om"
+        raw = OmFileReader(str(om_path))
+        raw_val = float(np.array(raw[(*slices, slice(None))]).flatten()[0])
+        raw.close()
+
+        # Reader should return the raw value — no CONVERSIONS applied
+        assert abs(cf.values[0] - raw_val) < 0.06  # within sf=20 precision
+
+    def test_unit_string(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2t", LAT, LON, runs=[run])
+        assert result.unit == "°C"
+
+    def test_pf_members_are_distinct(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        pf = [t for t in result.traces if t.member_type == "pf"]
+        members = [t.member for t in pf]
+        assert sorted(members) == PF_MEMBERS
+
+    def test_different_params_give_different_values(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        d2 = reader.read("2d", LAT, LON, runs=[run])
+        t2 = reader.read("2t", LAT, LON, runs=[run])
+        cf_2d = next(t for t in d2.traces if t.member_type == "cf")
+        cf_2t = next(t for t in t2.traces if t.member_type == "cf")
+        # 2t base is 10K higher than 2d → ~10°C difference
+        assert cf_2t.values[0] > cf_2d.values[0] + 5
+
+    def test_falls_back_to_grib_when_no_om(self, tmp_path):
+        """Runs with only GRIB data still work via the fallback path."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+        for step in STEPS:
+            path = FIXTURE_DIR / f"cf_{step:03d}.grib2"
+            store.register_grib(run, step, MemberType.CF, path, _scan_messages(path))
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        assert len(result.traces) == 1
+        assert result.traces[0].steps == STEPS
+        store.close()
+
+
+class TestCrossFormatConsistency:
+    """Read the same location from GRIB and OM fixtures, verify values match.
+
+    This is the only test that proves the 2D OM array layout [ny, nx, members]
+    agrees with GRIB's flat grid ordering — neither the grid index math test
+    nor the OM reader test can catch a transposed layout on their own.
+    """
+
+    def test_grib_and_om_return_same_values(self, tmp_path):
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+
+        # Register both formats for the same run
+        for step in STEPS:
+            for mt in [MemberType.CF, MemberType.PF]:
+                grib_path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
+                store.register_grib(run, step, mt, grib_path, _scan_messages(grib_path))
+                for param in ["2d", "2t"]:
+                    om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
+                    store.register_forecasts(
+                        run, step, mt, f"https://test/{mt.value}_{step:03d}",
+                        [(param, om_path)],
+                    )
+
+        reader = Reader(store)
+
+        # OM path takes priority (get_forecasts returns data)
+        om_result = reader.read("2t", LAT, LON, runs=[run])
+
+        # Force GRIB path by using a store with no forecasts
+        grib_store = Store(tmp_path / "grib_only.db", tmp_path / "gribs")
+        grib_store.create_run(run)
+        for step in STEPS:
+            for mt in [MemberType.CF, MemberType.PF]:
+                grib_path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
+                grib_store.register_grib(run, step, mt, grib_path, _scan_messages(grib_path))
+        grib_reader = Reader(grib_store)
+        grib_result = grib_reader.read("2t", LAT, LON, runs=[run])
+
+        # Both should have the same traces (same members, same steps)
+        assert len(om_result.traces) == len(grib_result.traces)
+
+        # Compare values — OM stores °C directly, GRIB path converts K→°C
+        om_by_key = {(t.member_type, t.member): t for t in om_result.traces}
+        for gt in grib_result.traces:
+            ot = om_by_key[(gt.member_type, gt.member)]
+            assert gt.steps == ot.steps
+            for gv, ov in zip(gt.values, ot.values):
+                assert abs(gv - ov) < 0.1, (
+                    f"Value mismatch for ({gt.member_type}, {gt.member}): "
+                    f"GRIB={gv:.4f} OM={ov:.4f}"
+                )
+
+        store.close()
+        grib_store.close()
