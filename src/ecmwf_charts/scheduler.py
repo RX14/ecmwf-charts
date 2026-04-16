@@ -320,6 +320,11 @@ class Scheduler:
             if stop.is_set() or self.clock() > dl:
                 break
 
+            if self.store.is_source_registered(file.url):
+                log.debug("[%s] Already registered, skipping %s",
+                          self.config.name, file.relative_path)
+                continue
+
             file_dl = min(
                 self.clock() + timedelta(seconds=self.config.chase_file_timeout_seconds),
                 dl,

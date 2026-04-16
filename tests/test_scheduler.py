@@ -167,6 +167,7 @@ class TestAifsEnsUrls:
 def mock_store():
     store = MagicMock()
     store.list_runs.return_value = []
+    store.is_source_registered.return_value = False
     return store
 
 
@@ -296,12 +297,14 @@ class TestChase:
     got backburned."""
 
     @pytest.mark.asyncio
-    async def test_scheduler_submits_unconditionally(self, mock_store, mock_ingester):
-        """The scheduler does NOT consult the store about prior registrations.
-        Dedupe happens in the ingester (at the write boundary). Every file
-        with a 200 HEAD is submitted, and the scheduler never calls
-        get_grib_files / is_registered."""
+    async def test_skips_already_registered_urls(self, mock_store, mock_ingester):
+        """Files whose source URL is already registered are skipped entirely —
+        no HEAD, no submit. Saves network round-trips on restart."""
         config = make_config(steps=[0, 6])
+        # Step 0 files already registered, step 6 not
+        mock_store.is_source_registered = MagicMock(
+            side_effect=lambda url: "_000." in url,
+        )
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._head = AsyncMock(return_value=200)
         scheduler._sweep_backburner = AsyncMock()
@@ -312,11 +315,13 @@ class TestChase:
 
         await scheduler._chase(run, files, dt(hour=11), stop)
 
+        # Only step 6 files submitted (step 0 skipped)
         submitted_steps = {c.args[0].file.step for c in mock_ingester.submit.call_args_list}
-        assert submitted_steps == {0, 6}
+        assert submitted_steps == {6}
 
-        mock_store.get_grib_files.assert_not_called()
-        mock_store.is_registered.assert_not_called()
+        # HEAD only called for step 6 files (not step 0)
+        head_urls = [c.args[0] for c in scheduler._head.call_args_list]
+        assert all("_006." in url for url in head_urls)
 
     @pytest.mark.asyncio
     async def test_all_available_files_submitted(self, mock_store, mock_ingester):
