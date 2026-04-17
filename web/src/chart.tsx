@@ -639,6 +639,9 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
       // Find surrounding step
       while (si < temp.steps.length - 1 && temp.steps[si + 1] < stepHours) si++
 
+      // Skip if outside this member's data range
+      if (stepHours < temp.steps[0] || stepHours > temp.steps[temp.steps.length - 1]) continue
+
       let tempVal: number, dewVal: number
       if (si >= temp.steps.length - 1) {
         tempVal = temp.values[temp.values.length - 1]
