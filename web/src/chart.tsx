@@ -852,8 +852,8 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
 
     const isBar = config.chartType === 'bar'
     const isWind = config.chartType === 'wind'
-    const isPlume = config.chartType === 'plume' || isWind
     const isMeteogram = config.chartType === 'meteogram'
+    const isPlume = !isBar && !isMeteogram
 
     // For wind chart, derive speed from u/v components
     const chartData = isWind ? deriveWindSpeed(allData, windUnit) : data
@@ -876,43 +876,24 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
 
     const series: echarts.SeriesOption[] = isMeteogram
       ? buildMeteogramSeries(allData, compareAllData)
-      : isPlume
-      ? buildPlumeSeries(chartData)
-      : chartData.traces.map(trace => {
-      const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
-      const isSingle = trace.model === 'aifs-single'
-      const vals = isBar ? deaccumulate(trace.values) : trace.values
-      const traceInit = new Date(trace.init_time + 'Z').getTime()
-      const points = trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]])
-
-      // Colors: CF = dark blue, FC = black, PF/EF = light blue
-      const isCF = trace.member_type === 'cf'
-      const boldColor = isCF ? 'rgba(29, 78, 216, 0.5)' : 'rgba(0, 0, 0, 0.35)'
-      const thinColor = 'rgba(70, 120, 220, 0.37)'
-
-      if (isBar && isBold) {
-        return {
-          type: 'bar' as const,
-          data: points,
+      : isBar
+      ? chartData.traces.map(trace => {
+        const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
+        const isCF = trace.member_type === 'cf'
+        const vals = deaccumulate(trace.values)
+        const traceInit = new Date(trace.init_time + 'Z').getTime()
+        const points = trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]])
+        return isBold ? {
+          type: 'bar' as const, data: points,
           itemStyle: { color: isCF ? 'rgba(29, 78, 216, 0.6)' : 'rgba(0, 0, 0, 0.4)' },
-          barWidth: '60%',
-          z: 5,
+          barWidth: '60%', z: 5,
+        } : {
+          type: 'bar' as const, data: points,
+          itemStyle: { color: 'rgba(70, 120, 220, 0.15)' },
+          barWidth: '60%', z: 1,
         }
-      }
-
-      return {
-        type: 'line' as const,
-        data: points,
-        lineStyle: {
-          width: isBold ? 2.5 : 0.8,
-          color: isBold ? boldColor : thinColor,
-        },
-        itemStyle: { color: isBold ? boldColor : thinColor },
-        showSymbol: false,
-        z: isBold ? 10 : 1,
-        silent: !isBold,
-      }
-    })
+      })
+      : buildPlumeSeries(chartData)
 
     // Invisible compare series for axis scaling when toggling
     if (compareData && !isMeteogram) {

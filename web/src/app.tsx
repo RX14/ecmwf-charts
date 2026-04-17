@@ -384,7 +384,7 @@ function App() {
         <select
           className="label-select"
           value={state.shading}
-          disabled={paramConfig.chartType !== 'plume' && paramConfig.chartType !== 'wind'}
+          disabled={paramConfig.chartType === 'bar' || paramConfig.chartType === 'meteogram'}
           onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
         >
           <option value="off">Shading off</option>

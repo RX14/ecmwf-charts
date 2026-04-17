@@ -23,7 +23,7 @@ export interface ParamData {
 export interface ParamConfig {
   key: string
   label: string
-  chartType: 'line' | 'bar' | 'plume' | 'meteogram' | 'wind'
+  chartType: 'bar' | 'plume' | 'meteogram' | 'wind'
 }
 
 export interface ModelGroup {
@@ -57,5 +57,5 @@ export const PARAMS: ParamConfig[] = [
   { key: '2d', label: '2m Dewpoint', chartType: 'plume' },
   { key: 'wind', label: '10m Wind', chartType: 'wind' },
   { key: 'tp', label: 'Total Precipitation', chartType: 'bar' },
-  { key: 'tcc', label: 'Total Cloud Cover', chartType: 'line' },
+  { key: 'tcc', label: 'Total Cloud Cover', chartType: 'plume' },
 ]
