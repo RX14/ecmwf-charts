@@ -228,11 +228,12 @@ def migrate(store: Store):
         source_url = url_caches[cache_key].get(grib_path.name, str(grib_path))
 
         store.register_forecasts(run, step, MemberType(mt), source_url, param_files)
+        store._conn.execute(
+            "DELETE FROM grib_messages WHERE file_path = ?", (str(grib_path),),
+        )
+        store._conn.commit()
         grib_path.unlink()
         converted += 1
         log.info("[migrate] Converted %s (%d params)", grib_path.name, len(param_files))
 
-    # Clean up grib_messages
-    store._conn.execute("DELETE FROM grib_messages")
-    store._conn.commit()
-    log.info("[migrate] Done: %d files converted, grib_messages cleared", converted)
+    log.info("[migrate] Done: %d files converted", converted)
