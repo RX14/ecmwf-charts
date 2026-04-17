@@ -233,18 +233,18 @@ class Ingester:
             try:
                 self._download(job)
             except Exception:
-                log.exception("Worker %d: failed %s", worker_id, job.file.relative_path)
+                log.exception("[%s] Worker %d: failed %s", job.run.model, worker_id, job.file.relative_path)
             finally:
                 self._queue.task_done()
 
     def _download(self, job: DownloadJob) -> None:
         if self.store.is_source_registered(job.file.url):
-            log.debug("Already registered, skipping %s", job.file.relative_path)
+            log.debug("[%s] Already registered, skipping %s", job.run.model, job.file.relative_path)
             return
 
         target = _target_path(self.store.grib_dir, job.run, job.file)
         if self.store.is_registered(target):
-            log.debug("Already registered (grib), skipping %s", job.file.relative_path)
+            log.debug("[%s] Already registered (grib), skipping %s", job.run.model, job.file.relative_path)
             return
         target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -258,8 +258,8 @@ class Ingester:
                 if attempt == self.MAX_RETRIES:
                     raise
                 delay = 60 * attempt
-                log.warning("Attempt %d/%d failed for %s, retrying in %ds: %s",
-                            attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
+                log.warning("[%s] Attempt %d/%d failed for %s, retrying in %ds: %s",
+                            job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
             except (httpx.ConnectError, httpx.ConnectTimeout):
                 raise
@@ -267,8 +267,8 @@ class Ingester:
                 if attempt == self.MAX_RETRIES:
                     raise
                 delay = 60 * attempt
-                log.warning("Attempt %d/%d failed for %s, retrying in %ds: %s",
-                            attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
+                log.warning("[%s] Attempt %d/%d failed for %s, retrying in %ds: %s",
+                            job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
 
         param_files = _convert_to_om(
@@ -279,7 +279,7 @@ class Ingester:
             job.file.url, param_files,
         )
         target.unlink()
-        log.info("Registered %s (%d params)", job.file.relative_path, len(param_files))
+        log.info("[%s] Ingested %s (%d om files)", job.run.model, job.file.relative_path, len(param_files))
 
 
 def _target_path(grib_dir: Path, run: Run, file: RemoteFile) -> Path:
