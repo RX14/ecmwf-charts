@@ -200,7 +200,11 @@ def migrate(store: Store):
         grib_path = Path(row["file_path"])
 
         if not grib_path.exists():
-            log.warning("[migrate] GRIB missing, skipping: %s", grib_path)
+            log.warning("[migrate] GRIB missing, cleaning up: %s", grib_path)
+            store._conn.execute(
+                "DELETE FROM grib_messages WHERE file_path = ?", (str(grib_path),),
+            )
+            store._conn.commit()
             continue
 
         run = Run(model=model, init_time=init_time)
