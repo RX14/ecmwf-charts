@@ -1,7 +1,8 @@
-import { useRef, useEffect } from 'react'
+import { useRef, useEffect, useState } from 'react'
 import * as echarts from 'echarts'
 import SunCalc from 'suncalc3'
-import type { ParamData, ParamConfig, Trace } from './types.js'
+import type { ParamData, ParamConfig, Trace, WindUnit } from './types.js'
+import { WIND_UNITS } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
   'aifs-ens':      { label: 'AIFS',    color: '#2563eb' },
@@ -693,14 +694,144 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
-export function Chart({ data, allData, config, shading, compareData, compareAllData }: {
+function deriveWindSpeed(allData: Record<string, ParamData>, windUnit: WindUnit): ParamData {
+  const uData = allData['10u'], vData = allData['10v']
+  const factor = WIND_UNITS.find(u => u.key === windUnit)?.factor ?? 1
+  if (!uData || !vData) return { param: 'wind_speed', unit: windUnit, lat: 0, lon: 0, traces: [] }
+
+  const vMap = new Map<string, Trace>()
+  for (const t of vData.traces) {
+    vMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
+  }
+
+  const traces: Trace[] = []
+  for (const ut of uData.traces) {
+    const vt = vMap.get(`${ut.model}:${ut.member_type}:${ut.member}`)
+    if (!vt) continue
+    const len = Math.min(ut.steps.length, vt.steps.length)
+    traces.push({
+      model: ut.model, init_time: ut.init_time,
+      member_type: ut.member_type, member: ut.member,
+      steps: ut.steps.slice(0, len),
+      values: ut.values.slice(0, len).map((u, i) => Math.sqrt(u * u + vt.values[i] * vt.values[i]) * factor),
+    })
+  }
+  return { param: 'wind_speed', unit: windUnit, lat: uData.lat, lon: uData.lon, traces }
+}
+
+function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allData: Record<string, ParamData>) {
+  const uData = allData['10u'], vData = allData['10v']
+  if (!uData || !vData) return
+
+  const pfU = uData.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  const pfV = vData.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  if (pfU.length < 2) return
+
+  const initTime = new Date(pfU[0].init_time + 'Z').getTime()
+  const byStep = new Map<number, { u: number; v: number }[]>()
+
+  const vMap = new Map<string, Trace>()
+  for (const t of pfV) vMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
+
+  for (const ut of pfU) {
+    const vt = vMap.get(`${ut.model}:${ut.member_type}:${ut.member}`)
+    if (!vt) continue
+    const len = Math.min(ut.steps.length, vt.steps.length)
+    for (let i = 0; i < len; i++) {
+      const s = ut.steps[i]
+      if (!byStep.has(s)) byStep.set(s, [])
+      byStep.get(s)!.push({ u: ut.values[i], v: vt.values[i] })
+    }
+  }
+
+  const steps = [...byStep.keys()].sort((a, b) => a - b)
+  if (!steps.length) return
+
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+  const SECTORS = 8
+  const MIN_ROSE_R = 10
+  const MAX_ROSE_R = Math.min(canvas.height / 2 - 2, 20)
+
+  // Find the minimum time interval (hours) that gives enough pixel space
+  // Start from the smallest gap in the data, double until roses fit
+  const pxPerHour = Math.abs(
+    chart.convertToPixel('grid', [initTime + 3600_000, 0])[0] -
+    chart.convertToPixel('grid', [initTime, 0])[0]
+  )
+
+  let intervalH = steps.length > 1 ? steps[1] - steps[0] : 1
+  while (intervalH * pxPerHour < 2 * MIN_ROSE_R + 2) intervalH *= 2
+
+  // Filter steps to this interval
+  const filteredSteps = steps.filter(s => s % intervalH === 0)
+  const roseGapPx = intervalH * pxPerHour
+  const roseR = Math.min(MAX_ROSE_R, roseGapPx / 2 - 1)
+
+  for (const step of filteredSteps) {
+    const members = byStep.get(step)!
+    const time = initTime + step * 3600_000
+    const cx = chart.convertToPixel('grid', [time, 0])[0]
+    const cy = canvas.height / 2
+
+    // Bin directions into sectors
+    const bins = new Float64Array(SECTORS)
+    for (const { u, v } of members) {
+      // Met direction: where wind comes FROM
+      const dir = (Math.atan2(-u, -v) * 180 / Math.PI + 360) % 360
+      const sector = Math.round(dir / (360 / SECTORS)) % SECTORS
+      bins[sector]++
+    }
+    const maxBin = Math.max(...bins)
+    if (maxBin === 0) continue
+
+    // Draw rose wedges
+    const sectorAngle = (2 * Math.PI) / SECTORS
+    for (let s = 0; s < SECTORS; s++) {
+      if (bins[s] === 0) continue
+      const frac = bins[s] / maxBin
+      const r = frac * roseR
+      // Sector s: 0=N, 1=NE, 2=E, etc. Angle from north, clockwise
+      // Canvas: 0 = right, clockwise. North = -π/2
+      const angle = s * sectorAngle - Math.PI / 2
+      const a0 = angle - sectorAngle / 2
+      const a1 = angle + sectorAngle / 2
+
+      ctx.beginPath()
+      ctx.moveTo(cx, cy)
+      ctx.arc(cx, cy, r, a0, a1)
+      ctx.closePath()
+
+      const alpha = 0.3 + 0.5 * frac
+      ctx.fillStyle = `rgba(180, 140, 50, ${alpha})`
+      ctx.fill()
+    }
+
+    // Tiny center dot
+    ctx.beginPath()
+    ctx.arc(cx, cy, 1.5, 0, 2 * Math.PI)
+    ctx.fillStyle = 'rgba(0,0,0,0.3)'
+    ctx.fill()
+  }
+}
+
+export function Chart({ data, allData, config, shading, windUnit, compareData, compareAllData }: {
   data: ParamData; allData: Record<string, ParamData>; config: ParamConfig
-  shading: 'off' | 'contour' | 'kde' | 'adaptive'
+  shading: 'off' | 'contour' | 'kde' | 'adaptive'; windUnit: WindUnit
   compareData: ParamData | null; compareAllData: Record<string, ParamData> | null
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const densityRef = useRef<HTMLCanvasElement>(null)
+  const roseRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
+  const [resizeKey, setResizeKey] = useState(0)
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -708,7 +839,7 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
     chart.group = 'ecmwf'
     chartRef.current = chart
 
-    const onResize = () => chart.resize()
+    const onResize = () => { chart.resize(); setResizeKey(k => k + 1) }
     window.addEventListener('resize', onResize)
     return () => {
       window.removeEventListener('resize', onResize)
@@ -720,12 +851,16 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
     if (!chartRef.current || !data.traces.length) return
 
     const isBar = config.chartType === 'bar'
-    const isPlume = config.chartType === 'plume'
+    const isWind = config.chartType === 'wind'
+    const isPlume = config.chartType === 'plume' || isWind
     const isMeteogram = config.chartType === 'meteogram'
+
+    // For wind chart, derive speed from u/v components
+    const chartData = isWind ? deriveWindSpeed(allData, windUnit) : data
 
     // Compute x extent for night bands
     let xMin = Infinity, xMax = -Infinity
-    const traceSets = [data.traces]
+    const traceSets = [chartData.traces]
     if (compareData) traceSets.push(compareData.traces)
     for (const traces of traceSets) {
       for (const t of traces) {
@@ -742,8 +877,8 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
     const series: echarts.SeriesOption[] = isMeteogram
       ? buildMeteogramSeries(allData, compareAllData)
       : isPlume
-      ? buildPlumeSeries(data)
-      : data.traces.map(trace => {
+      ? buildPlumeSeries(chartData)
+      : chartData.traces.map(trace => {
       const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
       const isSingle = trace.model === 'aifs-single'
       const vals = isBar ? deaccumulate(trace.values) : trace.values
@@ -809,7 +944,7 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
       },
       yAxis: {
         type: 'value',
-        name: data.unit,
+        name: chartData.unit,
         nameLocation: 'middle',
         nameGap: 40,
         splitLine: { lineStyle: { color: (isPlume || isMeteogram) ? 'rgba(0,0,0,0.06)' : '#eee' } },
@@ -850,7 +985,7 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
           }
 
           const stats = ensembleStats(data.traces, axisTime)
-          const unit = data.unit || ''
+          const unit = chartData.unit || ''
           if (stats) return `${time}<br/>${fmt(stats, unit)}`
 
           // Fallback: no ensemble — show first value
@@ -866,23 +1001,37 @@ export function Chart({ data, allData, config, shading, compareData, compareAllD
 
     // Render density overlay
     if (isPlume && densityRef.current && shading === 'kde') {
-      renderDensity(densityRef.current, chartRef.current, data)
+      renderDensity(densityRef.current, chartRef.current, chartData)
     } else if (isPlume && densityRef.current && shading === 'contour') {
-      renderContour(densityRef.current, chartRef.current, data)
+      renderContour(densityRef.current, chartRef.current, chartData)
     } else if (isPlume && densityRef.current && shading === 'adaptive') {
-      renderAdaptiveContour(densityRef.current, chartRef.current, data)
+      renderAdaptiveContour(densityRef.current, chartRef.current, chartData)
     } else if (isMeteogram && densityRef.current) {
       renderMeteogram(densityRef.current, chartRef.current, allData)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
     }
-  }, [data, config, shading, compareData, allData, compareAllData])
+
+    // Render wind roses below chart
+    if (isWind && roseRef.current) {
+      renderWindRoses(roseRef.current, chartRef.current, allData)
+    } else if (roseRef.current) {
+      roseRef.current.width = 0; roseRef.current.height = 0
+    }
+  }, [data, config, shading, windUnit, compareData, allData, compareAllData, resizeKey])
+
+  const showRoses = config.chartType === 'wind'
 
   return (
-    <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <canvas ref={densityRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
-      <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }} />
+    <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
+      <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
+        <canvas ref={densityRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+        <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }} />
+      </div>
+      {showRoses && (
+        <canvas ref={roseRef} style={{ width: '100%', height: 50, flexShrink: 0 }} />
+      )}
     </div>
   )
 }

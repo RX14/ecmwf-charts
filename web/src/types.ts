@@ -23,7 +23,7 @@ export interface ParamData {
 export interface ParamConfig {
   key: string
   label: string
-  chartType: 'line' | 'bar' | 'plume' | 'meteogram'
+  chartType: 'line' | 'bar' | 'plume' | 'meteogram' | 'wind'
 }
 
 export interface ModelGroup {
@@ -37,6 +37,14 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
 ]
 
+export type WindUnit = 'm/s' | 'km/h' | 'kt' | 'mph'
+export const WIND_UNITS: { key: WindUnit; label: string; factor: number }[] = [
+  { key: 'm/s',  label: 'm/s',  factor: 1 },
+  { key: 'km/h', label: 'km/h', factor: 3.6 },
+  { key: 'kt',   label: 'kt',   factor: 1.94384 },
+  { key: 'mph',  label: 'mph',  factor: 2.23694 },
+]
+
 export const MODEL_COLORS: Record<string, string> = {
   AIFS: '#2563eb',
   IFS: '#d97706',
@@ -47,8 +55,7 @@ export const PARAMS: ParamConfig[] = [
   { key: 'meteogram', label: 'Meteogram', chartType: 'meteogram' },
   { key: '2t', label: '2m Temperature', chartType: 'plume' },
   { key: '2d', label: '2m Dewpoint', chartType: 'plume' },
-  { key: '10u', label: '10m U-Wind', chartType: 'line' },
-  { key: '10v', label: '10m V-Wind', chartType: 'line' },
+  { key: 'wind', label: '10m Wind', chartType: 'wind' },
   { key: 'tp', label: 'Total Precipitation', chartType: 'bar' },
   { key: 'tcc', label: 'Total Cloud Cover', chartType: 'line' },
 ]

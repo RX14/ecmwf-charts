@@ -79,6 +79,10 @@ class Store:
         return conn
 
     def _create_tables(self):
+        # Drop legacy tables from pre-OM schema
+        for table in ("grib_messages", "grib_files"):
+            self._conn.execute(f"DROP TABLE IF EXISTS {table}")
+
         self._conn.execute("""
             CREATE TABLE IF NOT EXISTS runs (
                 model TEXT NOT NULL,
