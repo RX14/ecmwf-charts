@@ -243,6 +243,9 @@ class Ingester:
             return
 
         target = _target_path(self.store.grib_dir, job.run, job.file)
+        if self.store.is_registered(target):
+            log.debug("Already registered (grib), skipping %s", job.file.relative_path)
+            return
         target.parent.mkdir(parents=True, exist_ok=True)
 
         for attempt in range(1, self.MAX_RETRIES + 1):
