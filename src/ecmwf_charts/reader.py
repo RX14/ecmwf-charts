@@ -314,6 +314,10 @@ class Reader:
         member_data: dict[tuple[str, int], dict[int, float]] = {}
         t0 = time.perf_counter()
         for fc in forecasts:
+            if not fc.file_path.exists():
+                log.warning("[read] %s %s: missing %s, skipping",
+                            run.model, run.init_time.strftime("%Hz"), fc.file_path.name)
+                continue
             reader = OmFileReader(str(fc.file_path))
             data = np.array(reader[(*point_slices, slice(None))]).flatten()
             reader.close()
