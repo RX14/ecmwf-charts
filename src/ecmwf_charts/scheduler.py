@@ -161,6 +161,9 @@ ICON_D2_ENS = ProductConfig(
 )
 
 
+ALL_CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, ICON_D2_SINGLE, ICON_D2_ENS]
+
+
 # -- Pure scheduling functions --
 
 def startup_init_time(now: datetime, config: ProductConfig) -> datetime:

@@ -16,20 +16,10 @@ import uvicorn
 
 from ecmwf_charts.api import make_app
 from ecmwf_charts.ingester import Ingester
-from ecmwf_charts.scheduler import (
-    AIFS_ENS,
-    AIFS_SINGLE,
-    ICON_D2_ENS,
-    ICON_D2_SINGLE,
-    IFS_ENS,
-    IFS_SINGLE,
-    Scheduler,
-)
+from ecmwf_charts.scheduler import ALL_CONFIGS, Scheduler
 from ecmwf_charts.store import Store
 
 log = logging.getLogger(__name__)
-
-CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, ICON_D2_SINGLE, ICON_D2_ENS]
 API_PORT = 8000
 
 
@@ -66,7 +56,7 @@ async def main():
         async with asyncio.TaskGroup() as tg:
             tg.create_task(server.serve())
             tg.create_task(_retention_loop(store))
-            for config in CONFIGS:
+            for config in ALL_CONFIGS:
                 scheduler = Scheduler(store, ingester, config, http=scheduler_http)
                 tg.create_task(scheduler.run())
     finally:

@@ -1,145 +1,229 @@
-"""Operational commands — rebuild and validate the GRIB store."""
+"""Operational commands — rebuild, validate, and migrate the forecast store."""
 
 import logging
 import re
 from datetime import datetime
 from pathlib import Path
 
-import eccodes
+from omfiles import OmFileReader
 
-from ecmwf_charts.ingester import _scan_messages
-from ecmwf_charts.store import GribFile, MemberType, Run, Store
+from ecmwf_charts.ingester import _convert_to_om
+from ecmwf_charts.scheduler import ALL_CONFIGS
+from ecmwf_charts.store import MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
 
-def rebuild(store: Store):
-    """Rebuild the DB index by scanning the grib directory.
+# -- Shared helpers --
 
-    Path convention:
-        {grib_dir}/{model}/{yyyy-mm-dd-hhz}/{mt}[_{param}]_{step:03d}.grib2
+_DATE_PATTERN = re.compile(
+    r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})-(?P<h>\d{2})z$"
+)
+_OM_PATTERN = re.compile(
+    r"^(?P<param>[\w]+)_(?P<step>\d{3})_(?P<mt>cf|pf|ef|fc)\.om$"
+)
 
-    ECMWF bundles all params for a (step, mt) into one file
-    (e.g. ``cf_000.grib2``). DWD publishes per-param files with the param
-    name in the middle (e.g. ``fc_2t_000.grib2``). The regex accepts both.
-    Messages are scanned from each GRIB file to populate byte offsets.
-    """
-    file_pattern = re.compile(
-        r"^(?P<mt>cf|pf|ef|fc)(?:_[\w\-]+)?_(?P<step>\d{3})\.grib2$"
-    )
-    date_pattern = re.compile(r"^(?P<y>\d{4})-(?P<m>\d{2})-(?P<d>\d{2})-(?P<h>\d{2})z$")
 
-    # Collect all (model, run_dir, init_time) tuples, then sort newest-first
-    # across all models so each model's latest run gets indexed early.
-    all_runs = []
-    for model_dir in sorted(store.grib_dir.iterdir()):
+def _source_for_model(model: str):
+    """Look up the Source for a model from ALL_CONFIGS."""
+    for config in ALL_CONFIGS:
+        if config.model == model:
+            return config
+    return None
+
+
+def _scan_runs(grib_dir: Path) -> list[tuple[str, Path, datetime]]:
+    """Discover (model, run_dir, init_time) tuples, newest first."""
+    runs = []
+    for model_dir in sorted(grib_dir.iterdir()):
         if not model_dir.is_dir():
             continue
-        model = model_dir.name
         for run_dir in model_dir.iterdir():
             if not run_dir.is_dir():
                 continue
-            dm = date_pattern.match(run_dir.name)
+            dm = _DATE_PATTERN.match(run_dir.name)
             if not dm:
                 log.warning("Skipping unrecognised run dir: %s", run_dir)
                 continue
             init_time = datetime(
                 int(dm["y"]), int(dm["m"]), int(dm["d"]), int(dm["h"]),
             )
-            all_runs.append((model, run_dir, init_time))
+            runs.append((model_dir.name, run_dir, init_time))
+    runs.sort(key=lambda x: x[2], reverse=True)
+    return runs
 
-    all_runs.sort(key=lambda x: x[2], reverse=True)
 
+def _url_lookup(model: str, init_time: datetime, steps: list[int]) -> dict[str, str]:
+    """Build relative_path → URL mapping from the Source's files_for_run."""
+    config = _source_for_model(model)
+    if config is None:
+        return {}
+    files = config.source.files_for_run(init_time, steps)
+    return {f.relative_path: f.url for f in files}
+
+
+# -- rebuild --
+
+def rebuild(store: Store):
+    """Rebuild the DB index by scanning .om files on disk.
+
+    Path convention:
+        {grib_dir}/{model}/{yyyy-mm-dd-hhz}/{param}_{step:03d}_{mt}.om
+    """
     count = 0
-    for model, run_dir, init_time in all_runs:
+    for model, run_dir, init_time in _scan_runs(store.grib_dir):
         run = Run(model=model, init_time=init_time)
         store.create_run(run)
 
-        run_count = 0
-        for grib_path in sorted(run_dir.iterdir()):
-            fm = file_pattern.match(grib_path.name)
+        # Collect steps for URL reconstruction
+        om_files = []
+        for path in sorted(run_dir.iterdir()):
+            fm = _OM_PATTERN.match(path.name)
             if not fm:
                 continue
+            om_files.append((fm["param"], int(fm["step"]), MemberType(fm["mt"]), path))
 
-            member_type = MemberType(fm["mt"])
-            step = int(fm["step"])
-            messages = _scan_messages(grib_path)
-            params = sorted(set(m.param for m in messages))
-            log.info("[rebuild] %s %s %s step %d: %s (%d messages)",
-                     model, run_dir.name, fm["mt"], step, params, len(messages))
+        if not om_files:
+            continue
 
-            store.register_grib(run, step, member_type, grib_path, messages)
-            run_count += 1
+        steps = sorted(set(step for _, step, _, _ in om_files))
+        urls = _url_lookup(model, init_time, steps)
 
-        log.info("[rebuild] %s %s: %d files", model, run_dir.name, run_count)
+        # Group by (step, member_type, source_url) for atomic registration
+        from collections import defaultdict
+        groups: dict[tuple[int, MemberType, str], list[tuple[str, Path]]] = defaultdict(list)
+        for param, step, mt, path in om_files:
+            # Find the URL that matches this (step, mt) — the relative_path
+            # from the Source encodes these, so scan for a match.
+            url = ""
+            for rel_path, u in urls.items():
+                if f"_{step:03d}." in rel_path and rel_path.startswith(mt.value):
+                    url = u
+                    break
+                if f"_{step:03d}." in rel_path and f"_{param}_" in rel_path:
+                    url = u
+                    break
+            groups[(step, mt, url)].append((param, path))
+
+        for (step, mt, url), param_files in groups.items():
+            store.register_forecasts(run, step, mt, url, param_files)
+
+        run_count = len(om_files)
+        log.info("[rebuild] %s %s: %d om files", model, run_dir.name, run_count)
         count += run_count
 
     log.info("[rebuild] Done: %d files registered", count)
 
 
-_SHAPE_PATTERN = re.compile(r"^(?P<shape>.+)_(\d{3})\.grib2$")
-
+# -- validate --
 
 def validate(store: Store) -> list[str]:
-    """Check GRIB files.
+    """Check OM files for shape consistency across steps.
 
-    Verifies files sharing a filename "shape" (everything before the
-    ``_NNN.grib2`` step suffix) have the same message count across all
-    steps. For ECMWF that means ``cf`` files are compared among
-    themselves; for DWD per-param files, ``fc_2t`` files are compared
-    among themselves (separately from ``fc_2d``), since each param has a
-    fixed number of messages per file independent of step.
-    Returns a list of error descriptions.
+    For each run, groups files by (param, member_type) and verifies
+    all steps share the same array shape.
     """
     errors = []
     for run in store.list_runs():
-        files = store.get_grib_files(run)
         run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
 
-        by_shape: dict[str, dict[int, GribFile]] = {}
-        for f in files:
-            m = _SHAPE_PATTERN.match(f.file_path.name)
-            if not m:
-                log.warning("[validate] %s: unrecognised filename %s",
-                            run_label, f.file_path.name)
-                continue
-            by_shape.setdefault(m["shape"], {})[f.step] = f
-
-        for shape, step_files in by_shape.items():
-            if 0 not in step_files:
-                log.warning("[validate] %s %s: no step 0, skipping",
-                            run_label, shape)
-                continue
-
-            expected = _count_messages(step_files[0].file_path)
-            bad = 0
-            for step, gf in sorted(step_files.items()):
-                if step == 0:
-                    continue
-                actual = _count_messages(gf.file_path)
-                if actual != expected:
-                    msg = (
-                        f"{run_label} {shape} step {step}: "
-                        f"{actual} messages, expected {expected}"
-                    )
+        # Collect shapes by (param, member_type)
+        by_group: dict[tuple[str, str], dict[int, tuple]] = {}
+        for param in ["2t", "2d", "10u", "10v", "tp", "tcc"]:
+            for fc in store.get_forecasts(run, param):
+                key = (fc.param, fc.member_type.value)
+                if not fc.file_path.exists():
+                    msg = f"{run_label} {fc.param} {fc.member_type.value} step {fc.step}: file missing"
                     log.warning("[validate] %s", msg)
                     errors.append(msg)
-                    bad += 1
+                    continue
+                reader = OmFileReader(str(fc.file_path))
+                by_group.setdefault(key, {})[fc.step] = reader.shape
+                reader.close()
 
-            if bad == 0:
-                log.info("[validate] %s %s: %d steps OK (%d messages each)",
-                         run_label, shape, len(step_files), expected)
+        for (param, mt), step_shapes in by_group.items():
+            shapes = set(step_shapes.values())
+            if len(shapes) == 1:
+                log.info("[validate] %s %s_%s: %d steps OK (shape %s)",
+                         run_label, param, mt, len(step_shapes), shapes.pop())
             else:
-                log.warning("[validate] %s %s: %d/%d steps bad",
-                            run_label, shape, bad, len(step_files))
+                for step, shape in sorted(step_shapes.items()):
+                    msg = f"{run_label} {param}_{mt} step {step}: shape {shape}"
+                    log.warning("[validate] %s", msg)
+                    errors.append(msg)
 
     if not errors:
         log.info("[validate] All files valid")
     else:
-        log.warning("[validate] %d bad files found", len(errors))
+        log.warning("[validate] %d issues found", len(errors))
     return errors
 
 
-def _count_messages(grib_path: Path) -> int:
-    with open(grib_path, "rb") as f:
-        return eccodes.codes_count_in_file(f)
+# -- migrate --
+
+def migrate(store: Store):
+    """Convert existing GRIB data to OM format.
+
+    Reads grib_messages, converts each GRIB file to OM via _convert_to_om,
+    registers in forecasts with reconstructed source URLs, deletes the
+    GRIBs, and drops grib_messages when done.
+    """
+    rows = store._conn.execute(
+        """SELECT DISTINCT model, init_time, step, member_type, file_path
+           FROM grib_messages ORDER BY init_time, step""",
+    ).fetchall()
+
+    if not rows:
+        log.info("[migrate] No GRIB data to migrate")
+        return
+
+    log.info("[migrate] Found %d GRIB file groups to convert", len(rows))
+
+    # Build URL lookups per (model, init_time)
+    url_caches: dict[tuple[str, str], dict[str, str]] = {}
+
+    converted = 0
+    for row in rows:
+        model = row["model"]
+        init_time = datetime.fromisoformat(row["init_time"])
+        step = row["step"]
+        mt = row["member_type"]
+        grib_path = Path(row["file_path"])
+
+        if not grib_path.exists():
+            log.warning("[migrate] GRIB missing, skipping: %s", grib_path)
+            continue
+
+        run = Run(model=model, init_time=init_time)
+        store.create_run(run)
+
+        # Convert GRIB → OM
+        param_files = _convert_to_om(grib_path, grib_path.parent, mt, step)
+        if not param_files:
+            log.warning("[migrate] No params extracted from %s", grib_path)
+            continue
+
+        # Reconstruct source URL
+        cache_key = (model, row["init_time"])
+        if cache_key not in url_caches:
+            config = _source_for_model(model)
+            if config:
+                all_steps = [r["step"] for r in rows
+                             if r["model"] == model and r["init_time"] == row["init_time"]]
+                files = config.source.files_for_run(init_time, sorted(set(all_steps)))
+                url_caches[cache_key] = {f.relative_path: f.url for f in files}
+            else:
+                url_caches[cache_key] = {}
+
+        # Match by relative_path (filename portion of grib_path)
+        source_url = url_caches[cache_key].get(grib_path.name, str(grib_path))
+
+        store.register_forecasts(run, step, MemberType(mt), source_url, param_files)
+        grib_path.unlink()
+        converted += 1
+        log.info("[migrate] Converted %s (%d params)", grib_path.name, len(param_files))
+
+    # Clean up grib_messages
+    store._conn.execute("DELETE FROM grib_messages")
+    store._conn.commit()
+    log.info("[migrate] Done: %d files converted, grib_messages cleared", converted)
