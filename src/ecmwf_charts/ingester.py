@@ -41,33 +41,36 @@ RETRY = Retry(
 )
 
 
-# -- Per-param OM encoding (meteorological display units) --
+# -- Unit conversion + OM encoding --
+#
+# Conversions are keyed by the GRIB unit string (from eccodes). The
+# target is always meteorological display units (°C, mm, %, m/s).
+# The OM scale_factor is determined by the target unit.
 
-@dataclass(frozen=True)
-class ParamEncoding:
-    scale_factor: float
-    add_offset: float
-    unit_add: float = 0.0       # applied before encoding: val = (raw + unit_add) * unit_mul
-    unit_mul: float = 1.0
-
-    def convert(self, vals: np.ndarray) -> np.ndarray:
-        if self.unit_add == 0.0 and self.unit_mul == 1.0:
-            return vals
-        return (vals + self.unit_add) * self.unit_mul
-
-
-# Non-WMO shortNames that eccodes reports for some providers (e.g. DWD).
+# Non-WMO shortNames reported by some providers (e.g. DWD).
 _SHORTNAME_ALIASES = {
-    "CLCT": "tcc",  # DWD total cloud cover
+    "CLCT": "tcc",
 }
 
-PARAM_ENCODING: dict[str, ParamEncoding] = {
-    "2t":  ParamEncoding(scale_factor=20.0, add_offset=0.0, unit_add=-273.15),  # K → °C
-    "2d":  ParamEncoding(scale_factor=20.0, add_offset=0.0, unit_add=-273.15),  # K → °C
-    "10u": ParamEncoding(scale_factor=10.0, add_offset=0.0),                     # m/s
-    "10v": ParamEncoding(scale_factor=10.0, add_offset=0.0),                     # m/s
-    "tp":  ParamEncoding(scale_factor=10.0, add_offset=0.0, unit_mul=1000.0),   # m → mm
-    "tcc": ParamEncoding(scale_factor=1.0,  add_offset=0.0, unit_mul=100.0),    # frac → %
+# GRIB unit → (add, mul) to convert to meteorological display units.
+# Target: K→°C, m→mm, (0-1)→%, m/s and kg/m² and % pass through.
+_UNIT_CONVERSIONS: dict[str, tuple[float, float]] = {
+    "K":          (-273.15, 1.0),
+    "m":          (0.0, 1000.0),
+    "(0 - 1)":    (0.0, 100.0),
+    "m s**-1":    (0.0, 1.0),
+    "kg m**-2":   (0.0, 1.0),
+    "%":          (0.0, 1.0),
+}
+
+# GRIB unit → OM scale_factor (quantization precision after conversion).
+_UNIT_SCALE_FACTOR: dict[str, float] = {
+    "K":          20.0,    # 0.05°C
+    "m":          10.0,    # 0.1mm
+    "(0 - 1)":    1.0,     # 1%
+    "m s**-1":    10.0,    # 0.1 m/s
+    "kg m**-2":   10.0,    # 0.1mm
+    "%":          1.0,     # 1%
 }
 
 
@@ -78,8 +81,8 @@ def _convert_to_om(
 
     Returns [(param, om_path), ...] for registration.
     """
-    # Group values by param → {param: {member: values}}
-    param_members: dict[str, dict[int, np.ndarray]] = {}
+    # {param: (scale_factor, {member: converted_values})}
+    param_members: dict[str, tuple[float, dict[int, np.ndarray]]] = {}
     grid_checked = False
 
     with open(grib_path, "rb") as f:
@@ -87,8 +90,11 @@ def _convert_to_om(
             try:
                 param = eccodes.codes_get(msgid, "shortName")
                 param = _SHORTNAME_ALIASES.get(param, param)
-                if param not in PARAM_ENCODING:
-                    continue
+                units = eccodes.codes_get(msgid, "units")
+                if units not in _UNIT_CONVERSIONS:
+                    raise ValueError(
+                        f"Unknown GRIB unit '{units}' for param {param} in {grib_path}"
+                    )
                 if not grid_checked:
                     _assert_grid(msgid)
                     grid_checked = True
@@ -96,15 +102,18 @@ def _convert_to_om(
                     member = eccodes.codes_get(msgid, "number")
                 except eccodes.KeyValueNotFoundError:
                     member = 0
+                add, mul = _UNIT_CONVERSIONS[units]
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
                 vals[vals == 9999.0] = np.nan
-                param_members.setdefault(param, {})[member] = vals
+                vals = (vals + add) * mul
+                if param not in param_members:
+                    param_members[param] = (_UNIT_SCALE_FACTOR[units], {})
+                param_members[param][1][member] = vals
             finally:
                 eccodes.codes_release(msgid)
 
     result = []
-    for param, members in param_members.items():
-        enc = PARAM_ENCODING[param]
+    for param, (sf, members) in param_members.items():
         n_members = max(members.keys()) + 1
         n_grid = next(iter(members.values())).shape[0]
 
@@ -113,20 +122,20 @@ def _convert_to_om(
             grid = next(g for g in _MODEL_GRID.values() if g.ni * g.nj == n_grid)
             arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
             for m, vals in members.items():
-                arr[:, :, m] = enc.convert(vals).reshape(grid.nj, grid.ni)
+                arr[:, :, m] = vals.reshape(grid.nj, grid.ni)
             chunks = [8, 8, n_members]
         else:
             # Unstructured grid → 2D [n_cells, n_members]
             arr = np.full((n_grid, n_members), np.nan, dtype=np.float32)
             for m, vals in members.items():
-                arr[:, m] = enc.convert(vals)
+                arr[:, m] = vals
             chunks = [min(128, n_grid), n_members]
 
         om_path = out_dir / f"{param}_{step:03d}_{member_type}.om"
         writer = OmFileWriter(str(om_path))
         child = writer.write_array(
             arr, chunks=chunks,
-            scale_factor=enc.scale_factor, add_offset=enc.add_offset,
+            scale_factor=sf, add_offset=0.0,
             compression="pfor_delta_2d",
             name="data",
         )

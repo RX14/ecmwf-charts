@@ -111,13 +111,12 @@ class TestConvertToOm:
         reader.close()
         assert -50 < val < 60  # °C range, not 200-300 K range
 
-    def test_skips_unknown_params(self, tmp_path):
-        """Params not in PARAM_ENCODING are silently skipped."""
+    def test_ingests_all_params_with_known_units(self, tmp_path):
+        """All params whose GRIB unit is known get ingested."""
         from ecmwf_charts.ingester import _convert_to_om
         result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
-        params = [p for p, _ in result]
-        # Fixture only has 2d and 2t, both in PARAM_ENCODING
-        assert "msl" not in params
+        params = sorted(p for p, _ in result)
+        assert params == ["2d", "2t"]
 
 
 class TestAssertGrid:
