@@ -944,10 +944,10 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
     chart.group = 'ecmwf'
     chartRef.current = chart
 
-    const onResize = () => { chart.resize(); setResizeKey(k => k + 1) }
-    window.addEventListener('resize', onResize)
+    const ro = new ResizeObserver(() => { chart.resize(); setResizeKey(k => k + 1) })
+    ro.observe(containerRef.current)
     return () => {
-      window.removeEventListener('resize', onResize)
+      ro.disconnect()
       chart.dispose()
     }
   }, [])
