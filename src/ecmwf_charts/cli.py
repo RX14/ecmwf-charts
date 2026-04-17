@@ -170,7 +170,7 @@ def migrate(store: Store):
     """
     rows = store._conn.execute(
         """SELECT DISTINCT model, init_time, step, member_type, file_path
-           FROM grib_messages ORDER BY init_time, step""",
+           FROM grib_messages ORDER BY init_time DESC, step""",
     ).fetchall()
 
     if not rows:

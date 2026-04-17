@@ -56,6 +56,11 @@ class ParamEncoding:
         return (vals + self.unit_add) * self.unit_mul
 
 
+# Non-WMO shortNames that eccodes reports for some providers (e.g. DWD).
+_SHORTNAME_ALIASES = {
+    "CLCT": "tcc",  # DWD total cloud cover
+}
+
 PARAM_ENCODING: dict[str, ParamEncoding] = {
     "2t":  ParamEncoding(scale_factor=20.0, add_offset=0.0, unit_add=-273.15),  # K → °C
     "2d":  ParamEncoding(scale_factor=20.0, add_offset=0.0, unit_add=-273.15),  # K → °C
@@ -99,6 +104,7 @@ def _convert_to_om(
         while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
             try:
                 param = eccodes.codes_get(msgid, "shortName")
+                param = _SHORTNAME_ALIASES.get(param, param)
                 if param not in PARAM_ENCODING:
                     continue
                 if not grid_checked:
