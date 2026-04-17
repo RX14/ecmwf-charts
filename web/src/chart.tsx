@@ -43,10 +43,18 @@ function deaccumulate(values: number[]): number[] {
   return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))
 }
 
-function invisibleSeries(data: ParamData, isBar: boolean): echarts.SeriesOption[] {
+function precipRate(values: number[], steps: number[]): number[] {
+  const deacc = deaccumulate(values)
+  return deacc.map((v, i) => {
+    const dt = i === 0 ? (steps[0] || 1) : (steps[i] - steps[i - 1])
+    return dt > 0 ? v / dt : 0
+  })
+}
+
+function invisibleSeries(data: ParamData, isPrecip: boolean): echarts.SeriesOption[] {
   return data.traces.map(t => {
     const initMs = new Date(t.init_time + 'Z').getTime()
-    const vals = isBar ? deaccumulate(t.values) : t.values
+    const vals = isPrecip ? precipRate(t.values, t.steps) : t.values
     return {
       type: 'line' as const,
       data: t.steps.map((s, i) => [initMs + s * 3600_000, vals[i]]),
@@ -694,6 +702,103 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
+function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+  const t0 = performance.now()
+  if (!data.traces.length) return
+
+  const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  const fcTraces = data.traces.filter(t => t.member_type === 'fc' || t.member_type === 'cf')
+  const pfCount = pfTraces.length
+  if (pfCount === 0 && fcTraces.length === 0) return
+
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+  const gridX = Math.round(rect.x)
+  const gridY = Math.round(rect.y)
+  const gridW = Math.round(rect.width)
+  const gridH = Math.round(rect.height)
+  if (gridW <= 0 || gridH <= 0) return
+
+  const [, yMax] = chart.convertFromPixel('grid', [gridX, gridY])
+  const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
+
+  const allTraces = [...pfTraces, ...fcTraces]
+  const initTime = new Date(allTraces[0].init_time + 'Z').getTime()
+
+  // Find x range across all traces
+  let xMinStep = Infinity, xMaxStep = -Infinity
+  for (const t of allTraces) {
+    if (t.steps[0] < xMinStep) xMinStep = t.steps[0]
+    if (t.steps[t.steps.length - 1] > xMaxStep) xMaxStep = t.steps[t.steps.length - 1]
+  }
+  const xMinData = initTime + xMinStep * 3600_000
+  const xMaxData = initTime + xMaxStep * 3600_000
+  const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
+  const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
+  const dataW = dataRight - dataLeft
+  if (dataW <= 0) return
+
+  const nX = dataW
+  const nY = gridH
+  const buf = new Float32Array(nX * nY)    // ensemble
+  const fcBuf = new Float32Array(nX * nY)  // FC/CF
+
+  for (const trace of allTraces) {
+    const isFC = trace.member_type === 'fc' || trace.member_type === 'cf'
+    const target = isFC ? fcBuf : buf
+    const contribution = isFC ? 1.0 / Math.max(pfCount, 1) : 1.0 / pfCount
+
+    const vals = precipRate(trace.values, trace.steps)
+    const tInit = new Date(trace.init_time + 'Z').getTime()
+    let si = 0
+
+    for (let xi = 0; xi < nX; xi++) {
+      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
+      const stepHours = (dataTime - tInit) / 3600_000
+
+      while (si < trace.steps.length - 1 && trace.steps[si + 1] < stepHours) si++
+      if (stepHours < trace.steps[0] || stepHours > trace.steps[trace.steps.length - 1]) continue
+
+      // Step-wise: use current step value (no interpolation for precip rate)
+      const val = vals[si]
+
+      if (val <= 0) continue
+
+      // Fill from 0 up to val
+      const yTop = Math.max(Math.floor((yMax - val) / (yMax - yMin) * nY), 0)
+      const yBot = Math.min(Math.ceil((yMax - 0) / (yMax - yMin) * nY), nY - 1)
+      for (let yi = yTop; yi <= yBot; yi++) {
+        target[yi * nX + xi] += contribution
+      }
+    }
+    si = 0
+  }
+
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+  const img = ctx.createImageData(nX, nY)
+  const pixels = img.data
+
+  for (let i = 0; i < nX * nY; i++) {
+    const d = buf[i] + fcBuf[i]
+    if (d === 0) continue
+    const idx = i * 4
+    const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
+    const cOff = huePos * 3
+    pixels[idx]     = PLASMA[cOff]
+    pixels[idx + 1] = PLASMA[cOff + 1]
+    pixels[idx + 2] = PLASMA[cOff + 2]
+    pixels[idx + 3] = Math.min(Math.round(Math.pow(d, ALPHA_GAMMA) * 255), 255)
+  }
+
+  ctx.putImageData(img, dataLeft, gridY)
+  console.log(`Precip: ${(performance.now() - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
+}
+
 function deriveWindSpeed(allData: Record<string, ParamData>, windUnit: WindUnit): ParamData {
   const uData = allData['10u'], vData = allData['10v']
   const factor = WIND_UNITS.find(u => u.key === windUnit)?.factor ?? 1
@@ -850,10 +955,10 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
   useEffect(() => {
     if (!chartRef.current || !data.traces.length) return
 
-    const isBar = config.chartType === 'bar'
     const isWind = config.chartType === 'wind'
     const isMeteogram = config.chartType === 'meteogram'
-    const isPlume = !isBar && !isMeteogram
+    const isPrecip = config.chartType === 'precip'
+    const isPlume = !isMeteogram && !isPrecip
 
     // For wind chart, derive speed from u/v components
     const chartData = isWind ? deriveWindSpeed(allData, windUnit) : data
@@ -876,28 +981,24 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
 
     const series: echarts.SeriesOption[] = isMeteogram
       ? buildMeteogramSeries(allData, compareAllData)
-      : isBar
+      : isPrecip
       ? chartData.traces.map(trace => {
-        const isBold = trace.member_type === 'cf' || trace.member_type === 'fc'
-        const isCF = trace.member_type === 'cf'
-        const vals = deaccumulate(trace.values)
+        // Invisible rate series for axis scaling — canvas renders the density
+        const vals = precipRate(trace.values, trace.steps)
         const traceInit = new Date(trace.init_time + 'Z').getTime()
-        const points = trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]])
-        return isBold ? {
-          type: 'bar' as const, data: points,
-          itemStyle: { color: isCF ? 'rgba(29, 78, 216, 0.6)' : 'rgba(0, 0, 0, 0.4)' },
-          barWidth: '60%', z: 5,
-        } : {
-          type: 'bar' as const, data: points,
-          itemStyle: { color: 'rgba(70, 120, 220, 0.15)' },
-          barWidth: '60%', z: 1,
+        return {
+          type: 'line' as const,
+          data: trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]]),
+          lineStyle: { width: 0, color: 'transparent' },
+          itemStyle: { color: 'transparent' },
+          showSymbol: false, silent: true, symbol: 'none',
         }
       })
       : buildPlumeSeries(chartData)
 
     // Invisible compare series for axis scaling when toggling
     if (compareData && !isMeteogram) {
-      series.push(...invisibleSeries(compareData, isBar))
+      series.push(...invisibleSeries(compareData, isPrecip))
     }
 
     // Invisible series for night shading
@@ -925,10 +1026,10 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
       },
       yAxis: {
         type: 'value',
-        name: chartData.unit,
+        name: isPrecip ? 'mm/h' : chartData.unit,
         nameLocation: 'middle',
         nameGap: 40,
-        splitLine: { lineStyle: { color: (isPlume || isMeteogram) ? 'rgba(0,0,0,0.06)' : '#eee' } },
+        splitLine: { lineStyle: { color: (isPlume || isMeteogram || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
       tooltip: {
         trigger: 'axis',
@@ -989,6 +1090,8 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
       renderAdaptiveContour(densityRef.current, chartRef.current, chartData)
     } else if (isMeteogram && densityRef.current) {
       renderMeteogram(densityRef.current, chartRef.current, allData)
+    } else if (isPrecip && densityRef.current) {
+      renderPrecip(densityRef.current, chartRef.current, chartData)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
