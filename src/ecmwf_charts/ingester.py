@@ -27,7 +27,7 @@ from omfiles import OmFileWriter
 
 from ecmwf_charts.reader import GRID_0_25, _EXPECTED_GRID_UUID, _MODEL_GRID
 from ecmwf_charts.source import RemoteFile
-from ecmwf_charts.store import GribMessage, MemberType, Run, Store
+from ecmwf_charts.store import MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
@@ -71,24 +71,6 @@ PARAM_ENCODING: dict[str, ParamEncoding] = {
 }
 
 
-def _scan_messages(grib_path: Path) -> list[GribMessage]:
-    """Scan a GRIB file and return byte offsets for each message."""
-    messages = []
-    with open(grib_path, "rb") as f:
-        while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
-            try:
-                param = eccodes.codes_get(msgid, "shortName")
-                offset = int(eccodes.codes_get(msgid, "offset"))
-                try:
-                    member = eccodes.codes_get(msgid, "number")
-                except eccodes.KeyValueNotFoundError:
-                    member = 0
-                messages.append(GribMessage(param=param, member=member, offset=offset))
-            finally:
-                eccodes.codes_release(msgid)
-    return messages
-
-
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str, step: int,
 ) -> list[tuple[str, Path]]:
@@ -115,6 +97,7 @@ def _convert_to_om(
                 except eccodes.KeyValueNotFoundError:
                     member = 0
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
+                vals[vals == 9999.0] = np.nan
                 param_members.setdefault(param, {})[member] = vals
             finally:
                 eccodes.codes_release(msgid)
@@ -243,9 +226,6 @@ class Ingester:
             return
 
         target = _target_path(self.store.grib_dir, job.run, job.file)
-        if self.store.is_registered(target):
-            log.debug("[%s] Already registered (grib), skipping %s", job.run.model, job.file.relative_path)
-            return
         target.parent.mkdir(parents=True, exist_ok=True)
 
         for attempt in range(1, self.MAX_RETRIES + 1):

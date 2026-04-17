@@ -7,7 +7,6 @@ from pathlib import Path
 
 from omfiles import OmFileReader
 
-from ecmwf_charts.ingester import _convert_to_om
 from ecmwf_charts.scheduler import ALL_CONFIGS
 from ecmwf_charts.store import MemberType, Run, Store
 
@@ -166,78 +165,5 @@ def validate(store: Store, fix: bool = False) -> list[str]:
     else:
         log.warning("[validate] %d issues found", len(errors))
     return errors
-
-
-# -- migrate --
-
-def migrate(store: Store):
-    """Convert existing GRIB data to OM format.
-
-    Reads grib_messages, converts each GRIB file to OM via _convert_to_om,
-    registers in forecasts with reconstructed source URLs, deletes the
-    GRIBs, and drops grib_messages when done.
-    """
-    rows = store._conn.execute(
-        """SELECT DISTINCT model, init_time, step, member_type, file_path
-           FROM grib_messages ORDER BY init_time DESC, step""",
-    ).fetchall()
-
-    if not rows:
-        log.info("[migrate] No GRIB data to migrate")
-        return
-
-    log.info("[migrate] Found %d GRIB file groups to convert", len(rows))
-
-    # Build URL lookups per (model, init_time)
-    url_caches: dict[tuple[str, str], dict[str, str]] = {}
-
-    converted = 0
-    for row in rows:
-        model = row["model"]
-        init_time = datetime.fromisoformat(row["init_time"])
-        step = row["step"]
-        mt = row["member_type"]
-        grib_path = Path(row["file_path"])
-
-        if not grib_path.exists():
-            log.warning("[migrate] GRIB missing, cleaning up: %s", grib_path)
-            store._conn.execute(
-                "DELETE FROM grib_messages WHERE file_path = ?", (str(grib_path),),
-            )
-            store._conn.commit()
-            continue
-
-        run = Run(model=model, init_time=init_time)
-        store.create_run(run)
-
-        # Convert GRIB → OM
-        param_files = _convert_to_om(grib_path, grib_path.parent, mt, step)
-        if not param_files:
-            log.warning("[migrate] No params extracted from %s", grib_path)
-            continue
-
-        # Reconstruct source URL
-        cache_key = (model, row["init_time"])
-        if cache_key not in url_caches:
-            config = _source_for_model(model)
-            if config:
-                all_steps = [r["step"] for r in rows
-                             if r["model"] == model and r["init_time"] == row["init_time"]]
-                files = config.source.files_for_run(init_time, sorted(set(all_steps)))
-                url_caches[cache_key] = {f.relative_path: f.url for f in files}
-            else:
-                url_caches[cache_key] = {}
-
-        # Match by relative_path (filename portion of grib_path)
-        source_url = url_caches[cache_key].get(grib_path.name, str(grib_path))
-
-        store.register_forecasts(run, step, MemberType(mt), source_url, param_files)
-        store._conn.execute(
-            "DELETE FROM grib_messages WHERE file_path = ?", (str(grib_path),),
-        )
-        store._conn.commit()
-        grib_path.unlink()
-        converted += 1
-        log.info("[migrate] Converted %s (%d params)", grib_path.name, len(param_files))
 
     log.info("[migrate] Done: %d files converted", converted)

@@ -1,6 +1,6 @@
 """Tests for the HTTP API.
 
-Uses real GRIB fixtures through the full stack: API → Reader → eccodes.
+Uses OM fixtures through the full stack: API → Reader → OmFileReader.
 """
 
 from datetime import datetime
@@ -10,21 +10,26 @@ import pytest
 from starlette.testclient import TestClient
 
 from ecmwf_charts.api import make_app
-from ecmwf_charts.ingester import _scan_messages
 from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
+OM_FIXTURE_DIR = FIXTURE_DIR / "om"
 RUN = Run(model="aifs-ens", init_time=datetime(2026, 4, 10, 12))
+STEPS = [0, 6, 12]
 
 
 @pytest.fixture
 def store(tmp_path):
-    s = Store(tmp_path / "test.db", FIXTURE_DIR)
+    s = Store(tmp_path / "test.db", tmp_path / "gribs")
     s.create_run(RUN)
-    for step in [0, 6, 12]:
+    for step in STEPS:
         for mt in [MemberType.CF, MemberType.PF]:
-            grib = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
-            s.register_grib(RUN, step, mt, grib, _scan_messages(grib))
+            for param in ["2d", "2t"]:
+                om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
+                s.register_forecasts(
+                    RUN, step, mt, f"https://test/{mt.value}_{step:03d}",
+                    [(param, om_path)],
+                )
     yield s
     s.close()
 

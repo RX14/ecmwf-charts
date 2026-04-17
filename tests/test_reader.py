@@ -5,165 +5,14 @@ import pytest
 from datetime import datetime
 from pathlib import Path
 
-from ecmwf_charts.ingester import _scan_messages
 from ecmwf_charts.store import Store, Run, MemberType
 from ecmwf_charts.reader import Reader, Trace, ParamData
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
+OM_FIXTURE_DIR = FIXTURE_DIR / "om"
 STEPS = [0, 6, 12]
 PF_MEMBERS = [1, 2, 3]
 LAT, LON = 52.5, 13.5
-
-
-@pytest.fixture
-def store(tmp_path):
-    s = Store(tmp_path / "test.db", tmp_path / "gribs")
-    run = Run("aifs-ens", datetime(2026, 4, 10, 12))
-    s.create_run(run)
-    for step in STEPS:
-        for mt in [MemberType.CF, MemberType.PF]:
-            path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
-            s.register_grib(run, step, mt, path, _scan_messages(path))
-    yield s
-    s.close()
-
-
-@pytest.fixture
-def reader(store):
-    return Reader(store)
-
-
-class TestRead:
-    def test_returns_param_data(self, reader):
-        result = reader.read("2d", LAT, LON)
-        assert isinstance(result, ParamData)
-        assert result.param == "2d"
-
-    def test_unit_conversion(self, reader):
-        result = reader.read("2d", LAT, LON)
-        assert result.unit == "°C"
-        # 2d base is 273.15 K = 0°C, values should be near 0
-        cf = next(t for t in result.traces if t.member_type == "cf")
-        assert all(-5 < v < 5 for v in cf.values)
-
-    def test_no_conversion_for_unknown_param(self, reader):
-        result = reader.read("2t", LAT, LON)
-        assert result.unit == "°C"
-
-    def test_trace_count(self, reader):
-        result = reader.read("2d", LAT, LON)
-        cf_traces = [t for t in result.traces if t.member_type == "cf"]
-        pf_traces = [t for t in result.traces if t.member_type == "pf"]
-        assert len(cf_traces) == 1
-        assert len(pf_traces) == len(PF_MEMBERS)
-
-    def test_steps_on_each_trace(self, reader):
-        result = reader.read("2d", LAT, LON)
-        for trace in result.traces:
-            assert trace.steps == STEPS
-
-    def test_values_length_matches_steps(self, reader):
-        result = reader.read("2d", LAT, LON)
-        for trace in result.traces:
-            assert len(trace.values) == len(trace.steps)
-
-    def test_trace_metadata(self, reader):
-        result = reader.read("2d", LAT, LON)
-        cf = result.traces[0]
-        assert cf.model == "aifs-ens"
-        assert cf.init_time == "2026-04-10T12:00:00"
-
-    def test_pf_members_are_distinct(self, reader):
-        result = reader.read("2d", LAT, LON)
-        pf = [t for t in result.traces if t.member_type == "pf"]
-        members = [t.member for t in pf]
-        assert sorted(members) == PF_MEMBERS
-
-    def test_different_params_give_different_values(self, reader):
-        d2 = reader.read("2d", LAT, LON)
-        t2 = reader.read("2t", LAT, LON)
-        cf_2d = next(t for t in d2.traces if t.member_type == "cf")
-        cf_2t = next(t for t in t2.traces if t.member_type == "cf")
-        # 2t base is 10K higher than 2d, so ~10°C difference
-        assert cf_2t.values[0] > cf_2d.values[0] + 5
-
-
-class TestFcMemberType:
-    """FC (deterministic forecast) files have no ensemble members — same structure as CF."""
-
-    def test_fc_traces_returned(self, tmp_path):
-        store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs-single", datetime(2026, 4, 10, 12))
-        store.create_run(run)
-        for step in STEPS:
-            path = FIXTURE_DIR / f"cf_{step:03d}.grib2"
-            store.register_grib(run, step, MemberType.FC, path, _scan_messages(path))
-        reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
-        assert len(result.traces) == 1
-        assert result.traces[0].member_type == "fc"
-        assert result.traces[0].steps == STEPS
-        store.close()
-
-
-class TestMultipleRuns:
-    def test_multiple_runs_produce_separate_traces(self, store):
-        run2 = Run("ifs", datetime(2026, 4, 10, 12))
-        store.create_run(run2)
-        for step in STEPS:
-            for mt in [MemberType.CF, MemberType.PF]:
-                path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
-                store.register_grib(run2, step, mt, path, _scan_messages(path))
-
-        reader = Reader(store)
-        result = reader.read("2d", LAT, LON)
-        models = set(t.model for t in result.traces)
-        assert models == {"aifs-ens", "ifs"}
-
-    def test_reads_incomplete_runs(self, store):
-        run2 = Run("ifs", datetime(2026, 4, 10, 12))
-        store.create_run(run2)
-        for step in STEPS:
-            path = FIXTURE_DIR / f"cf_{step:03d}.grib2"
-            store.register_grib(run2, step, MemberType.CF, path, _scan_messages(path))
-
-
-class TestSeekCorrectness:
-    """Verify that seek-based extraction matches a full sequential scan."""
-
-    def test_seek_matches_scan(self):
-        path = FIXTURE_DIR / "pf_000.grib2"
-        messages = _scan_messages(path)
-
-        # Full scan: read every message, collect values for 2d
-        import eccodes
-        scan_values = {}
-        with open(path, "rb") as f:
-            while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
-                try:
-                    if eccodes.codes_get(msgid, "shortName") != "2d":
-                        continue
-                    member = eccodes.codes_get(msgid, "number")
-                    val = eccodes.codes_get_double_element(msgid, "values", 0)
-                    scan_values[member] = val
-                finally:
-                    eccodes.codes_release(msgid)
-
-        # Seek-based: use offsets from _scan_messages
-        from ecmwf_charts.reader import _extract_at_offsets
-        seek_msgs = [m for m in messages if m.param == "2d"]
-        seek_values = _extract_at_offsets(str(path), seek_msgs, 0)
-
-        assert scan_values == seek_values
-
-
-class TestLocation:
-    def test_snaps_to_nearest_grid_point(self, reader):
-        result = reader.read("2d", 52.6, 13.4)
-        # Should snap to a grid point near our fixture grid
-        assert 52.0 <= result.lat <= 53.0
-        assert 13.0 <= result.lon <= 14.0
-
 
 ICON_D2_FIXTURE_DIR = FIXTURE_DIR / "icon-d2"
 ICON_D2_UUID = "c6b12daa91ad64045b26c1b6452a2a20"
@@ -215,61 +64,42 @@ class TestUnstructuredGrid:
 
 
 class TestReaderUnstructuredDispatch:
-    """Reader dispatches on gridType. For unstructured grids it uses the
-    shipped clat/clon + KDTree; for regular grids it delegates to eccodes.
-    """
+    """Reader dispatches on model name for grid lookup. For unstructured
+    grids (ICON-D2) it uses shipped clat/clon + KDTree."""
 
-    def _store_with_icon_d2(self, tmp_path):
-        """Build a store populated with a single ICON-D2 forecast file."""
+    def _store_with_icon_d2_om(self, tmp_path):
+        """Build a store with an ICON-D2 OM file converted from the GRIB fixture."""
+        from ecmwf_charts.ingester import _convert_to_om
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = Run("icon-d2", datetime(2026, 4, 13, 0))
         store.create_run(run)
-        path = ICON_D2_FIXTURE_DIR / "fc_2t_000.grib2"
-        store.register_grib(run, 0, MemberType.FC, path, _scan_messages(path))
+        grib = ICON_D2_FIXTURE_DIR / "fc_2t_000.grib2"
+        om_dir = tmp_path / "om"
+        om_dir.mkdir()
+        param_files = _convert_to_om(grib, om_dir, "fc", 0)
+        store.register_forecasts(run, 0, MemberType.FC, "https://test/fc_000", param_files)
         return store, run
 
     def test_reads_unstructured_grid_forecast(self, tmp_path):
-        """End-to-end: given an ICON-D2 forecast on disk, the Reader
-        resolves the cell via KDTree and returns a sensible temperature."""
-        store, run = self._store_with_icon_d2(tmp_path)
+        store, run = self._store_with_icon_d2_om(tmp_path)
         reader = Reader(store)
-        # Berlin is inside the ICON-D2 domain — should give real data.
         result = reader.read("2t", 52.52, 13.40, runs=[run])
         store.close()
 
         assert len(result.traces) == 1
         trace = result.traces[0]
         assert trace.steps == [0]
-        # Surface temp in °C should be plausibly within normal terrestrial range.
         assert -40 < trace.values[0] < 50
 
-    def test_uuid_mismatch_raises(self, tmp_path, monkeypatch):
-        """If the forecast's uuidOfHGrid doesn't match _EXPECTED_GRID_UUID
-        (shipped grid has gone stale) the Reader refuses to guess."""
-        from ecmwf_charts import reader as reader_mod
-        store, run = self._store_with_icon_d2(tmp_path)
-
-        monkeypatch.setitem(
-            reader_mod._EXPECTED_GRID_UUID, "icon-d2", "ffffffff" * 4,
-        )
+    def test_halo_cell_returns_no_traces(self, tmp_path):
+        """Halo cells outside the domain have NaN values. With only
+        one step, the all-NaN trace is filtered out — no data."""
+        store, run = self._store_with_icon_d2_om(tmp_path)
         reader = Reader(store)
-        with pytest.raises(RuntimeError, match="UUID mismatch"):
-            reader.read("2t", 52.52, 13.40, runs=[run])
-        store.close()
-
-    def test_missing_value_cell_returns_nan(self, tmp_path):
-        """Halo cells outside the forecast domain carry the 9999 sentinel.
-        The Reader converts them to NaN rather than returning a lie."""
-        import math
-        store, run = self._store_with_icon_d2(tmp_path)
-        reader = Reader(store)
-        # 62°N over the Norwegian Sea — far outside the ICON-D2 domain;
-        # its nearest mesh cell is in the boundary halo (value 9999).
         result = reader.read("2t", 62.0, 5.0, runs=[run])
         store.close()
 
-        assert len(result.traces) == 1
-        assert math.isnan(result.traces[0].values[0])
+        assert len(result.traces) == 0
 
 
 # -- RegularGrid --
@@ -419,74 +249,87 @@ class TestOmReaderPath:
         # 2t base is 10K higher than 2d → ~10°C difference
         assert cf_2t.values[0] > cf_2d.values[0] + 5
 
-    def test_falls_back_to_grib_when_no_om(self, tmp_path):
-        """Runs with only GRIB data still work via the fallback path."""
+    def test_trace_metadata(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        cf = result.traces[0]
+        assert cf.model == "aifs-ens"
+        assert cf.init_time == "2026-04-10T12:00:00"
+
+    def test_values_length_matches_steps(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON, runs=[run])
+        for trace in result.traces:
+            assert len(trace.values) == len(trace.steps)
+
+    def test_snaps_to_nearest_grid_point(self, om_store):
+        store, run = om_store
+        reader = Reader(store)
+        result = reader.read("2d", 52.6, 13.4, runs=[run])
+        assert abs(result.lat - 52.5) < 0.25
+        assert abs(result.lon - 13.5) < 0.25
+
+
+class TestOmFcMemberType:
+    """FC (deterministic forecast) via OM path."""
+
+    def test_fc_traces_returned(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        run = Run("aifs-single", datetime(2026, 4, 10, 12))
         store.create_run(run)
         for step in STEPS:
-            path = FIXTURE_DIR / f"cf_{step:03d}.grib2"
-            store.register_grib(run, step, MemberType.CF, path, _scan_messages(path))
+            for param in ["2d", "2t"]:
+                om_path = OM_FIXTURE_DIR / f"cf_{param}_{step:03d}.om"
+                store.register_forecasts(
+                    run, step, MemberType.FC, f"https://test/fc_{step:03d}",
+                    [(param, om_path)],
+                )
         reader = Reader(store)
         result = reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
+        assert result.traces[0].member_type == "fc"
         assert result.traces[0].steps == STEPS
         store.close()
 
 
-class TestCrossFormatConsistency:
-    """Read the same location from GRIB and OM fixtures, verify values match.
+class TestOmMultipleRuns:
+    def test_multiple_runs_produce_separate_traces(self, tmp_path):
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run1 = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        run2 = Run("aifs-single", datetime(2026, 4, 10, 12))
+        store.create_run(run1)
+        store.create_run(run2)
+        for run, mt in [(run1, MemberType.CF), (run2, MemberType.FC)]:
+            for step in STEPS:
+                for param in ["2d", "2t"]:
+                    om_path = OM_FIXTURE_DIR / f"cf_{param}_{step:03d}.om"
+                    store.register_forecasts(
+                        run, step, mt, f"https://test/{run.model}/{step}",
+                        [(param, om_path)],
+                    )
+        reader = Reader(store)
+        result = reader.read("2d", LAT, LON)
+        models = set(t.model for t in result.traces)
+        assert models == {"aifs-ens", "aifs-single"}
+        store.close()
 
-    This is the only test that proves the 2D OM array layout [ny, nx, members]
-    agrees with GRIB's flat grid ordering — neither the grid index math test
-    nor the OM reader test can catch a transposed layout on their own.
-    """
-
-    def test_grib_and_om_return_same_values(self, tmp_path):
+    def test_reads_incomplete_runs(self, tmp_path):
+        """A run with only some steps registered still returns those steps."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = Run("aifs-ens", datetime(2026, 4, 10, 12))
         store.create_run(run)
-
-        # Register both formats for the same run
-        for step in STEPS:
-            for mt in [MemberType.CF, MemberType.PF]:
-                grib_path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
-                store.register_grib(run, step, mt, grib_path, _scan_messages(grib_path))
-                for param in ["2d", "2t"]:
-                    om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
-                    store.register_forecasts(
-                        run, step, mt, f"https://test/{mt.value}_{step:03d}",
-                        [(param, om_path)],
-                    )
-
+        # Only register step 0
+        for param in ["2d", "2t"]:
+            om_path = OM_FIXTURE_DIR / f"cf_{param}_000.om"
+            store.register_forecasts(
+                run, 0, MemberType.CF, "https://test/cf_000",
+                [(param, om_path)],
+            )
         reader = Reader(store)
-
-        # OM path takes priority (get_forecasts returns data)
-        om_result = reader.read("2t", LAT, LON, runs=[run])
-
-        # Force GRIB path by using a store with no forecasts
-        grib_store = Store(tmp_path / "grib_only.db", tmp_path / "gribs")
-        grib_store.create_run(run)
-        for step in STEPS:
-            for mt in [MemberType.CF, MemberType.PF]:
-                grib_path = FIXTURE_DIR / f"{mt.value}_{step:03d}.grib2"
-                grib_store.register_grib(run, step, mt, grib_path, _scan_messages(grib_path))
-        grib_reader = Reader(grib_store)
-        grib_result = grib_reader.read("2t", LAT, LON, runs=[run])
-
-        # Both should have the same traces (same members, same steps)
-        assert len(om_result.traces) == len(grib_result.traces)
-
-        # Compare values — OM stores °C directly, GRIB path converts K→°C
-        om_by_key = {(t.member_type, t.member): t for t in om_result.traces}
-        for gt in grib_result.traces:
-            ot = om_by_key[(gt.member_type, gt.member)]
-            assert gt.steps == ot.steps
-            for gv, ov in zip(gt.values, ot.values):
-                assert abs(gv - ov) < 0.1, (
-                    f"Value mismatch for ({gt.member_type}, {gt.member}): "
-                    f"GRIB={gv:.4f} OM={ov:.4f}"
-                )
-
+        result = reader.read("2d", LAT, LON, runs=[run])
+        assert len(result.traces) == 1
+        assert result.traces[0].steps == [0]
         store.close()
-        grib_store.close()
+

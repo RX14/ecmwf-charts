@@ -29,7 +29,7 @@ import numpy as np
 from omfiles import OmFileReader
 from scipy.spatial import cKDTree
 
-from ecmwf_charts.store import ForecastFile, GribMessage, Run, Store
+from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
 
@@ -80,15 +80,11 @@ _MODEL_GRID: dict[str, RegularGrid] = {
 # Models not in _MODEL_GRID use unstructured grids (shipped clat/clon + KDTree).
 
 
-# (offset, scale, unit) — result = (raw + offset) * scale
-CONVERSIONS = {
-    "2t":  (-273.15, 1.0,    "°C"),
-    "2d":  (-273.15, 1.0,    "°C"),
-    "skt": (-273.15, 1.0,    "°C"),
-    "10u": (0.0,     1.0,    "m/s"),
-    "10v": (0.0,     1.0,    "m/s"),
-    "tp":  (0.0,     1000.0, "mm"),
-    "tcc": (0.0,     100.0,  "%"),
+# OM files store meteorological display units — the reader is pass-through.
+PARAM_UNITS = {
+    "2t": "°C", "2d": "°C", "skt": "°C",
+    "10u": "m/s", "10v": "m/s",
+    "tp": "mm", "tcc": "%",
 }
 
 # DWD unstructured-grid halo cells (outside the forecast domain) carry
@@ -164,30 +160,6 @@ def _read_grid_values(grib_path: Path) -> tuple[np.ndarray, str]:
             eccodes.codes_release(msgid)
 
 
-# -- Point extraction --
-
-def _extract_at_offsets(
-    file_path: str, messages: list[GribMessage], grid_index: int,
-) -> dict[int, float]:
-    """Extract one value per member by seeking to known byte offsets.
-
-    Halo cells (DWD unstructured grids) carry MISSING_VALUE — convert to NaN.
-    """
-    values = {}
-    with open(file_path, "rb") as f:
-        for msg in messages:
-            f.seek(msg.offset)
-            msgid = eccodes.codes_grib_new_from_file(f)
-            if msgid is None:
-                continue
-            try:
-                v = eccodes.codes_get_double_element(msgid, "values", grid_index)
-                values[msg.member] = float("nan") if v == MISSING_VALUE else v
-            finally:
-                eccodes.codes_release(msgid)
-    return values
-
-
 # -- Data classes --
 
 @dataclass
@@ -216,14 +188,7 @@ class Reader:
         self._store = store
         self._grids: dict[str, UnstructuredGrid] = {}  # by uuidOfHGrid
 
-    def _get_unstructured(self, model: str, forecast_uuid: str) -> UnstructuredGrid:
-        expected = _EXPECTED_GRID_UUID[model]
-        if forecast_uuid != expected:
-            raise RuntimeError(
-                f"Grid UUID mismatch for model {model}: forecast says "
-                f"{forecast_uuid}, expected {expected}. The shipped "
-                f"grids/{model}/ files need refreshing.",
-            )
+    def _get_unstructured(self, model: str) -> UnstructuredGrid:
         if model not in self._grids:
             grid_dir = _GRIDS_DIR / model
             self._grids[model] = UnstructuredGrid.from_files(
@@ -235,13 +200,12 @@ class Reader:
     def _nearest(
         self, model: str, lat: float, lon: float,
     ) -> tuple[tuple[slice, ...], float, float]:
-        """Point slices from hardcoded grid specs (OM path). No file I/O."""
+        """Point slices from hardcoded grid specs. No file I/O after first call."""
         if model in _MODEL_GRID:
             return _MODEL_GRID[model].nearest(lat, lon)
 
         if model in _EXPECTED_GRID_UUID:
-            grid = self._get_unstructured(model, _EXPECTED_GRID_UUID[model])
-            return grid.nearest(lat, lon)
+            return self._get_unstructured(model).nearest(lat, lon)
 
         raise ValueError(f"Unknown grid for model {model}")
 
@@ -250,7 +214,7 @@ class Reader:
         if runs is None:
             runs = self._store.list_runs()
 
-        _, _, unit = CONVERSIONS.get(param, (0.0, 1.0, ""))
+        unit = PARAM_UNITS.get(param, "")
 
         grid_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
         all_traces = []
@@ -264,6 +228,8 @@ class Reader:
                 continue
 
             for (mt, member_num), step_vals in sorted(member_data.items()):
+                if all(math.isnan(v) for v in step_vals.values()):
+                    continue
                 sorted_steps = sorted(step_vals.keys())
                 all_traces.append(Trace(
                     model=run.model,
@@ -290,23 +256,9 @@ class Reader:
         lon: float,
         grid_cache: dict[str, tuple[tuple[slice, ...], float, float]],
     ) -> tuple[dict[tuple[str, int], dict[int, float]] | None, float, float]:
-        """Read one run. Tries OM path first, falls back to GRIB."""
-        # Try OM path
         forecasts = self._store.get_forecasts(run, param)
-        if forecasts:
-            return self._read_run_om(run, forecasts, lat, lon, grid_cache)
-
-        # Fall back to GRIB path
-        return self._read_run_grib(run, param, lat, lon)
-
-    def _read_run_om(
-        self,
-        run: Run,
-        forecasts: list[ForecastFile],
-        lat: float,
-        lon: float,
-        grid_cache: dict[str, tuple[tuple[slice, ...], float, float]],
-    ) -> tuple[dict[tuple[str, int], dict[int, float]] | None, float, float]:
+        if not forecasts:
+            return None, lat, lon
         if run.model not in grid_cache:
             grid_cache[run.model] = self._nearest(run.model, lat, lon)
         point_slices, actual_lat, actual_lon = grid_cache[run.model]
@@ -323,11 +275,10 @@ class Reader:
             reader.close()
             for m in range(len(data)):
                 val = float(data[m])
-                if not math.isnan(val):
-                    key = (fc.member_type.value, m)
-                    if key not in member_data:
-                        member_data[key] = {}
-                    member_data[key][fc.step] = val
+                key = (fc.member_type.value, m)
+                if key not in member_data:
+                    member_data[key] = {}
+                member_data[key][fc.step] = val
         t_read = time.perf_counter() - t0
 
         log.info(
@@ -337,71 +288,3 @@ class Reader:
         )
         return member_data, actual_lat, actual_lon
 
-    def _read_run_grib(
-        self,
-        run: Run,
-        param: str,
-        lat: float,
-        lon: float,
-    ) -> tuple[dict[tuple[str, int], dict[int, float]] | None, float, float]:
-        t0 = time.perf_counter()
-        file_msgs = self._store.get_files_with_messages(run, param)
-        t_db = time.perf_counter() - t0
-
-        if not file_msgs:
-            return None, lat, lon
-
-        offset, scale, _ = CONVERSIONS.get(param, (0.0, 1.0, ""))
-        n_files = len(file_msgs)
-        n_messages = sum(len(fm.messages) for fm in file_msgs)
-
-        # GRIB path always uses eccodes for grid indexing — the file carries
-        # its own grid metadata, which may differ from the hardcoded spec
-        # (e.g. test fixtures with toy grids).
-        grib_grid_index: tuple[int, float, float] | None = None
-
-        member_data: dict[tuple[str, int], dict[int, float]] = {}
-        t1 = time.perf_counter()
-        for fm in file_msgs:
-            if grib_grid_index is None:
-                grib_grid_index = self._nearest_index_from_grib(
-                    str(fm.file_path), run.model, lat, lon,
-                )
-            grid_idx, actual_lat, actual_lon = grib_grid_index
-            values = _extract_at_offsets(str(fm.file_path), fm.messages, grid_idx)
-
-            for member_num, val in values.items():
-                key = (fm.member_type.value, member_num)
-                if key not in member_data:
-                    member_data[key] = {}
-                member_data[key][fm.step] = (val + offset) * scale
-        t_read = time.perf_counter() - t1
-
-        log.info(
-            "[read] %s %s param=%s: db=%.0fms read=%.0fms "
-            "(%d files, %d messages, %.2fms/msg)",
-            run.model, run.init_time.strftime("%Hz"), param,
-            t_db * 1000, t_read * 1000,
-            n_files, n_messages, t_read * 1000 / n_messages if n_messages else 0,
-        )
-        return member_data, actual_lat, actual_lon
-
-    def _nearest_index_from_grib(
-        self, file_path: str, model: str, lat: float, lon: float,
-    ) -> tuple[int, float, float]:
-        """Grid index from GRIB file metadata via eccodes."""
-        with open(file_path, "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            if msgid is None:
-                raise ValueError(f"No GRIB messages in {file_path}")
-            try:
-                grid_type = eccodes.codes_get(msgid, "gridType")
-                if grid_type == "unstructured_grid":
-                    uuid = eccodes.codes_get(msgid, "uuidOfHGrid")
-                    grid = self._get_unstructured(model, uuid)
-                    slices, actual_lat, actual_lon = grid.nearest(lat, lon)
-                    return slices[0].start, actual_lat, actual_lon
-                n = eccodes.codes_grib_find_nearest(msgid, lat, lon)[0]
-                return n["index"], n["lat"], n["lon"]
-            finally:
-                eccodes.codes_release(msgid)

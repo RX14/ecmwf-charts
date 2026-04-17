@@ -5,7 +5,6 @@ Validate checks OM array shapes for consistency across steps.
 Migrate converts existing GRIB data to OM format.
 """
 
-import shutil
 from datetime import datetime
 from pathlib import Path
 
@@ -13,8 +12,7 @@ import numpy as np
 import pytest
 from omfiles import OmFileWriter
 
-from ecmwf_charts.cli import migrate, rebuild, validate
-from ecmwf_charts.ingester import _scan_messages
+from ecmwf_charts.cli import rebuild, validate
 from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -62,22 +60,6 @@ def _seed_om_icon_d2(store, init_time=datetime(2026, 4, 13, 0)):
         path = run_dir / f"2t_{step:03d}_fc.om"
         _write_om(path, (542040, 1))
     return Run(model="icon-d2", init_time=init_time)
-
-
-def _seed_grib_run(store, model="aifs-ens", init_time=datetime(2026, 4, 10, 12)):
-    """Copy GRIB fixtures and register in grib_messages for migration testing."""
-    run_dir = store.grib_dir / model / init_time.strftime("%Y-%m-%d-%Hz")
-    run_dir.mkdir(parents=True)
-    run = Run(model=model, init_time=init_time)
-    store.create_run(run)
-    for step in [0, 6]:
-        for mt in ["cf", "pf"]:
-            src = FIXTURES / f"{mt}_{step:03d}.grib2"
-            dst = run_dir / f"{mt}_{step:03d}.grib2"
-            shutil.copy(src, dst)
-            messages = _scan_messages(dst)
-            store.register_grib(run, step, MemberType(mt), dst, messages)
-    return run
 
 
 class TestRebuild:
@@ -187,51 +169,3 @@ class TestValidate:
         assert len(forecasts) == 3  # 2 steps × 2 mts - 1 deleted
 
 
-class TestMigrate:
-    def test_converts_gribs_to_om(self, store):
-        run = _seed_grib_run(store)
-        migrate(store)
-        # OM forecasts registered for both params
-        assert len(store.get_forecasts(run, "2t")) > 0
-        assert len(store.get_forecasts(run, "2d")) > 0
-
-    def test_deletes_grib_files(self, store):
-        _seed_grib_run(store)
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
-        grib_files = list(run_dir.glob("*.grib2"))
-        assert len(grib_files) > 0
-
-        migrate(store)
-
-        remaining = list(run_dir.glob("*.grib2"))
-        assert remaining == []
-
-    def test_om_files_created(self, store):
-        _seed_grib_run(store)
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
-
-        migrate(store)
-
-        om_files = list(run_dir.glob("*.om"))
-        assert len(om_files) > 0
-        # Should have files for both params × steps × member_types
-        names = {f.name for f in om_files}
-        assert "2t_000_cf.om" in names
-        assert "2d_006_pf.om" in names
-
-    def test_clears_grib_messages(self, store):
-        _seed_grib_run(store)
-        # Verify grib_messages has data before
-        count = store._conn.execute("SELECT COUNT(*) FROM grib_messages").fetchone()[0]
-        assert count > 0
-
-        migrate(store)
-
-        count = store._conn.execute("SELECT COUNT(*) FROM grib_messages").fetchone()[0]
-        assert count == 0
-
-    def test_noop_when_no_gribs(self, store):
-        """Migrate on a fresh store with no GRIB data does nothing."""
-        migrate(store)
-        # No crash, no forecasts
-        assert store.list_runs() == []

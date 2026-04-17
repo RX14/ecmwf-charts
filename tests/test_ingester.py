@@ -70,29 +70,6 @@ def _drain(ingester):
     ingester._queue.join()
 
 
-class TestScanMessages:
-    def test_cf_fixture(self):
-        """CF fixture has 2 params (2d, 2t), 1 member each."""
-        from ecmwf_charts.ingester import _scan_messages
-        msgs = _scan_messages(FIXTURES / "cf_000.grib2")
-        params = sorted(set(m.param for m in msgs))
-        assert params == ["2d", "2t"]
-        assert all(m.member == 0 for m in msgs)
-        assert all(m.offset >= 0 for m in msgs)
-        # Offsets should be distinct
-        assert len(set(m.offset for m in msgs)) == len(msgs)
-
-    def test_pf_fixture(self):
-        """PF fixture has 2 params × 3 members = 6 messages."""
-        from ecmwf_charts.ingester import _scan_messages
-        msgs = _scan_messages(FIXTURES / "pf_000.grib2")
-        params = sorted(set(m.param for m in msgs))
-        assert params == ["2d", "2t"]
-        members = sorted(set(m.member for m in msgs))
-        assert members == [1, 2, 3]
-        assert len(msgs) == 6  # 2 params × 3 members
-
-
 class TestConvertToOm:
     """Unit tests for _convert_to_om: GRIB → OM file conversion."""
 
