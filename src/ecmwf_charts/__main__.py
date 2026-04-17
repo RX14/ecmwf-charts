@@ -9,6 +9,8 @@ def main():
             app._run_cli(cli.rebuild)
         case ["validate"]:
             app._run_cli(cli.validate)
+        case ["validate", "--fix"]:
+            app._run_cli(lambda store: cli.validate(store, fix=True))
         case ["migrate"]:
             app._run_cli(cli.migrate)
         case _:

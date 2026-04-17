@@ -117,13 +117,15 @@ def rebuild(store: Store):
 
 # -- validate --
 
-def validate(store: Store) -> list[str]:
+def validate(store: Store, fix: bool = False) -> list[str]:
     """Check OM files for shape consistency across steps.
 
     For each run, groups files by (param, member_type) and verifies
-    all steps share the same array shape.
+    all steps share the same array shape. If fix=True, deletes stale
+    forecasts rows whose files are missing on disk.
     """
     errors = []
+    stale_paths = []
     for run in store.list_runs():
         run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
 
@@ -136,6 +138,7 @@ def validate(store: Store) -> list[str]:
                     msg = f"{run_label} {fc.param} {fc.member_type.value} step {fc.step}: file missing"
                     log.warning("[validate] %s", msg)
                     errors.append(msg)
+                    stale_paths.append(str(fc.file_path))
                     continue
                 reader = OmFileReader(str(fc.file_path))
                 by_group.setdefault(key, {})[fc.step] = reader.shape
@@ -151,6 +154,12 @@ def validate(store: Store) -> list[str]:
                     msg = f"{run_label} {param}_{mt} step {step}: shape {shape}"
                     log.warning("[validate] %s", msg)
                     errors.append(msg)
+
+    if fix and stale_paths:
+        for path in stale_paths:
+            store._conn.execute("DELETE FROM forecasts WHERE file_path = ?", (path,))
+        store._conn.commit()
+        log.info("[validate] Deleted %d stale forecast rows", len(stale_paths))
 
     if not errors:
         log.info("[validate] All files valid")

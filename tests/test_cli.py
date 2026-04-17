@@ -168,6 +168,24 @@ class TestValidate:
         errors = validate(store)
         assert any("missing" in e for e in errors)
 
+    def test_fix_deletes_stale_rows(self, store):
+        """validate(fix=True) removes forecasts rows whose files are missing."""
+        run = _seed_om_run(store)
+        rebuild(store)
+        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
+        (run_dir / "2t_006_cf.om").unlink()
+
+        # Before fix: stale row exists
+        forecasts = store.get_forecasts(run, "2t")
+        assert any(f.step == 6 and f.member_type == MemberType.CF for f in forecasts)
+
+        validate(store, fix=True)
+
+        # After fix: stale row gone, others intact
+        forecasts = store.get_forecasts(run, "2t")
+        assert not any(f.step == 6 and f.member_type == MemberType.CF for f in forecasts)
+        assert len(forecasts) == 3  # 2 steps × 2 mts - 1 deleted
+
 
 class TestMigrate:
     def test_converts_gribs_to_om(self, store):
