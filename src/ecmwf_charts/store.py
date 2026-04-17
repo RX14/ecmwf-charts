@@ -140,6 +140,7 @@ class Store:
         ).fetchall()
         for row in rows:
             key = (row["model"], row["init_time"])
+            init_time = datetime.fromisoformat(row["init_time"])
             files = self._conn.execute(
                 "SELECT DISTINCT file_path FROM forecasts WHERE model = ? AND init_time = ?",
                 key,
@@ -154,6 +155,12 @@ class Store:
             self._conn.execute(
                 "DELETE FROM runs WHERE model = ? AND init_time = ?", key,
             )
+            # Clean up empty run directory
+            run_dir = self.grib_dir / row["model"] / f"{init_time:%Y-%m-%d-%Hz}"
+            if run_dir.is_dir() and not any(run_dir.iterdir()):
+                run_dir.rmdir()
+            log.info("[retention] Deleted %s %s (%d files)",
+                     row["model"], row["init_time"], len(files))
         self._conn.commit()
 
     # -- Read side (renderer) --

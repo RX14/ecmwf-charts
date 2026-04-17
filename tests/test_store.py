@@ -98,7 +98,9 @@ class TestRetention:
     def test_deletes_old_runs(self, store):
         run = Run(model="aifs-ens", init_time=datetime(2026, 4, 8, 0))
         store.create_run(run)
-        om_path = store.grib_dir / "old.om"
+        run_dir = store.grib_dir / "aifs-ens" / "2026-04-08-00z"
+        run_dir.mkdir(parents=True)
+        om_path = run_dir / "2t_000_cf.om"
         om_path.write_bytes(b"fake om")
         store.register_forecasts(
             run, 0, MemberType.CF, "https://test/cf_000",
@@ -109,6 +111,7 @@ class TestRetention:
 
         assert store.list_runs() == []
         assert not om_path.exists()
+        assert not run_dir.exists()
 
     def test_keeps_recent_runs(self, store):
         store.create_run(make_run())
