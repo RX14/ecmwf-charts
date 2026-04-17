@@ -46,8 +46,8 @@ function deaccumulate(values: number[]): number[] {
 function precipRate(values: number[], steps: number[]): number[] {
   const deacc = deaccumulate(values)
   return deacc.map((v, i) => {
-    const dt = i === 0 ? (steps[0] || 1) : (steps[i] - steps[i - 1])
-    return dt > 0 ? v / dt : 0
+    const dt = i === 0 ? steps[0] : steps[i] - steps[i - 1]
+    return dt > 0 ? v / dt : 0  // step 0 at hour 0: dt=0, rate=0 (no interval)
   })
 }
 
