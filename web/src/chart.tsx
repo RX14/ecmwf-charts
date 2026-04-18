@@ -31,10 +31,44 @@ for (let i = 0; i < 256; i++) {
   PLASMA[i * 3 + 2] = PLASMA_CTRL[lo][2] * (1 - f) + PLASMA_CTRL[hi][2] * f
 }
 
-// Density → color/alpha: alpha ramps fast (gamma 0.5), hue ramps slow (gamma 1.5)
-// so edges are visibly cool, body stays cool-to-mid, peak gets the full warm shift.
+// Density → color/alpha: alpha ramps fast (gamma 0.5), hue compensated (gamma 0.65)
+// to counteract alpha-over-white compression at the low end
 const ALPHA_GAMMA = 0.5
-const HUE_GAMMA = 1.0
+const HUE_GAMMA = 0.65
+
+/** Write a plasma-colored pixel into an RGBA buffer at the given index.
+ *  d is density in [0, 1]. */
+function plasmaPixel(buf: Uint8ClampedArray, idx: number, d: number) {
+  const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
+  const cOff = huePos * 3
+  buf[idx]     = PLASMA[cOff]
+  buf[idx + 1] = PLASMA[cOff + 1]
+  buf[idx + 2] = PLASMA[cOff + 2]
+  buf[idx + 3] = Math.min(Math.round(Math.pow(d, ALPHA_GAMMA) * 255), 255)
+}
+
+export function DensityScale() {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const w = 200, h = 10
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d')!
+    const img = ctx.createImageData(w, h)
+    for (let x = 0; x < w; x++) {
+      const d = x / (w - 1)
+      for (let y = 0; y < h; y++) plasmaPixel(img.data, (y * w + x) * 4, d)
+    }
+    ctx.putImageData(img, 0, 0)
+    for (let pct = 20; pct < 100; pct += 20) {
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'
+      ctx.fillRect(Math.round((pct / 100) * (w - 1)), 0, 1, h)
+    }
+  }, [])
+  return <canvas ref={canvasRef} style={{ width: 120, height: 8, borderRadius: 2 }} />
+}
 
 const LAT = 52.5257
 const LON = 13.5697
@@ -451,14 +485,7 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
     for (let cy = 0; cy < nYBins; cy++) {
       const d = col[cy] * invMax
       if (d === 0) continue
-      const alpha = Math.min(Math.pow(d, ALPHA_GAMMA) * 255, 255)
-      const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
-      const cOff = huePos * 3
-      const idx = (cy * nXPixels + px) * 4
-      buf[idx]     = PLASMA[cOff]
-      buf[idx + 1] = PLASMA[cOff + 1]
-      buf[idx + 2] = PLASMA[cOff + 2]
-      buf[idx + 3] = alpha
+      plasmaPixel(buf, (cy * nXPixels + px) * 4, d)
     }
   }
 
@@ -685,15 +712,8 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const pixels = img.data
 
   for (let i = 0; i < nX * nY; i++) {
-    const d = buf[i]
-    if (d === 0) continue
-    const idx = i * 4
-    const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
-    const cOff = huePos * 3
-    pixels[idx]     = PLASMA[cOff]
-    pixels[idx + 1] = PLASMA[cOff + 1]
-    pixels[idx + 2] = PLASMA[cOff + 2]
-    pixels[idx + 3] = Math.min(Math.round(Math.pow(d, ALPHA_GAMMA) * 255), 255)
+    if (buf[i] === 0) continue
+    plasmaPixel(pixels, i * 4, buf[i])
   }
 
   ctx.putImageData(img, dataLeft, gridY)
@@ -786,13 +806,7 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: P
   for (let i = 0; i < nX * nY; i++) {
     const d = buf[i] + fcBuf[i]
     if (d === 0) continue
-    const idx = i * 4
-    const huePos = Math.min(Math.floor(Math.pow(d, HUE_GAMMA) * 255), 255)
-    const cOff = huePos * 3
-    pixels[idx]     = PLASMA[cOff]
-    pixels[idx + 1] = PLASMA[cOff + 1]
-    pixels[idx + 2] = PLASMA[cOff + 2]
-    pixels[idx + 3] = Math.min(Math.round(Math.pow(d, ALPHA_GAMMA) * 255), 255)
+    plasmaPixel(pixels, i * 4, d)
   }
 
   ctx.putImageData(img, dataLeft, gridY)

@@ -1,7 +1,7 @@
 import { useReducer, useEffect, useRef, useState, useCallback } from 'react'
 import { createRoot } from 'react-dom/client'
 import * as L from 'leaflet'
-import { Chart } from './chart.js'
+import { Chart, DensityScale } from './chart.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS } from './types.js'
 import type { WindUnit } from './types.js'
 import type { RunInfo, ParamData } from './types.js'
@@ -355,7 +355,10 @@ function App() {
       </main>
 
       <footer className="chart-footer">
-        <span />{/* left slot, reserved */}
+        {(paramConfig.chartType === 'meteogram' || paramConfig.chartType === 'precip' ||
+          (paramConfig.chartType === 'plume' && state.shading !== 'off')) ? (
+          <DensityScale />
+        ) : <span />}
         <div className="footer-center">
           <select
             className="label-select"
