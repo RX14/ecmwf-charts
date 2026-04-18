@@ -1219,12 +1219,15 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         precipStripH = (fcN ? 4 : 0) + ensN
       }
       // Invisible series on strip grids for x-axis range + axisPointer snapping
-      if (allData['10u'] && allData['10v']) {
-        const ws = deriveWindSpeed(allData, 'km/h')
-        series.push(...invisibleSeries(ws).map(s => ({ ...s, xAxisIndex: 1, yAxisIndex: 1, silent: false })))
-      }
-      if (allData['tp']) {
-        series.push(...invisibleSeries(allData['tp']).map(s => ({ ...s, xAxisIndex: 2, yAxisIndex: 2, silent: false })))
+      for (const src of [allData, compareAllData]) {
+        if (!src) continue
+        if (src['10u'] && src['10v']) {
+          const ws = deriveWindSpeed(src, 'km/h')
+          series.push(...invisibleSeries(ws).map(s => ({ ...s, xAxisIndex: 1, yAxisIndex: 1, silent: false })))
+        }
+        if (src['tp']) {
+          series.push(...invisibleSeries(src['tp']).map(s => ({ ...s, xAxisIndex: 2, yAxisIndex: 2, silent: false })))
+        }
       }
     }
     const setOptStart = performance.now()
