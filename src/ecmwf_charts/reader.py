@@ -308,43 +308,58 @@ class Reader:
 
         stop_event = asyncio.Event()
 
+        models_str = ",".join(r.model for r in runs)
+        params_str = ",".join(params)
+        log.info("[stream] started %s params=%s at (%.2f,%.2f) — %d expected",
+                 models_str, params_str, actual_lat, actual_lon, len(expected_keys))
+
         async def _points():
             sent: set[tuple[str, int, str, str]] = set()
-            while sent != expected_keys and not stop_event.is_set():
-                found_new = False
-                for run in runs:
-                    point_slices = grid_cache[run.model][0]
-                    for param in params:
-                        for fc in self._store.get_forecasts(run, param):
-                            key = (run.model, fc.step, fc.member_type.value, param)
-                            if key in sent:
-                                continue
-                            if not fc.file_path.exists():
-                                log.warning("[stream] %s %s: missing %s, skipping",
-                                            run.model, run.init_time.strftime("%Hz"),
-                                            fc.file_path.name)
+            n_files = 0
+            t0 = time.perf_counter()
+            try:
+                while sent != expected_keys and not stop_event.is_set():
+                    found_new = False
+                    for run in runs:
+                        point_slices = grid_cache[run.model][0]
+                        for param in params:
+                            for fc in self._store.get_forecasts(run, param):
+                                key = (run.model, fc.step, fc.member_type.value, param)
+                                if key in sent:
+                                    continue
+                                if not fc.file_path.exists():
+                                    log.warning("[stream] %s %s: missing %s, skipping",
+                                                run.model, run.init_time.strftime("%Hz"),
+                                                fc.file_path.name)
+                                    sent.add(key)
+                                    found_new = True
+                                    continue
+                                if stop_event.is_set():
+                                    return
+                                reader = OmFileReader(str(fc.file_path))
+                                data = np.array(reader[(*point_slices, slice(None))]).flatten()
+                                reader.close()
+                                n_files += 1
+                                values = [None if math.isnan(float(v)) else float(v) for v in data]
+                                yield StepResult(
+                                    model=run.model,
+                                    step=fc.step,
+                                    member_type=fc.member_type.value,
+                                    param=param,
+                                    values=values,
+                                )
                                 sent.add(key)
                                 found_new = True
-                                continue
-                            if stop_event.is_set():
-                                return
-                            reader = OmFileReader(str(fc.file_path))
-                            data = np.array(reader[(*point_slices, slice(None))]).flatten()
-                            reader.close()
-                            values = [None if math.isnan(float(v)) else float(v) for v in data]
-                            yield StepResult(
-                                model=run.model,
-                                step=fc.step,
-                                member_type=fc.member_type.value,
-                                param=param,
-                                values=values,
-                            )
-                            sent.add(key)
-                            found_new = True
-                if sent == expected_keys:
-                    break
-                if not found_new:
-                    await asyncio.sleep(1)
+                    if sent == expected_keys:
+                        break
+                    if not found_new:
+                        await asyncio.sleep(1)
+            finally:
+                elapsed = time.perf_counter() - t0
+                status = "done" if sent == expected_keys else "stopped"
+                log.info("[stream] %s %s params=%s: %s in %.1fs (%d/%d files)",
+                         models_str, params_str, status, elapsed,
+                         n_files, len(expected_keys))
 
         return StreamResult(
             lat=actual_lat,
