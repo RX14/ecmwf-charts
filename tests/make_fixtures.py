@@ -147,13 +147,16 @@ def main():
 
                 om_path = om_dir / f"{mt}_{param}_{step:03d}.om"
                 writer = OmFileWriter(str(om_path))
-                child = writer.write_array(
+                data_var = writer.write_array(
                     arr, chunks=[8, 8, n_members],
                     scale_factor=OM_SF, add_offset=0.0,
                     compression="pfor_delta_2d",
                     name="data",
                 )
-                writer.close(child)
+                grid_var = writer.write_scalar("ecmwf_0.25_180", name="grid")
+                unit_var = writer.write_scalar("°C", name="unit")
+                root = writer.write_group("root", children=[data_var, grid_var, unit_var])
+                writer.close(root)
             print(f"wrote {mt}_{step:03d} om files ({om_path.stat().st_size} bytes each)")
 
 

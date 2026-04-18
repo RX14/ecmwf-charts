@@ -7,6 +7,7 @@ import pytest
 from datetime import datetime
 from pathlib import Path
 
+from omfiles import OmFileReader
 from ecmwf_charts.store import Store, Run, MemberType
 from ecmwf_charts.reader import Reader, Trace, ParamData, StepResult, StreamResult
 
@@ -112,14 +113,14 @@ class TestRegularGrid:
     """Verify the hardcoded grid index math matches eccodes find_nearest."""
 
     def test_first_grid_point(self):
-        from ecmwf_charts.reader import GRID_0_25
+        from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
         slices, lat, lon = GRID_0_25.nearest(90.0, 180.0)
         assert slices == (slice(0, 1), slice(0, 1))
         assert lat == 90.0
         assert lon == 180.0
 
     def test_known_location_berlin(self):
-        from ecmwf_charts.reader import GRID_0_25
+        from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
         slices, lat, lon = GRID_0_25.nearest(52.52, 13.40)
         assert abs(lat - 52.5) < 0.25
         assert abs(lon - 13.5) < 0.25
@@ -131,7 +132,7 @@ class TestRegularGrid:
     def test_matches_eccodes_find_nearest(self):
         """The hardcoded math must agree with eccodes on real GRIB data."""
         import eccodes
-        from ecmwf_charts.reader import GRID_0_25
+        from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
         grib_path = FIXTURE_DIR / "cf_000.grib2"
         with open(grib_path, "rb") as f:
             msgid = eccodes.codes_grib_new_from_file(f)
@@ -146,17 +147,58 @@ class TestRegularGrid:
                 eccodes.codes_release(msgid)
 
     def test_clamps_to_bounds(self):
-        from ecmwf_charts.reader import GRID_0_25
+        from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
         _, lat, _ = GRID_0_25.nearest(-90.0, 0.0)
         assert lat == -90.0
         _, lat, _ = GRID_0_25.nearest(90.0, 0.0)
         assert lat == 90.0
 
     def test_wraps_longitude(self):
-        from ecmwf_charts.reader import GRID_0_25
+        from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
         s1, _, _ = GRID_0_25.nearest(0.0, 180.0)
         s2, _, _ = GRID_0_25.nearest(0.0, -180.0)
         assert s1 == s2  # 180° and -180° are the same column
+
+    def test_different_lon0_gives_different_column(self):
+        """lon0=180 and lon0=0 grids map the same point to different columns."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        grid_180 = GRID_REGISTRY["ecmwf_0.25_180"]
+        grid_0 = GRID_REGISTRY["ecmwf_0.25_0"]
+        s180, _, _ = grid_180.nearest(52.5, 13.5)
+        s0, _, _ = grid_0.nearest(52.5, 13.5)
+        # Same row (latitude), different column (longitude origin differs)
+        assert s180[0] == s0[0]  # same lat → same row
+        assert s180[1] != s0[1]  # different lon0 → different col
+
+
+# -- OM metadata --
+
+class TestOmGridAndData:
+    def test_reads_grid_from_new_format(self):
+        from ecmwf_charts.reader import _om_grid_and_data
+        reader = OmFileReader(str(OM_FIXTURE_DIR / "cf_2t_000.om"))
+        grid_id, data_var = _om_grid_and_data(reader, "aifs")
+        assert grid_id == "ecmwf_0.25_180"
+        assert data_var.shape == (721, 1440, 1)
+        reader.close()
+
+    def test_falls_back_on_old_format(self, tmp_path):
+        """Old OM files without grid scalar fall back to model default."""
+        from ecmwf_charts.reader import _om_grid_and_data
+        from omfiles import OmFileWriter
+        # Write old-style OM file (bare array, no group)
+        arr = np.zeros((3, 3, 1), dtype=np.float32)
+        om_path = tmp_path / "old.om"
+        writer = OmFileWriter(str(om_path))
+        child = writer.write_array(arr, chunks=[3, 3, 1], scale_factor=1.0,
+                                   add_offset=0.0, name="data")
+        writer.close(child)
+
+        reader = OmFileReader(str(om_path))
+        grid_id, data_var = _om_grid_and_data(reader, "aifs")
+        assert grid_id == "ecmwf_0.25_180"  # model default
+        assert data_var.shape == (3, 3, 1)  # root is the data
+        reader.close()
 
 
 # -- Helpers --
@@ -227,8 +269,7 @@ class TestOmReaderPath:
     @pytest.mark.asyncio
     async def test_no_conversion_applied(self, om_store):
         """OM values are already in display units — Reader must not re-convert."""
-        from omfiles import OmFileReader
-        from ecmwf_charts.reader import GRID_0_25
+        from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
 
         store, run = om_store
         reader = Reader(store)
@@ -239,7 +280,8 @@ class TestOmReaderPath:
         slices, _, _ = GRID_0_25.nearest(LAT, LON)
         om_path = OM_FIXTURE_DIR / "cf_2t_000.om"
         raw = OmFileReader(str(om_path))
-        raw_val = float(np.array(raw[(*slices, slice(None))]).flatten()[0])
+        data = raw.get_child_by_name("data")
+        raw_val = float(np.array(data[(*slices, slice(None))]).flatten()[0])
         raw.close()
 
         # Reader should return the raw value — no CONVERSIONS applied

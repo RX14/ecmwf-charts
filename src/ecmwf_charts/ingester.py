@@ -25,7 +25,7 @@ import numpy as np
 from httpx_retries import Retry, RetryTransport
 from omfiles import OmFileWriter
 
-from ecmwf_charts.reader import GRID_0_25, _EXPECTED_GRID_UUID, _MODEL_GRID
+from ecmwf_charts.reader import GRID_REGISTRY, _UNSTRUCTURED_GRIDS
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
 
@@ -73,6 +73,16 @@ _UNIT_SCALE_FACTOR: dict[str, float] = {
     "%":          1.0,     # 1%
 }
 
+# GRIB unit → display unit string stored in the OM file.
+_DISPLAY_UNIT: dict[str, str] = {
+    "K":          "°C",
+    "m":          "mm",
+    "(0 - 1)":    "%",
+    "m s**-1":    "m/s",
+    "kg m**-2":   "mm",
+    "%":          "%",
+}
+
 
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str, step: int,
@@ -81,9 +91,9 @@ def _convert_to_om(
 
     Returns [(param, om_path), ...] for registration.
     """
-    # {param: (scale_factor, {member: converted_values})}
-    param_members: dict[str, tuple[float, dict[int, np.ndarray]]] = {}
-    grid_checked = False
+    # {param: (scale_factor, display_unit, {member: converted_values})}
+    param_members: dict[str, tuple[float, str, dict[int, np.ndarray]]] = {}
+    grid_id: str | None = None
 
     with open(grib_path, "rb") as f:
         while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
@@ -95,9 +105,8 @@ def _convert_to_om(
                     raise ValueError(
                         f"Unknown GRIB unit '{units}' for param {param} in {grib_path}"
                     )
-                if not grid_checked:
-                    _assert_grid(msgid)
-                    grid_checked = True
+                if grid_id is None:
+                    grid_id = _identify_grid(msgid)
                 try:
                     member = eccodes.codes_get(msgid, "number")
                 except eccodes.KeyValueNotFoundError:
@@ -109,20 +118,19 @@ def _convert_to_om(
                 vals[vals == 9999.0] = np.nan
                 vals = (vals + add) * mul
                 if param not in param_members:
-                    param_members[param] = (_UNIT_SCALE_FACTOR[units], {})
-                param_members[param][1][member] = vals
+                    param_members[param] = (_UNIT_SCALE_FACTOR[units], _DISPLAY_UNIT[units], {})
+                param_members[param][2][member] = vals
             finally:
                 eccodes.codes_release(msgid)
 
     result = []
-    for param, (sf, members) in param_members.items():
+    for param, (sf, display_unit, members) in param_members.items():
         sorted_keys = sorted(members.keys())
         n_members = len(sorted_keys)
         n_grid = next(iter(members.values())).shape[0]
 
-        if n_grid in (g.ni * g.nj for g in _MODEL_GRID.values()):
-            # Regular grid → 3D [ny, nx, n_members]
-            grid = next(g for g in _MODEL_GRID.values() if g.ni * g.nj == n_grid)
+        if grid_id in GRID_REGISTRY:
+            grid = GRID_REGISTRY[grid_id]
             arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
             for i, m in enumerate(sorted_keys):
                 arr[:, :, i] = members[m].reshape(grid.nj, grid.ni)
@@ -136,26 +144,28 @@ def _convert_to_om(
 
         om_path = out_dir / f"{param}_{step:03d}_{member_type}.om"
         writer = OmFileWriter(str(om_path))
-        child = writer.write_array(
+        data_var = writer.write_array(
             arr, chunks=chunks,
             scale_factor=sf, add_offset=0.0,
             compression="pfor_delta_2d",
             name="data",
         )
-        writer.close(child)
+        grid_var = writer.write_scalar(grid_id, name="grid")
+        unit_var = writer.write_scalar(display_unit, name="unit")
+        root = writer.write_group("root", children=[data_var, grid_var, unit_var])
+        writer.close(root)
         result.append((param, om_path))
 
     return result
 
 
-def _assert_grid(msgid) -> None:
-    """Verify the GRIB's grid matches the hardcoded spec. Raises on mismatch."""
+def _identify_grid(msgid) -> str:
+    """Identify the GRIB's grid and return its registry ID. Raises on unknown grid."""
     grid_type = eccodes.codes_get(msgid, "gridType")
     if grid_type == "unstructured_grid":
         uuid = eccodes.codes_get(msgid, "uuidOfHGrid")
-        for model, expected in _EXPECTED_GRID_UUID.items():
-            if uuid == expected:
-                return
+        if uuid in _UNSTRUCTURED_GRIDS:
+            return uuid
         raise ValueError(f"Unknown unstructured grid UUID: {uuid}")
 
     ni = eccodes.codes_get(msgid, "Ni")
@@ -164,11 +174,11 @@ def _assert_grid(msgid) -> None:
     lon0 = eccodes.codes_get(msgid, "longitudeOfFirstGridPointInDegrees")
     dlat = eccodes.codes_get(msgid, "jDirectionIncrementInDegrees")
     dlon = eccodes.codes_get(msgid, "iDirectionIncrementInDegrees")
-    for grid in _MODEL_GRID.values():
+    for grid_id, grid in GRID_REGISTRY.items():
         if (ni == grid.ni and nj == grid.nj
                 and lat0 == grid.lat0 and lon0 == grid.lon0
                 and dlat == grid.dlat and dlon == grid.dlon):
-            return
+            return grid_id
     raise ValueError(
         f"Unknown grid: Ni={ni}, Nj={nj}, lat0={lat0}, lon0={lon0}, "
         f"dlat={dlat}, dlon={dlon}, gridType={grid_type}"

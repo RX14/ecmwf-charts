@@ -94,8 +94,20 @@ class TestConvertToOm:
         result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
+        data = reader.get_child_by_name("data")
         # PF fixture: 3 members → n_members = 3 (0-indexed)
-        assert reader.shape == (721, 1440, 3)
+        assert data.shape == (721, 1440, 3)
+        reader.close()
+
+    def test_om_metadata_written(self, tmp_path):
+        """OM files should contain grid ID and display unit as scalars."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        om_path = next(path for p, path in result if p == "2t")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("grid").read_scalar() == "ecmwf_0.25_180"
+        assert reader.get_child_by_name("unit").read_scalar() == "°C"
         reader.close()
 
     def test_unit_conversion_applied(self, tmp_path):
@@ -106,8 +118,8 @@ class TestConvertToOm:
         result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
-        # Read a single cell — should be in °C range, not Kelvin
-        val = float(np.array(reader[0:1, 0:1, 0:1]).flatten()[0])
+        data = reader.get_child_by_name("data")
+        val = float(np.array(data[0:1, 0:1, 0:1]).flatten()[0])
         reader.close()
         assert -50 < val < 60  # °C range, not 200-300 K range
 
@@ -127,29 +139,29 @@ class TestConvertToOm:
         result = _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
-        assert reader.shape == (721, 1440, 3)  # 4 members - 1 control = 3
+        data = reader.get_child_by_name("data")
+        assert data.shape == (721, 1440, 3)  # 4 members - 1 control = 3
         reader.close()
 
 
-class TestAssertGrid:
-    """_assert_grid validates that GRIB grid params match hardcoded specs."""
+class TestIdentifyGrid:
+    """_identify_grid returns a grid ID for known grids, raises on unknown."""
 
-    def test_known_regular_grid_passes(self):
-        """The test fixtures use the 0.25° grid — should pass silently."""
+    def test_known_regular_grid_returns_id(self):
+        """The test fixtures use the 0.25° lon0=180 grid."""
         import eccodes
-        from ecmwf_charts.ingester import _assert_grid
+        from ecmwf_charts.ingester import _identify_grid
         with open(FIXTURES / "cf_000.grib2", "rb") as f:
             msgid = eccodes.codes_grib_new_from_file(f)
             try:
-                _assert_grid(msgid)  # should not raise
+                assert _identify_grid(msgid) == "ecmwf_0.25_180"
             finally:
                 eccodes.codes_release(msgid)
 
     def test_unknown_grid_raises(self, tmp_path):
         """A GRIB with unexpected grid dimensions should raise."""
         import eccodes
-        from ecmwf_charts.ingester import _assert_grid
-        # Create a tiny GRIB with non-standard grid
+        from ecmwf_charts.ingester import _identify_grid
         path = tmp_path / "weird.grib2"
         msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
         eccodes.codes_set(msgid, "Ni", 10)
@@ -163,7 +175,7 @@ class TestAssertGrid:
             msgid = eccodes.codes_grib_new_from_file(f)
             try:
                 with pytest.raises(ValueError, match="Unknown grid"):
-                    _assert_grid(msgid)
+                    _identify_grid(msgid)
             finally:
                 eccodes.codes_release(msgid)
 

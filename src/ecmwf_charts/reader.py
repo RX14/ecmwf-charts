@@ -26,13 +26,6 @@ from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
 
-# Expected uuidOfHGrid for each model's shipped grid files. Refresh these
-# alongside the clat/clon GRIBs if DWD ever publishes a new mesh (once
-# every few years). A mismatch against a forecast's uuidOfHGrid raises.
-_EXPECTED_GRID_UUID = {
-    "icon-d2": "c6b12daa91ad64045b26c1b6452a2a20",
-}
-
 log = logging.getLogger(__name__)
 
 
@@ -62,14 +55,23 @@ class RegularGrid:
         return (slice(row, row + 1), slice(col, col + 1)), actual_lat, actual_lon
 
 
-GRID_0_25 = RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25)
-
-_MODEL_GRID: dict[str, RegularGrid] = {
-    "ifs": GRID_0_25,
-    "aifs": GRID_0_25,
+GRID_REGISTRY: dict[str, RegularGrid] = {
+    "ecmwf_0.25_180": RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
+    "ecmwf_0.25_0":   RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0, dlat=0.25, dlon=0.25),
 }
 
-# Models not in _MODEL_GRID use unstructured grids (shipped clat/clon + KDTree).
+# Grid ID for shipped unstructured grids (uuid → model directory name).
+# The grid files live at grids/{model}/clat.grib2 and clon.grib2.
+_UNSTRUCTURED_GRIDS: dict[str, str] = {
+    "c6b12daa91ad64045b26c1b6452a2a20": "icon-d2",
+}
+
+# Fallback for old OM files without a grid scalar
+_MODEL_DEFAULT_GRID: dict[str, str] = {
+    "ifs": "ecmwf_0.25_180",
+    "aifs": "ecmwf_0.25_180",
+    "icon-d2": "c6b12daa91ad64045b26c1b6452a2a20",
+}
 
 
 # OM files store meteorological display units — the reader is pass-through.
@@ -196,33 +198,44 @@ class StreamResult:
         self._stop_event.set()
 
 
+def _om_grid_and_data(reader: OmFileReader, model: str) -> tuple[str, OmFileReader]:
+    """Extract grid ID and data variable from an OM file.
+
+    New files have a root group with 'grid' scalar and 'data' array children.
+    Old files have the data array as root — fall back to model default grid.
+    """
+    try:
+        grid_id = reader.get_child_by_name("grid").read_scalar()
+        data_var = reader.get_child_by_name("data")
+    except ValueError:
+        if model not in _MODEL_DEFAULT_GRID:
+            raise ValueError(f"No grid metadata and no default for model {model}")
+        grid_id = _MODEL_DEFAULT_GRID[model]
+        data_var = reader  # root is the data array
+    return grid_id, data_var
+
+
 # -- Reader --
 
 class Reader:
     def __init__(self, store: Store):
         self._store = store
-        self._grids: dict[str, UnstructuredGrid] = {}  # by uuidOfHGrid
+        # Unified grid cache: grid_id → grid object (.nearest method).
+        # Regular grids are pre-populated; unstructured grids loaded lazily.
+        self._grids: dict[str, RegularGrid | UnstructuredGrid] = dict(GRID_REGISTRY)
 
-    def _get_unstructured(self, model: str) -> UnstructuredGrid:
-        if model not in self._grids:
-            grid_dir = _GRIDS_DIR / model
-            self._grids[model] = UnstructuredGrid.from_files(
+    def _resolve_grid(self, grid_id: str) -> RegularGrid | UnstructuredGrid:
+        """Look up or lazily load a grid by ID."""
+        if grid_id not in self._grids:
+            if grid_id not in _UNSTRUCTURED_GRIDS:
+                raise ValueError(f"Unknown grid: {grid_id}")
+            model_dir = _UNSTRUCTURED_GRIDS[grid_id]
+            grid_dir = _GRIDS_DIR / model_dir
+            self._grids[grid_id] = UnstructuredGrid.from_files(
                 grid_dir / "clat.grib2",
                 grid_dir / "clon.grib2",
             )
-        return self._grids[model]
-
-    def _nearest(
-        self, model: str, lat: float, lon: float,
-    ) -> tuple[tuple[slice, ...], float, float]:
-        """Point slices from hardcoded grid specs. No file I/O after first call."""
-        if model in _MODEL_GRID:
-            return _MODEL_GRID[model].nearest(lat, lon)
-
-        if model in _EXPECTED_GRID_UUID:
-            return self._get_unstructured(model).nearest(lat, lon)
-
-        raise ValueError(f"Unknown grid for model {model}")
+        return self._grids[grid_id]
 
     async def read(self, param: str, lat: float, lon: float, runs: list[Run] | None = None) -> ParamData:
         """Read all traces for a param at a location across the given runs."""
@@ -272,25 +285,24 @@ class Reader:
         runs: list[Run],
     ) -> StreamResult:
         """Stream point data incrementally, polling for new steps until done."""
-        # Compute grid points and metadata (no I/O for regular grids)
-        grid_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
+        # Precompute expected set and default grid for initial metadata
+        nearest_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
         actual_lat, actual_lon = lat, lon
         expected: dict[str, ModelExpected] = {}
 
         for run in runs:
-            if run.model not in grid_cache:
-                try:
-                    grid_cache[run.model] = self._nearest(run.model, lat, lon)
-                except ValueError:
+            if run.model not in expected:
+                if run.model not in _MODEL_DEFAULT_GRID:
                     log.warning("[stream] Unknown grid for model %s, skipping", run.model)
                     continue
-                _, actual_lat, actual_lon = grid_cache[run.model]
-            if run.model not in expected:
+                default_grid = _MODEL_DEFAULT_GRID[run.model]
+                nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
+                _, actual_lat, actual_lon = nearest_cache[default_grid]
                 steps, member_types = expected_for_model(run.model, run.init_time.hour)
                 expected[run.model] = ModelExpected(steps=steps, member_types=member_types)
 
         # Filter runs to only those with known grids
-        runs = [r for r in runs if r.model in grid_cache]
+        runs = [r for r in runs if r.model in expected]
 
         units = {p: PARAM_UNITS.get(p, "") for p in params}
         expected_keys = {
@@ -334,9 +346,12 @@ class Reader:
                             sent.add(key)
                             found_new = True
                             continue
-                        point_slices = grid_cache[run.model][0]
                         reader = OmFileReader(str(fc.file_path))
-                        data = np.array(reader[(*point_slices, slice(None))]).flatten()
+                        grid_id, data_var = _om_grid_and_data(reader, run.model)
+                        if grid_id not in nearest_cache:
+                            nearest_cache[grid_id] = self._resolve_grid(grid_id).nearest(lat, lon)
+                        point_slices = nearest_cache[grid_id][0]
+                        data = np.array(data_var[(*point_slices, slice(None))]).flatten()
                         reader.close()
                         n_files += 1
                         values = [None if math.isnan(float(v)) else float(v) for v in data]
