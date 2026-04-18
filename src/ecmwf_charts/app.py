@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 API_PORT = 8000
 
 
+
 async def main():
     logging.basicConfig(
         level=logging.INFO,
@@ -48,7 +49,7 @@ async def main():
     _build_frontend()
     app = make_app(store)
     server = uvicorn.Server(uvicorn.Config(
-        app, host="0.0.0.0", port=API_PORT, log_level="info",
+        app, host="0.0.0.0", port=API_PORT, log_level="info", access_log=False,
     ))
 
     log.info("Starting ecmwf-charts (API on :%d)", API_PORT)

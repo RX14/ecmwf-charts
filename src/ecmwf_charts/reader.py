@@ -323,8 +323,8 @@ class Reader:
 
         models_str = ",".join(r.model for r in runs)
         params_str = ",".join(params)
-        log.info("[stream] started %s params=%s at (%.2f,%.2f) — %d expected",
-                 models_str, params_str, actual_lat, actual_lon, len(expected_keys))
+        log.info("[stream] started %s params=%s — %d expected",
+                 models_str, params_str, len(expected_keys))
 
         async def _points():
             sent: set[tuple[str, int, str, str]] = set()

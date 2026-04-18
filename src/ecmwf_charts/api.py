@@ -7,6 +7,8 @@ Endpoints:
 """
 
 import json
+import logging
+import time
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
@@ -18,9 +20,46 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ecmwf_charts.reader import Reader
 from ecmwf_charts.store import Run, Store
+
+_log = logging.getLogger(__name__)
+
+
+class _AccessLogMiddleware:
+    """Log requests with method, path (no query string), status, and duration."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        t0 = time.perf_counter()
+        status = 0
+
+        async def send_wrapper(message):
+            nonlocal status
+            if message["type"] == "http.response.start":
+                status = message["status"]
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+        elapsed = time.perf_counter() - t0
+        method = scope["method"]
+        path = scope["path"]
+        qs = scope.get("query_string", b"").decode()
+        if qs:
+            from urllib.parse import parse_qs, urlencode
+            params = parse_qs(qs, keep_blank_values=True)
+            for key in ("lat", "lon"):
+                params.pop(key, None)
+            qs = urlencode(params, doseq=True)
+        url = f"{path}?{qs}" if qs else path
+        _log.info("%s %s %d %.3fs", method, url, status, elapsed)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -99,5 +138,6 @@ def make_app(store: Store) -> Starlette:
         ],
         middleware=[
             Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"]),
+            Middleware(_AccessLogMiddleware),
         ],
     )
