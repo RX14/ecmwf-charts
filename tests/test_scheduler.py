@@ -10,14 +10,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from ecmwf_charts.scheduler import (
+from ecmwf_charts.products import (
     AIFS_ENS,
     ProductConfig,
-    Scheduler,
+    configs_for_model,
     deadline_for,
+    expected_for_model,
     next_scheduled,
     startup_init_time,
 )
+from ecmwf_charts.scheduler import Scheduler
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import Run
 
@@ -288,6 +290,40 @@ class TestStepsFor:
         config = make_config(steps={0: [0, 6, 12], 6: [0, 6]})
         assert config.steps_for(0) == [0, 6, 12]
         assert config.steps_for(6) == [0, 6]
+
+
+class TestExpectedForModel:
+    """expected_for_model unions steps and member_types across all configs
+    that share a model identifier."""
+
+    def test_single_config_model(self):
+        steps, mts = expected_for_model("aifs-ens", 12)
+        assert steps == list(range(0, 366, 6))
+        assert mts == ["cf", "pf"]
+
+    def test_multi_config_model_unions_member_types(self):
+        """IFS has ifs-ens (ef) and ifs-single (fc) — both model='ifs'."""
+        steps, mts = expected_for_model("ifs", 12)
+        assert "ef" in mts
+        assert "fc" in mts
+
+    def test_multi_config_model_unions_steps(self):
+        """ICON-D2 single and ens share the same steps, but the union
+        should still work if they ever diverge."""
+        steps, mts = expected_for_model("icon-d2", 12)
+        assert steps == list(range(0, 49))
+        assert sorted(mts) == ["fc", "pf"]
+
+    def test_hour_dependent_steps(self):
+        """IFS 06z has shorter step list than 00z."""
+        steps_00, _ = expected_for_model("ifs", 0)
+        steps_06, _ = expected_for_model("ifs", 6)
+        assert len(steps_00) > len(steps_06)
+
+    def test_configs_for_model(self):
+        assert len(configs_for_model("ifs")) == 2
+        assert len(configs_for_model("aifs-ens")) == 1
+        assert len(configs_for_model("nonexistent")) == 0
 
 
 class TestChase:

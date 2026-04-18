@@ -16,7 +16,8 @@ import uvicorn
 
 from ecmwf_charts.api import make_app
 from ecmwf_charts.ingester import Ingester
-from ecmwf_charts.scheduler import ALL_CONFIGS, Scheduler
+from ecmwf_charts.products import ALL_CONFIGS
+from ecmwf_charts.scheduler import Scheduler
 from ecmwf_charts.store import Store
 
 log = logging.getLogger(__name__)

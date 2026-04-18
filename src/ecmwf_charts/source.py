@@ -337,7 +337,7 @@ class DwdSource:
         params: list[str],
     ):
         self._endpoint = endpoint
-        self._member_type = member_type
+        self.member_types = [member_type]
         self._params = params
 
     def files_for_run(
@@ -354,9 +354,9 @@ class DwdSource:
             for param in self._params:
                 files.append(RemoteFile(
                     url=self._forecast_url(init_time, step, param),
-                    relative_path=f"{self._member_type}_{param}_{step:03d}.grib2",
+                    relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
                     step=step,
-                    member_type=self._member_type,
+                    member_type=self.member_types[0],
                 ))
         return files
 

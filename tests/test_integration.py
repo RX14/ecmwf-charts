@@ -18,7 +18,8 @@ import pytest
 
 from ecmwf_charts.ingester import Ingester
 from ecmwf_charts.reader import Reader
-from ecmwf_charts.scheduler import ProductConfig, Scheduler
+from ecmwf_charts.products import ProductConfig
+from ecmwf_charts.scheduler import Scheduler
 from ecmwf_charts.source import DwdSource, RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
 
