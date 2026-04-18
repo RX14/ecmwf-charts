@@ -770,6 +770,26 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
 
   ctx.putImageData(img, dataLeft, gridY)
 
+  // Draw FC as two black lines (2t and 2d) on top of density
+  const fcPairs = pairs.filter(p => p.temp.member_type === 'fc')
+  for (const { temp, dew } of fcPairs) {
+    const tInit = new Date(temp.init_time + 'Z').getTime()
+    const toY = (v: number) => gridY + (yMax - v) / (yMax - yMin) * gridH
+
+    for (const { trace, label } of [{ trace: temp, label: '2t' }, { trace: dew, label: '2d' }]) {
+      ctx.beginPath()
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.2)'
+      ctx.lineWidth = 0.5
+      let started = false
+      for (let i = 0; i < trace.steps.length; i++) {
+        const x = chart.convertToPixel('grid', [tInit + trace.steps[i] * 3600_000, 0])[0]
+        const y = toY(trace.values[i])
+        if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    }
+  }
+
   const t1 = performance.now()
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
