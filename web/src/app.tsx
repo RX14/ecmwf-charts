@@ -4,7 +4,7 @@ import * as L from 'leaflet'
 import { Chart, DensityScale } from './chart.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS } from './types.js'
 import type { WindUnit, PrecipMode } from './types.js'
-import type { RunInfo, ParamData } from './types.js'
+import type { RunInfo, ParamData, Trace } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
 const DEFAULT_LAT = 52.5257
@@ -273,19 +273,27 @@ function App() {
     // Accumulator: param → traceKey → {steps, values}
     const accum = new Map<string, Map<string, { steps: number[]; values: number[] }>>()
     const units = new Map<string, string>()
+    // Init metadata: model → {init_time, steps} for axis anchoring
+    const modelMeta = new Map<string, { init_time: string; steps: number[] }>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
 
     function flush(done: boolean) {
       const data: Record<string, ParamData> = {}
       for (const [param, traces] of accum) {
-        data[param] = {
-          param, unit: units.get(param) ?? '', lat, lon,
-          traces: [...traces.entries()].map(([key, tv]) => {
-            const [model, member_type, member] = key.split(':')
-            return { model, init_time: state.initTime, member_type, member: parseInt(member), ...tv }
-          }),
+        const traceList: Trace[] = [...traces.entries()].map(([key, tv]) => {
+          const [model, member_type, member] = key.split(':')
+          return { model, init_time: state.initTime, member_type, member: parseInt(member), ...tv }
+        })
+        // Anchor traces from init metadata — define full x-axis range
+        for (const [model, meta] of modelMeta) {
+          traceList.push({
+            model, init_time: meta.init_time, member_type: '_anchor', member: 0,
+            steps: [meta.steps[0] ?? 0, meta.steps[meta.steps.length - 1] ?? 0],
+            values: [0, 0],
+          })
         }
+        data[param] = { param, unit: units.get(param) ?? '', lat, lon, traces: traceList }
       }
       dispatch({ type: 'DATA_LOADED', data })
       if (done) dispatch({ type: 'FETCH_DONE' })
@@ -300,6 +308,11 @@ function App() {
         units.set(p, info.unit)
         if (!accum.has(p)) accum.set(p, new Map())
       }
+      for (const [m, info] of Object.entries(payload.models as Record<string, { init_time: string; steps: number[] }>)) {
+        modelMeta.set(m, info)
+      }
+      // Flush immediately so chart gets axis range from anchor traces
+      flush(false)
     })
 
     let idleTimer: ReturnType<typeof setTimeout> | undefined

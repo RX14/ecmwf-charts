@@ -1137,7 +1137,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     // For wind chart, derive speed from u/v components
     const chartData = isWind ? deriveWindSpeed(allData, windUnit) : data
 
-    // Compute x extent for night bands
+    // Compute x extent from all traces including anchors
     let xMin = Infinity, xMax = -Infinity
     const traceSets = [chartData.traces]
     if (compareData) traceSets.push(compareData.traces)
@@ -1162,6 +1162,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     // Invisible compare series for axis scaling when toggling
     if (compareData && !isMeteogram) {
       series.push(...invisibleSeries(compareData, precipTransform))
+    }
+
+    // Anchor series for full x-axis range (from SSE init metadata)
+    const anchorTraces = chartData.traces.filter(t => t.member_type === '_anchor')
+    if (anchorTraces.length) {
+      series.push(...invisibleSeries({ ...chartData, traces: anchorTraces }))
     }
 
     // Invisible series for night shading
