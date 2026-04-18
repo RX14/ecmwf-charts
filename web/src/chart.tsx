@@ -1191,15 +1191,16 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
 
     // Invisible series for night shading
     if (nights.length) {
-      series.push({
-        type: 'line',
-        data: [],
-        markArea: {
-          silent: true,
-          itemStyle: { color: 'rgba(0, 0, 50, 0.05)' },
-          data: nights.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
-        },
-      } as echarts.SeriesOption)
+      const nightMarkArea = {
+        silent: true,
+        itemStyle: { color: 'rgba(0, 0, 50, 0.05)' },
+        data: nights.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
+      }
+      series.push({ type: 'line', data: [], markArea: nightMarkArea } as echarts.SeriesOption)
+      if (isMeteogram) {
+        series.push({ type: 'line', data: [], xAxisIndex: 1, yAxisIndex: 1, markArea: nightMarkArea } as echarts.SeriesOption)
+        series.push({ type: 'line', data: [], xAxisIndex: 2, yAxisIndex: 2, markArea: nightMarkArea } as echarts.SeriesOption)
+      }
     }
 
     // Meteogram multi-grid: compute strip heights from trace counts
@@ -1226,16 +1227,14 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         series.push(...invisibleSeries(allData['tp']).map(s => ({ ...s, xAxisIndex: 2, yAxisIndex: 2, silent: false })))
       }
     }
-    const STRIP_GAP = 4
-
     const setOptStart = performance.now()
     chartRef.current.setOption({
       animation: false,
       useUTC: false,
       backgroundColor: 'transparent',
       grid: isMeteogram ? [
-        { left: 25, right: 20, top: 10, bottom: windStripH + STRIP_GAP + precipStripH + STRIP_GAP + 30 },
-        { left: 25, right: 20, height: windStripH, bottom: precipStripH + STRIP_GAP + 30 },
+        { left: 25, right: 20, top: 10, bottom: windStripH + precipStripH + 30 },
+        { left: 25, right: 20, height: windStripH, bottom: precipStripH + 30 },
         { left: 25, right: 20, height: precipStripH, bottom: 30 },
       ] : { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
       xAxis: isMeteogram ? [
