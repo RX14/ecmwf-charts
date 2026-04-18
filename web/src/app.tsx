@@ -62,6 +62,7 @@ type Action =
   | { type: 'CLEAR_PREV' }
   | { type: 'FETCH_START' }
   | { type: 'DATA_LOADED'; data: Record<string, ParamData> }
+  | { type: 'FETCH_DONE' }
   | { type: 'ERROR'; error: string }
 
 function reducer(state: State, action: Action): State {
@@ -112,7 +113,9 @@ function reducer(state: State, action: Action): State {
     case 'FETCH_START':
       return { ...state, loading: true, error: null }
     case 'DATA_LOADED':
-      return { ...state, data: action.data, loading: false }
+      return { ...state, data: action.data }
+    case 'FETCH_DONE':
+      return { ...state, loading: false }
     case 'ERROR':
       return { ...state, loading: false, error: action.error }
   }
@@ -242,7 +245,6 @@ function App() {
     lat: url.lat ?? DEFAULT_LAT, lon: url.lon ?? DEFAULT_LON,
     data: null, prev: null, loading: true, error: null,
   })
-  const abortRef = useRef<AbortController | null>(null)
 
   const refreshRuns = useCallback(() => {
     fetch(`${API}/runs`)
@@ -258,29 +260,85 @@ function App() {
     if (state.data) return
     dispatch({ type: 'FETCH_START' })
 
-    abortRef.current?.abort()
-    const controller = new AbortController()
-    abortRef.current = controller
     const group = groupForLabel(state.model)
     const params = paramsToFetch(state.param)
 
-    ;(async () => {
+    const url = new URL(`${API}/stream`, location.origin)
+    for (const m of group.apiModels) url.searchParams.append('model', m)
+    for (const p of params) url.searchParams.append('param', p)
+    url.searchParams.set('init_time', state.initTime)
+    url.searchParams.set('lat', String(state.lat))
+    url.searchParams.set('lon', String(state.lon))
+
+    // Accumulator: param → traceKey → {steps, values}
+    const accum = new Map<string, Map<string, { steps: number[]; values: number[] }>>()
+    const units = new Map<string, string>()
+    let lat = state.lat, lon = state.lon
+    let lastFlush = 0
+
+    function flush(done: boolean) {
       const data: Record<string, ParamData> = {}
-      for (const p of params) {
-        const q = new URLSearchParams({
-          model: group.apiModels.join(','),
-          init_time: state.initTime,
-          param: p, lat: String(state.lat), lon: String(state.lon),
-        })
-        const r = await fetch(`${API}/traces?${q}`, { signal: controller.signal })
-        data[p] = await r.json()
+      for (const [param, traces] of accum) {
+        data[param] = {
+          param, unit: units.get(param) ?? '', lat, lon,
+          traces: [...traces.entries()].map(([key, tv]) => {
+            const [model, member_type, member] = key.split(':')
+            return { model, init_time: state.initTime, member_type, member: parseInt(member), ...tv }
+          }),
+        }
       }
       dispatch({ type: 'DATA_LOADED', data })
-    })().catch(e => {
-      if ((e as Error).name !== 'AbortError') dispatch({ type: 'ERROR', error: String(e) })
+      if (done) dispatch({ type: 'FETCH_DONE' })
+    }
+
+    const es = new EventSource(url.toString())
+
+    es.addEventListener('init', (e) => {
+      const payload = JSON.parse(e.data)
+      lat = payload.lat; lon = payload.lon
+      for (const [p, info] of Object.entries(payload.params as Record<string, { unit: string }>)) {
+        units.set(p, info.unit)
+        if (!accum.has(p)) accum.set(p, new Map())
+      }
     })
 
-    return () => controller.abort()
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+
+    es.addEventListener('step', (e) => {
+      const { model, step, member_type, param, values: vals } = JSON.parse(e.data) as {
+        model: string; step: number; member_type: string; param: string; values: (number | null)[]
+      }
+      if (!accum.has(param)) accum.set(param, new Map())
+      const traces = accum.get(param)!
+      for (let m = 0; m < vals.length; m++) {
+        if (vals[m] === null) continue
+        const key = `${model}:${member_type}:${m}`
+        if (!traces.has(key)) traces.set(key, { steps: [], values: [] })
+        const tv = traces.get(key)!
+        tv.steps.push(step)
+        tv.values.push(vals[m]!)
+      }
+
+      const now = performance.now()
+      if (now - lastFlush > 200) { lastFlush = now; flush(false) }
+
+      // Catch trailing data if no more events arrive (e.g. done never sent)
+      clearTimeout(idleTimer)
+      idleTimer = setTimeout(() => flush(false), 200)
+    })
+
+    es.addEventListener('done', () => {
+      flush(true)
+      es.close()
+    })
+
+    es.addEventListener('error', () => {
+      // Connection closed — flush whatever we have
+      if (accum.size > 0) flush(false)
+      es.close()
+    })
+
+    return () => { clearTimeout(idleTimer); es.close() }
   }, [state.model, state.initTime, state.param, state.lat, state.lon])
 
   // Sync state to URL
