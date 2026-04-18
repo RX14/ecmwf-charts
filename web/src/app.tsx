@@ -61,8 +61,7 @@ type Action =
   | { type: 'TOGGLE_PREV' }
   | { type: 'CLEAR_PREV' }
   | { type: 'FETCH_START' }
-  | { type: 'DATA_LOADED'; data: Record<string, ParamData> }
-  | { type: 'FETCH_DONE' }
+  | { type: 'STREAM_DATA'; label: string; initTime: string; data: Record<string, ParamData>; done: boolean }
   | { type: 'ERROR'; error: string }
 
 function reducer(state: State, action: Action): State {
@@ -112,10 +111,17 @@ function reducer(state: State, action: Action): State {
       return { ...state, prev: null }
     case 'FETCH_START':
       return { ...state, loading: true, error: null }
-    case 'DATA_LOADED':
-      return { ...state, data: action.data }
-    case 'FETCH_DONE':
-      return { ...state, loading: false }
+    case 'STREAM_DATA': {
+      const isCurrent = action.label === state.model && action.initTime === state.initTime
+      const isPrev = state.prev && action.label === state.prev.model && action.initTime === state.prev.initTime
+      if (isCurrent) {
+        return { ...state, data: action.data, ...(action.done ? { loading: false } : {}) }
+      }
+      if (isPrev) {
+        return { ...state, prev: { ...state.prev!, data: action.data } }
+      }
+      return state
+    }
     case 'ERROR':
       return { ...state, loading: false, error: action.error }
   }
@@ -255,10 +261,34 @@ function App() {
 
   useEffect(() => { refreshRuns() }, [refreshRuns])
 
+  // Active streams keyed by "label:initTime" — max 2 (current + prev)
+  const streamsRef = useRef<Map<string, EventSource>>(new Map())
+
+  // Close all streams on unmount
+  useEffect(() => () => {
+    for (const es of streamsRef.current.values()) es.close()
+  }, [])
+
   useEffect(() => {
     if (!state.model || !state.initTime || !state.param) return
-    if (state.data) return
+
+    const currentKey = `${state.model}:${state.initTime}`
+    const prevKey = state.prev ? `${state.prev.model}:${state.prev.initTime}` : null
+
+    // Close orphaned streams (neither current nor prev)
+    for (const [key, es] of streamsRef.current) {
+      if (key !== currentKey && key !== prevKey) {
+        es.close()
+        streamsRef.current.delete(key)
+      }
+    }
+
+    // Don't start a new stream if data exists or stream already running
+    if (state.data || streamsRef.current.has(currentKey)) return
     dispatch({ type: 'FETCH_START' })
+
+    const streamLabel = state.model
+    const streamInitTime = state.initTime
 
     const group = groupForLabel(state.model)
     const params = paramsToFetch(state.param)
@@ -270,22 +300,23 @@ function App() {
     url.searchParams.set('lat', String(state.lat))
     url.searchParams.set('lon', String(state.lon))
 
-    // Accumulator: param → traceKey → {steps, values}
     const accum = new Map<string, Map<string, { steps: number[]; values: number[] }>>()
     const units = new Map<string, string>()
-    // Init metadata: model → {init_time, steps} for axis anchoring
     const modelMeta = new Map<string, { init_time: string; steps: number[] }>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
+    let idleTimer: ReturnType<typeof setTimeout> | undefined
+
+    const es = new EventSource(url.toString())
+    streamsRef.current.set(currentKey, es)
 
     function flush(done: boolean) {
       const data: Record<string, ParamData> = {}
       for (const [param, traces] of accum) {
         const traceList: Trace[] = [...traces.entries()].map(([key, tv]) => {
           const [model, member_type, member] = key.split(':')
-          return { model, init_time: state.initTime, member_type, member: parseInt(member), ...tv }
+          return { model, init_time: streamInitTime, member_type, member: parseInt(member), ...tv }
         })
-        // Anchor traces from init metadata — define full x-axis range
         for (const [model, meta] of modelMeta) {
           traceList.push({
             model, init_time: meta.init_time, member_type: '_anchor', member: 0,
@@ -295,11 +326,8 @@ function App() {
         }
         data[param] = { param, unit: units.get(param) ?? '', lat, lon, traces: traceList }
       }
-      dispatch({ type: 'DATA_LOADED', data })
-      if (done) dispatch({ type: 'FETCH_DONE' })
+      dispatch({ type: 'STREAM_DATA', label: streamLabel, initTime: streamInitTime, data, done })
     }
-
-    const es = new EventSource(url.toString())
 
     es.addEventListener('init', (e) => {
       const payload = JSON.parse(e.data)
@@ -311,11 +339,8 @@ function App() {
       for (const [m, info] of Object.entries(payload.models as Record<string, { init_time: string; steps: number[] }>)) {
         modelMeta.set(m, info)
       }
-      // Flush immediately so chart gets axis range from anchor traces
       flush(false)
     })
-
-    let idleTimer: ReturnType<typeof setTimeout> | undefined
 
     es.addEventListener('step', (e) => {
       const { model, step, member_type, param, values: vals } = JSON.parse(e.data) as {
@@ -335,23 +360,23 @@ function App() {
       const now = performance.now()
       if (now - lastFlush > 200) { lastFlush = now; flush(false) }
 
-      // Catch trailing data if no more events arrive (e.g. done never sent)
       clearTimeout(idleTimer)
       idleTimer = setTimeout(() => flush(false), 200)
     })
 
     es.addEventListener('done', () => {
+      clearTimeout(idleTimer)
       flush(true)
       es.close()
+      streamsRef.current.delete(currentKey)
     })
 
     es.addEventListener('error', () => {
-      // Connection closed — flush whatever we have
+      clearTimeout(idleTimer)
       if (accum.size > 0) flush(false)
       es.close()
+      streamsRef.current.delete(currentKey)
     })
-
-    return () => { clearTimeout(idleTimer); es.close() }
   }, [state.model, state.initTime, state.param, state.lat, state.lon])
 
   // Sync state to URL
