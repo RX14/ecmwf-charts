@@ -31,10 +31,10 @@ def _source_for_model(model: str):
     return None
 
 
-def _scan_runs(grib_dir: Path) -> list[tuple[str, Path, datetime]]:
+def _scan_runs(data_dir: Path) -> list[tuple[str, Path, datetime]]:
     """Discover (model, run_dir, init_time) tuples, newest first."""
     runs = []
-    for model_dir in sorted(grib_dir.iterdir()):
+    for model_dir in sorted(data_dir.iterdir()):
         if not model_dir.is_dir():
             continue
         for run_dir in model_dir.iterdir():
@@ -67,10 +67,10 @@ def rebuild(store: Store):
     """Rebuild the DB index by scanning .om files on disk.
 
     Path convention:
-        {grib_dir}/{model}/{yyyy-mm-dd-hhz}/{param}_{step:03d}_{mt}.om
+        {data_dir}/{model}/{yyyy-mm-dd-hhz}/{param}_{step:03d}_{mt}.om
     """
     count = 0
-    for model, run_dir, init_time in _scan_runs(store.grib_dir):
+    for model, run_dir, init_time in _scan_runs(store.data_dir):
         run = Run(model=model, init_time=init_time)
         store.create_run(run)
 

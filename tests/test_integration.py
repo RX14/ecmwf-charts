@@ -137,7 +137,7 @@ async def test_full_pipeline_happy_path(tmp_path):
     assert len(forecasts_2d) == 4
 
     # -- OM files on disk, GRIB files deleted --
-    run_dir = store.grib_dir / "test-model" / "2026-04-10-00z"
+    run_dir = store.data_dir / "test-model" / "2026-04-10-00z"
     for mt in ["cf", "pf"]:
         for step in [0, 6]:
             assert (run_dir / f"2t_{step:03d}_{mt}.om").exists()
@@ -290,9 +290,9 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
     assert forecasts[0].step == 0
     assert forecasts[0].member_type == MemberType.FC
     assert forecasts[0].file_path == (
-        store.grib_dir / "icon-d2" / "2026-04-13-00z" / "2t_000_fc.om"
+        store.data_dir / "icon-d2" / "2026-04-13-00z" / "2t_000_fc.om"
     )
-    assert not (store.grib_dir / "icon-d2" / "2026-04-13-00z" / "fc_2t_000.grib2").exists()
+    assert not (store.data_dir / "icon-d2" / "2026-04-13-00z" / "fc_2t_000.grib2").exists()
 
     # -- Reader: extracts a plausible temperature for Berlin via the KDTree --
     reader = Reader(store)

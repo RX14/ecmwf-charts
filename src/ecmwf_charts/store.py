@@ -55,10 +55,10 @@ class ForecastFile:
 
 
 class Store:
-    def __init__(self, db_path: str | Path, grib_dir: str | Path):
+    def __init__(self, db_path: str | Path, data_dir: str | Path):
         self.db_path = Path(db_path)
-        self.grib_dir = Path(grib_dir)
-        self.grib_dir.mkdir(parents=True, exist_ok=True)
+        self.data_dir = Path(data_dir)
+        self.data_dir.mkdir(parents=True, exist_ok=True)
         self._local = threading.local()
         conn = self._conn
         conn.execute("PRAGMA journal_mode=WAL")

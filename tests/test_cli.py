@@ -41,7 +41,7 @@ def _write_om(path: Path, shape: tuple, sf: float = 20.0):
 
 def _seed_om_run(store, model="aifs", init_time=datetime(2026, 4, 10, 12)):
     """Create OM files in the expected layout for rebuild to find."""
-    run_dir = store.grib_dir / model / init_time.strftime("%Y-%m-%d-%Hz")
+    run_dir = store.data_dir / model / init_time.strftime("%Y-%m-%d-%Hz")
     run_dir.mkdir(parents=True)
     for step in [0, 6]:
         for mt in ["cf", "pf"]:
@@ -54,7 +54,7 @@ def _seed_om_run(store, model="aifs", init_time=datetime(2026, 4, 10, 12)):
 
 def _seed_om_icon_d2(store, init_time=datetime(2026, 4, 13, 0)):
     """Create ICON-D2 style OM files (flat [n_cells, n_members])."""
-    run_dir = store.grib_dir / "icon-d2" / init_time.strftime("%Y-%m-%d-%Hz")
+    run_dir = store.data_dir / "icon-d2" / init_time.strftime("%Y-%m-%d-%Hz")
     run_dir.mkdir(parents=True)
     for step in [0, 1]:
         path = run_dir / f"2t_{step:03d}_fc.om"
@@ -88,7 +88,7 @@ class TestRebuild:
         assert {f.step for f in forecasts} == {0, 1}
 
     def test_both_styles_coexist(self, store):
-        """A grib_dir with both ECMWF and ICON-D2 directories indexes both."""
+        """A data_dir with both ECMWF and ICON-D2 directories indexes both."""
         ecmwf_run = _seed_om_run(store)
         dwd_run = _seed_om_icon_d2(store)
         rebuild(store)
@@ -98,7 +98,7 @@ class TestRebuild:
     def test_skips_unrecognised_files(self, store):
         run = _seed_om_run(store)
         # Add some junk
-        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
+        run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "README.txt").write_text("not om")
         (run_dir / "weird.om").write_text("bad name")
         rebuild(store)
@@ -116,7 +116,7 @@ class TestValidate:
     def test_detects_shape_mismatch(self, store):
         run = _seed_om_run(store)
         # Overwrite step 6 cf 2t with a different shape
-        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
+        run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         _write_om(run_dir / "2t_006_cf.om", (721, 1440, 2))  # 2 members instead of 1
         rebuild(store)
         errors = validate(store)
@@ -131,7 +131,7 @@ class TestValidate:
     def test_groups_by_param_independently(self, store):
         """2t and 2d files are validated independently — a shape difference
         between params is not an error, only within the same param."""
-        run_dir = store.grib_dir / "icon-d2" / "2026-04-13-00z"
+        run_dir = store.data_dir / "icon-d2" / "2026-04-13-00z"
         run_dir.mkdir(parents=True)
         # 2t: shape (100, 1), 2d: shape (200, 1) — different but both consistent
         for step in [0, 1]:
@@ -145,7 +145,7 @@ class TestValidate:
         _seed_om_run(store)
         rebuild(store)
         # Delete a file after registration
-        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
+        run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "2t_006_cf.om").unlink()
         errors = validate(store)
         assert any("missing" in e for e in errors)
@@ -154,7 +154,7 @@ class TestValidate:
         """validate(fix=True) removes forecasts rows whose files are missing."""
         run = _seed_om_run(store)
         rebuild(store)
-        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
+        run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "2t_006_cf.om").unlink()
 
         # Before fix: stale row exists

@@ -237,7 +237,7 @@ class Ingester:
             log.debug("[%s] Already registered, skipping %s", job.run.model, job.file.relative_path)
             return
 
-        target = _target_path(self.store.grib_dir, job.run, job.file)
+        target = _target_path(self.store.data_dir, job.run, job.file)
         target.parent.mkdir(parents=True, exist_ok=True)
 
         for attempt in range(1, self.MAX_RETRIES + 1):
@@ -274,10 +274,10 @@ class Ingester:
         log.info("[%s] Ingested %s (%d om files)", job.run.model, job.file.relative_path, len(param_files))
 
 
-def _target_path(grib_dir: Path, run: Run, file: RemoteFile) -> Path:
+def _target_path(data_dir: Path, run: Run, file: RemoteFile) -> Path:
     init = run.init_time
     return (
-        grib_dir
+        data_dir
         / run.model
         / f"{init:%Y-%m-%d-%Hz}"
         / file.relative_path

@@ -186,7 +186,7 @@ class TestIngester:
         assert forecasts_2t[0].file_path.exists()
 
         # Source GRIB should be deleted after conversion
-        grib_target = store.grib_dir / "aifs" / "2026-04-10-12z" / "cf_024.grib2"
+        grib_target = store.data_dir / "aifs" / "2026-04-10-12z" / "cf_024.grib2"
         assert not grib_target.exists()
 
     def test_file_path_convention(self, store, ingester):
@@ -197,7 +197,7 @@ class TestIngester:
         _drain(ingester)
 
         forecasts = store.get_forecasts(run, "2t")
-        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
+        run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         assert forecasts[0].file_path == run_dir / "2t_006_pf.om"
 
     def test_skips_already_registered_url(self, store, ingester):
@@ -243,7 +243,7 @@ class TestIngester:
         http_arg, file_arg, target_arg = call_args.args
         assert file_arg.step == 24
         assert file_arg.member_type == "cf"
-        expected = store.grib_dir / "aifs" / "2026-04-10-12z" / "cf_024.grib2"
+        expected = store.data_dir / "aifs" / "2026-04-10-12z" / "cf_024.grib2"
         assert target_arg == expected
 
     def test_multiple_jobs_processed(self, store, ingester):
@@ -395,7 +395,7 @@ class TestIngester:
         run = make_run()
         store.create_run(run)
 
-        target = store.grib_dir / "aifs" / "2026-04-10-12z" / "cf_000.grib2"
+        target = store.data_dir / "aifs" / "2026-04-10-12z" / "cf_000.grib2"
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(b"partial garbage from a crash")
         assert target.exists()

@@ -98,7 +98,7 @@ class TestRetention:
     def test_deletes_old_runs(self, store):
         run = Run(model="aifs", init_time=datetime(2026, 4, 8, 0))
         store.create_run(run)
-        run_dir = store.grib_dir / "aifs" / "2026-04-08-00z"
+        run_dir = store.data_dir / "aifs" / "2026-04-08-00z"
         run_dir.mkdir(parents=True)
         om_path = run_dir / "2t_000_cf.om"
         om_path.write_bytes(b"fake om")
@@ -119,7 +119,7 @@ class TestRetention:
         run = Run(model="aifs", init_time=datetime(2026, 4, 8, 0))
         store.create_run(run)
         # File lives under old directory name
-        old_run_dir = store.grib_dir / "aifs-ens" / "2026-04-08-00z"
+        old_run_dir = store.data_dir / "aifs-ens" / "2026-04-08-00z"
         old_run_dir.mkdir(parents=True)
         om_path = old_run_dir / "2t_000_cf.om"
         om_path.write_bytes(b"fake om")

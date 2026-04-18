@@ -33,7 +33,7 @@ async def main():
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     data_dir = _data_dir()
-    store = Store(data_dir / "index.db", data_dir / "grib")
+    store = Store(data_dir / "index.db", data_dir)
     scheduler_http = httpx.AsyncClient(
         limits=httpx.Limits(max_connections=1),
         timeout=10,
@@ -107,7 +107,7 @@ def _run_cli(fn):
         datefmt="%H:%M:%S",
     )
     data_dir = _data_dir()
-    store = Store(data_dir / "index.db", data_dir / "grib")
+    store = Store(data_dir / "index.db", data_dir)
     try:
         fn(store)
     finally:
