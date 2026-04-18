@@ -125,8 +125,8 @@ function scaleColor(value: number, scale: [number, number, number, number][]): [
   return [last[1], last[2], last[3], 255]
 }
 
-const LAT = 52.5257
-const LON = 13.5697
+const LAT = 52.515
+const LON = 13.564
 
 function deaccumulate(values: number[]): number[] {
   return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))

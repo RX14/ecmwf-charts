@@ -7,8 +7,8 @@ import type { WindUnit, PrecipMode } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
-const DEFAULT_LAT = 52.5257
-const DEFAULT_LON = 13.5697
+const DEFAULT_LAT = 52.515
+const DEFAULT_LON = 13.564
 
 const MULTI_PARAMS: Record<string, string[]> = {
   meteogram: ['2t', '2d', '10u', '10v', 'tp', 'tcc'],
