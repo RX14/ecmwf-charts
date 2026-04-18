@@ -114,21 +114,22 @@ def _convert_to_om(
 
     result = []
     for param, (sf, members) in param_members.items():
-        n_members = max(members.keys()) + 1
+        sorted_keys = sorted(members.keys())
+        n_members = len(sorted_keys)
         n_grid = next(iter(members.values())).shape[0]
 
         if n_grid in (g.ni * g.nj for g in _MODEL_GRID.values()):
             # Regular grid → 3D [ny, nx, n_members]
             grid = next(g for g in _MODEL_GRID.values() if g.ni * g.nj == n_grid)
             arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
-            for m, vals in members.items():
-                arr[:, :, m] = vals.reshape(grid.nj, grid.ni)
+            for i, m in enumerate(sorted_keys):
+                arr[:, :, i] = members[m].reshape(grid.nj, grid.ni)
             chunks = [8, 8, n_members]
         else:
             # Unstructured grid → 2D [n_cells, n_members]
             arr = np.full((n_grid, n_members), np.nan, dtype=np.float32)
-            for m, vals in members.items():
-                arr[:, m] = vals
+            for i, m in enumerate(sorted_keys):
+                arr[:, i] = members[m]
             chunks = [min(128, n_grid), n_members]
 
         om_path = out_dir / f"{param}_{step:03d}_{member_type}.om"

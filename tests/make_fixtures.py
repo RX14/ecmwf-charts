@@ -127,14 +127,14 @@ def main():
 
     for step in STEPS:
         for mt, members in [("cf", [0]), ("pf", PF_MEMBERS)]:
-            n_members = max(members) + 1
+            n_members = len(members)
             for param, base in PARAMS.items():
                 # 3D layout: [ny, nx, n_members]
                 arr = np.full((NJ, NI, n_members), np.nan, dtype=np.float32)
                 offset = OM_CONVERSIONS.get(param, 0.0)
-                for m in members:
+                for i, m in enumerate(members):
                     flat = (make_values(base, step, m) + offset).astype(np.float32)
-                    arr[:, :, m] = flat.reshape(NJ, NI)
+                    arr[:, :, i] = flat.reshape(NJ, NI)
 
                 om_path = om_dir / f"{mt}_{param}_{step:03d}.om"
                 writer = OmFileWriter(str(om_path))

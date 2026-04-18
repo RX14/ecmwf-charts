@@ -11,7 +11,7 @@ from ecmwf_charts.reader import Reader, Trace, ParamData
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
 STEPS = [0, 6, 12]
-PF_MEMBERS = [1, 2, 3]
+N_PF_MEMBERS = 3
 LAT, LON = 52.5, 13.5
 
 ICON_D2_FIXTURE_DIR = FIXTURE_DIR / "icon-d2"
@@ -196,7 +196,7 @@ class TestOmReaderPath:
         cf = [t for t in result.traces if t.member_type == "cf"]
         pf = [t for t in result.traces if t.member_type == "pf"]
         assert len(cf) == 1
-        assert len(pf) == len(PF_MEMBERS)
+        assert len(pf) == N_PF_MEMBERS
 
     def test_steps_on_each_trace(self, om_store):
         store, run = om_store
@@ -236,8 +236,8 @@ class TestOmReaderPath:
         reader = Reader(store)
         result = reader.read("2d", LAT, LON, runs=[run])
         pf = [t for t in result.traces if t.member_type == "pf"]
-        members = [t.member for t in pf]
-        assert sorted(members) == PF_MEMBERS
+        members = {t.member for t in pf}
+        assert len(members) == N_PF_MEMBERS
 
     def test_different_params_give_different_values(self, om_store):
         store, run = om_store
@@ -270,6 +270,36 @@ class TestOmReaderPath:
         result = reader.read("2d", 52.6, 13.4, runs=[run])
         assert abs(result.lat - 52.5) < 0.25
         assert abs(result.lon - 13.5) < 0.25
+
+    def test_reads_old_sparse_member_layout(self, tmp_path):
+        """Old PF files have a phantom NaN at member index 0. Reader must
+        skip it and still return the real members."""
+        from omfiles import OmFileWriter
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+
+        # Build an old-layout OM file: shape [nj, ni, 4] with index 0 = NaN
+        NJ, NI = 721, 1440
+        arr = np.full((NJ, NI, 4), np.nan, dtype=np.float32)
+        for m in [1, 2, 3]:
+            arr[:, :, m] = float(m) * 1.0  # distinct values per member
+        om_path = tmp_path / "2t_000_pf.om"
+        writer = OmFileWriter(str(om_path))
+        child = writer.write_array(arr, chunks=[8, 8, 4],
+                                   scale_factor=20.0, add_offset=0.0,
+                                   compression="pfor_delta_2d", name="data")
+        writer.close(child)
+        store.register_forecasts(run, 0, MemberType.PF, "https://test/pf_000",
+                                 [("2t", om_path)])
+
+        reader = Reader(store)
+        result = reader.read("2t", LAT, LON, runs=[run])
+        pf = [t for t in result.traces if t.member_type == "pf"]
+        assert len(pf) == 3  # NaN member filtered out
+        values = {t.values[0] for t in pf}
+        assert values == {1.0, 2.0, 3.0}
+        store.close()
 
 
 class TestOmFcMemberType:

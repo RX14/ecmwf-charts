@@ -94,8 +94,8 @@ class TestConvertToOm:
         result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
-        # PF fixture: 3 members (1, 2, 3) → n_members = 4 (0 is NaN)
-        assert reader.shape == (721, 1440, 4)
+        # PF fixture: 3 members → n_members = 3 (0-indexed)
+        assert reader.shape == (721, 1440, 3)
         reader.close()
 
     def test_unit_conversion_applied(self, tmp_path):
