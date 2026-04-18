@@ -1348,6 +1348,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       {config.chartType === 'meteogram' && (
         <>
           <canvas ref={windStripRef} style={{ width: '100%', flexShrink: 0 }} />
+          <div style={{ height: 4, flexShrink: 0 }} />
           <canvas ref={precipStripRef} style={{ width: '100%', flexShrink: 0 }} />
         </>
       )}
