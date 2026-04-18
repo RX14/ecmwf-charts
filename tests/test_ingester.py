@@ -118,6 +118,18 @@ class TestConvertToOm:
         params = sorted(p for p, _ in result)
         assert params == ["2d", "2t"]
 
+    def test_ef_excludes_control_member(self, tmp_path):
+        """EF member 0 is the control forecast (duplicate of FC). The ingester
+        must drop it so the OM file only contains perturbed members."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        # EF fixture has members {0, 1, 2, 3} — member 0 should be excluded
+        result = _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", 0)
+        om_path = next(path for p, path in result if p == "2t")
+        reader = OmFileReader(str(om_path))
+        assert reader.shape == (721, 1440, 3)  # 4 members - 1 control = 3
+        reader.close()
+
 
 class TestAssertGrid:
     """_assert_grid validates that GRIB grid params match hardcoded specs."""

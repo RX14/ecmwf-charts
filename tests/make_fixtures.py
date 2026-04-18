@@ -16,6 +16,7 @@ import numpy as np
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 STEPS = [0, 6, 12]
 PF_MEMBERS = [1, 2, 3]
+EF_MEMBERS = [0, 1, 2, 3]  # member 0 = control (duplicate of FC)
 PARAMS = {"2d": 273.15, "2t": 283.15}  # base values in Kelvin
 
 # Real ECMWF 0.25° grid — matches GRID_0_25 in reader.py
@@ -98,6 +99,14 @@ def main():
                 for member in PF_MEMBERS:
                     write_message(f, param, base, step, member)
         print(f"wrote {pf_path} ({pf_path.stat().st_size} bytes)")
+
+        # EF file: like PF but includes member 0 (control)
+        ef_path = FIXTURE_DIR / f"ef_{step:03d}.grib2"
+        with open(ef_path, "wb") as f:
+            for param, base in PARAMS.items():
+                for member in EF_MEMBERS:
+                    write_message(f, param, base, step, member)
+        print(f"wrote {ef_path} ({ef_path.stat().st_size} bytes)")
 
     # CCSDS-encoded variant of cf_000 for re-encoding tests
     ccsds_path = FIXTURE_DIR / "cf_000_ccsds.grib2"

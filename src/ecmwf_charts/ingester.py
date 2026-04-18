@@ -102,6 +102,8 @@ def _convert_to_om(
                     member = eccodes.codes_get(msgid, "number")
                 except eccodes.KeyValueNotFoundError:
                     member = 0
+                if member_type == "ef" and member == 0:
+                    continue  # EF member 0 = control, duplicate of FC
                 add, mul = _UNIT_CONVERSIONS[units]
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
                 vals[vals == 9999.0] = np.nan
