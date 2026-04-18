@@ -1212,26 +1212,22 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       }
     }
 
-    // Meteogram multi-grid: compute strip heights from trace counts
+    // Meteogram multi-grid: compute strip heights from trace counts (max of current + compare)
     let windStripH = 0, precipStripH = 0, cloudStripH = 0
     if (isMeteogram) {
-      if (allData['10u'] && allData['10v']) {
-        const ws = deriveWindSpeed(allData, 'km/h')
-        const fcN = ws.traces.filter(t => t.member_type === 'fc').length
-        const ensN = ws.traces.filter(t => t.member_type !== 'fc' && t.member_type !== '_anchor').length
-        windStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
+      const stripH = (traces: Trace[]) => {
+        const real = traces.filter(t => t.member_type !== '_anchor')
+        const fcN = real.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
+        const ensN = real.filter(t => t.member_type !== 'fc' && t.member_type !== 'cf').length
+        return (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
       }
-      if (allData['tp']) {
-        const tp = allData['tp'].traces.filter(t => t.member_type !== '_anchor')
-        const fcN = tp.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
-        const ensN = tp.filter(t => t.member_type === 'pf' || t.member_type === 'ef').length
-        precipStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
-      }
-      if (allData['tcc']) {
-        const tcc = allData['tcc'].traces.filter(t => t.member_type !== '_anchor')
-        const fcN = tcc.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
-        const ensN = tcc.filter(t => t.member_type === 'pf' || t.member_type === 'ef').length
-        cloudStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
+      for (const src of [allData, compareAllData]) {
+        if (!src) continue
+        if (src['10u'] && src['10v']) {
+          windStripH = Math.max(windStripH, stripH(deriveWindSpeed(src, 'km/h').traces))
+        }
+        if (src['tp']) precipStripH = Math.max(precipStripH, stripH(src['tp'].traces))
+        if (src['tcc']) cloudStripH = Math.max(cloudStripH, stripH(src['tcc'].traces))
       }
       // Invisible series on strip grids for x-axis range + axisPointer snapping
       for (const src of [allData, compareAllData]) {
