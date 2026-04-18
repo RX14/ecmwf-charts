@@ -1,19 +1,12 @@
-"""Read point data from GRIB files in the store.
+"""Read point data from OM files in the store.
 
 The reader extracts forecast traces for a given param and location.
-A trace is a time series of values from one ensemble member of one run.
-The reader doesn't know about charts or styling — it returns structured
-data that the API layer converts for web consumers.
+It returns structured data that the API layer converts for web consumers.
 
-Expects GRIB files with grid_simple packing for fast point extraction
-(~0.2ms/message vs ~5ms for CCSDS). The ingester is responsible for
-re-encoding at download time.
-
-Grid-type dispatch: for regular grids (regular_ll, regular_gg, etc.)
-eccodes.codes_grib_find_nearest computes the cell index from the GRIB
-metadata directly. For unstructured grids (DWD ICON's icosahedral mesh)
-the GRIB carries no coordinates — we load the clat/clon description
-shipped in the repo under ``grids/{model}/`` and build a KDTree.
+Grid-type dispatch: for regular grids the cell index is computed from
+hardcoded grid specs. For unstructured grids (DWD ICON's icosahedral
+mesh) we load the clat/clon description shipped in the repo under
+``grids/{model}/`` and build a KDTree.
 """
 
 import asyncio
@@ -85,11 +78,6 @@ PARAM_UNITS = {
     "10u": "m/s", "10v": "m/s",
     "tp": "mm", "tcc": "%",
 }
-
-# DWD unstructured-grid halo cells (outside the forecast domain) carry
-# this sentinel in their values array. We convert to NaN at read time.
-MISSING_VALUE = 9999.0
-
 
 # -- Unstructured grid lookup --
 
