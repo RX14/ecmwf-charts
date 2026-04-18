@@ -83,17 +83,23 @@ const WIND_SCALE: [number, number, number, number][] = [
   [ 68.4, 254,   0, 150],  // 19 m/s — magenta
   [360.0, 151,  50, 222],  // 100 m/s — purple
 ]
-// Precip rate (mm/h)
+// Precip rate (mm/h) — Windy map overlay defaults
 const PRECIP_SCALE: [number, number, number, number][] = [
-  [0,   255, 255, 255],
-  [0.1, 180, 215, 255],
-  [0.5, 50, 150, 255],
-  [1,   0, 100, 210],
-  [3,   20, 200, 20],
-  [6,   255, 240, 40],
-  [10,  240, 100, 0],
-  [20,  180, 0, 0],
-  [40,  190, 0, 250],
+  [0,    240, 240, 240],
+  [0.1,  180, 215, 255],
+  [0.2,   53, 154, 255],
+  [0.5,    4, 130, 255],
+  [1,      0, 105, 210],
+  [2,      0,  54, 127],
+  [3,     20, 143,  27],
+  [5,     99, 237,   7],
+  [7,    232, 220,   0],
+  [10,   255, 166, 106],
+  [14,   247,  30,  84],
+  [20,   136,   0,   0],
+  [30,   194,   0, 251],
+  [60,   235, 166, 255],
+  [100,  212, 212, 212],
 ]
 
 function scaleColor(value: number, scale: [number, number, number, number][]): [number, number, number, number] {
