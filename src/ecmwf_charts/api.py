@@ -66,22 +66,25 @@ def make_app(store: Store) -> Starlette:
         result = await reader.stream(params, lat, lon, runs)
 
         async def generate():
-            yield _sse("init", {
-                "lat": result.lat,
-                "lon": result.lon,
-                "params": {p: {"unit": u} for p, u in result.units.items()},
-                "models": {
-                    model: {
-                        "init_time": init_time.isoformat(),
-                        "steps": me.steps,
-                        "member_types": me.member_types,
-                    }
-                    for model, me in result.expected.items()
-                },
-            })
-            async for step in result.points:
-                yield _sse("step", asdict(step))
-            yield _sse("done", {})
+            try:
+                yield _sse("init", {
+                    "lat": result.lat,
+                    "lon": result.lon,
+                    "params": {p: {"unit": u} for p, u in result.units.items()},
+                    "models": {
+                        model: {
+                            "init_time": init_time.isoformat(),
+                            "steps": me.steps,
+                            "member_types": me.member_types,
+                        }
+                        for model, me in result.expected.items()
+                    },
+                })
+                async for step in result.points:
+                    yield _sse("step", asdict(step))
+                yield _sse("done", {})
+            finally:
+                result.stop()
 
         return StreamingResponse(generate(), media_type="text/event-stream")
 

@@ -544,3 +544,33 @@ class TestStream:
         assert {p.step for p in points} == {0, 6}
         store.close()
 
+    @pytest.mark.asyncio
+    async def test_stop_terminates_poll_loop(self, tmp_path):
+        """Calling result.stop() breaks out of the poll loop promptly."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://test/cf_000",
+            [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
+        )
+
+        # Expect steps [0, 6] — step 6 will never arrive
+        def mock_expected(model, hour):
+            return [0, 6], ["cf"]
+
+        reader = Reader(store)
+        with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
+            result = await reader.stream(["2t"], LAT, LON, [run])
+
+            points = []
+            async for p in result.points:
+                points.append(p)
+                # After getting step 0, stop the stream
+                result.stop()
+
+        # Got the one available step, then stopped — didn't hang
+        assert len(points) == 1
+        assert points[0].step == 0
+        store.close()
+

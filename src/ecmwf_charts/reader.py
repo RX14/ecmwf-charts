@@ -196,13 +196,17 @@ class ModelExpected:
     member_types: list[str]
 
 
-@dataclass
 class StreamResult:
-    lat: float
-    lon: float
-    units: dict[str, str]
-    expected: dict[str, ModelExpected]
-    points: object  # AsyncIterator[StepResult]
+    def __init__(self, lat, lon, units, expected, points, _stop_event):
+        self.lat = lat
+        self.lon = lon
+        self.units = units
+        self.expected = expected
+        self.points = points
+        self._stop_event = _stop_event
+
+    def stop(self):
+        self._stop_event.set()
 
 
 # -- Reader --
@@ -302,9 +306,11 @@ class Reader:
             for param in params
         }
 
+        stop_event = asyncio.Event()
+
         async def _points():
             sent: set[tuple[str, int, str, str]] = set()
-            while sent != expected_keys:
+            while sent != expected_keys and not stop_event.is_set():
                 found_new = False
                 for run in runs:
                     point_slices = grid_cache[run.model][0]
@@ -320,6 +326,8 @@ class Reader:
                                 sent.add(key)
                                 found_new = True
                                 continue
+                            if stop_event.is_set():
+                                return
                             reader = OmFileReader(str(fc.file_path))
                             data = np.array(reader[(*point_slices, slice(None))]).flatten()
                             reader.close()
@@ -344,6 +352,7 @@ class Reader:
             units=units,
             expected=expected,
             points=_points(),
+            _stop_event=stop_event,
         )
 
     def _read_run(
