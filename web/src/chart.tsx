@@ -85,7 +85,7 @@ const WIND_SCALE: [number, number, number, number][] = [
 ]
 // Precip rate (mm/h) — Windy map overlay defaults
 const PRECIP_SCALE: [number, number, number, number][] = [
-  [0,    240, 240, 240],
+  [0,    255, 255, 255],
   [0.1,  180, 215, 255],
   [0.2,   53, 154, 255],
   [0.5,    4, 130, 255],
@@ -784,24 +784,64 @@ function renderMemberStrip(
   if (!traces.length) return
 
   const dpr = window.devicePixelRatio || 1
-  const nMembers = traces.length
   const nX = Math.round(dataW * dpr)
-  const rowsPerMember = Math.round(dpr)
-  const nY = nMembers * rowsPerMember
+
+  // Separate FC (top, 4px) from ensemble members (1px each)
+  const fcTraces = traces.filter(t => t.member_type === 'fc')
+  const ensTraces = traces.filter(t => t.member_type !== 'fc')
+
+  const FC_CSS_PX = 4
+  const ENS_CSS_PX = 1
+  const fcRows = Math.round(FC_CSS_PX * dpr)
+  const ensRowsPer = Math.round(ENS_CSS_PX * dpr)
+  const totalCssH = (fcTraces.length ? FC_CSS_PX : 0) + ensTraces.length * ENS_CSS_PX
+  const nY = (fcTraces.length ? fcRows : 0) + ensTraces.length * ensRowsPer
+
   canvas.width = Math.round(canvas.offsetWidth * dpr)
   canvas.height = nY
-  canvas.style.height = `${nMembers}px`
+  canvas.style.height = `${totalCssH}px`
   const ctx = canvas.getContext('2d')!
   ctx.clearRect(0, 0, canvas.width, canvas.height)
 
   const img = ctx.createImageData(nX, nY)
   const pixels = img.data
 
-  for (let mi = 0; mi < nMembers; mi++) {
-    const t = traces[mi]
+  // Sort ensemble by weighted-average value — 50% of weight in first 48h (exponential decay)
+  const lambda = Math.LN2 / 48  // half-life = 48 hours
+  const sorted = ensTraces.map(t => {
+    let wSum = 0, vSum = 0
+    for (let i = 0; i < t.values.length; i++) {
+      const w = Math.exp(-lambda * t.steps[i])
+      wSum += w
+      vSum += t.values[i] * w
+    }
+    return { trace: t, sortKey: vSum / wSum }
+  }).sort((a, b) => a.sortKey - b.sortKey)
+
+  // Insert FC into sorted position based on same weighted average
+  const allSorted: { trace: Trace; rows: number; sortKey: number }[] =
+    sorted.map(s => ({ ...s, rows: ensRowsPer }))
+  for (const t of fcTraces) {
+    let wSum = 0, vSum = 0
+    for (let i = 0; i < t.values.length; i++) {
+      const w = Math.exp(-lambda * t.steps[i])
+      wSum += w
+      vSum += t.values[i] * w
+    }
+    allSorted.push({ trace: t, rows: fcRows, sortKey: vSum / wSum })
+  }
+  allSorted.sort((a, b) => a.sortKey - b.sortKey)
+
+  const ordered: { trace: Trace; yStart: number; rows: number }[] = []
+  let yOff = 0
+  for (const { trace, rows } of allSorted) {
+    ordered.push({ trace, yStart: yOff, rows })
+    yOff += rows
+  }
+
+  for (const { trace: t, yStart, rows } of ordered) {
     const tInit = new Date(t.init_time + 'Z').getTime()
     let si = 0
-    const yStart = mi * rowsPerMember
 
     for (let xi = 0; xi < nX; xi++) {
       const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
@@ -818,9 +858,8 @@ function renderMemberStrip(
         val = t.values[si] * (1 - f) + t.values[si + 1] * f
       }
 
-      // Fill all pixel rows for this member
       const [cr, cg, cb, ca] = scaleColor(val, scale)
-      for (let r = 0; r < rowsPerMember && yStart + r < nY; r++) {
+      for (let r = 0; r < rows && yStart + r < nY; r++) {
         const idx = ((yStart + r) * nX + xi) * 4
         pixels[idx] = cr; pixels[idx + 1] = cg; pixels[idx + 2] = cb; pixels[idx + 3] = ca
       }
