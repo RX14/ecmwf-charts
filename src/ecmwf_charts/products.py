@@ -50,9 +50,9 @@ AIFS_ENS = ProductConfig(
     model="aifs-ens",
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=330,       # 5h30m
-    initial_detect_interval_seconds=300, # flat 5 min — data arrives unpredictably
-    detect_interval_seconds=300,
+    earliest_release_minutes=325,       # observed min ~330m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=180,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
         model="aifs-ens", stream="enfo",
@@ -69,7 +69,7 @@ IFS_ENS = ProductConfig(
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
            12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes={0: 454, 6: 424, 12: 454, 18: 424},
+    earliest_release_minutes={0: 461, 6: 423, 12: 461, 18: 423},
     initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
@@ -85,7 +85,7 @@ IFS_SINGLE = ProductConfig(
     steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
            12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes={0: 454, 6: 387, 12: 454, 18: 387},
+    earliest_release_minutes={0: 453, 6: 386, 12: 453, 18: 386},
     initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
@@ -100,9 +100,9 @@ AIFS_SINGLE = ProductConfig(
     model="aifs-single",
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=300,       # 5h
-    initial_detect_interval_seconds=300, # flat 5 min — data arrives unpredictably
-    detect_interval_seconds=300,
+    earliest_release_minutes=305,       # observed min ~308m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=180,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
         model="aifs-single", stream="oper",
@@ -123,7 +123,7 @@ ICON_D2_SINGLE = ProductConfig(
     earliest_release_minutes=43,         # empirical: step 0 publishes ~44m after init
     initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
-    chase_file_timeout_seconds=180,
+    chase_file_timeout_seconds=300,      # step 1 drops ~3min after step 0
     source=DwdSource(
         endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
     ),
@@ -137,7 +137,7 @@ ICON_D2_ENS = ProductConfig(
     earliest_release_minutes=91,         # empirical: EPS step 0 publishes ~92m after init
     initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
-    chase_file_timeout_seconds=180,
+    chase_file_timeout_seconds=300,      # step 1 drops ~3min after step 0
     source=DwdSource(
         endpoint="icon-d2-eps", member_type="pf", params=_ICON_D2_PARAMS,
     ),
