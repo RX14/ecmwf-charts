@@ -16,19 +16,19 @@ the GRIB carries no coordinates — we load the clat/clon description
 shipped in the repo under ``grids/{model}/`` and build a KDTree.
 """
 
+import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
-
-import math
-from dataclasses import dataclass
 
 import eccodes
 import numpy as np
 from omfiles import OmFileReader
 from scipy.spatial import cKDTree
 
+from ecmwf_charts.products import expected_for_model
 from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
@@ -181,6 +181,30 @@ class ParamData:
     traces: list[Trace]
 
 
+@dataclass
+class StepResult:
+    model: str
+    step: int
+    member_type: str
+    param: str
+    values: list[float | None]  # 0-indexed, None for NaN
+
+
+@dataclass
+class ModelExpected:
+    steps: list[int]
+    member_types: list[str]
+
+
+@dataclass
+class StreamResult:
+    lat: float
+    lon: float
+    units: dict[str, str]
+    expected: dict[str, ModelExpected]
+    points: object  # AsyncIterator[StepResult]
+
+
 # -- Reader --
 
 class Reader:
@@ -246,6 +270,80 @@ class Reader:
             lat=actual_lat,
             lon=actual_lon,
             traces=all_traces,
+        )
+
+    async def stream(
+        self,
+        params: list[str],
+        lat: float,
+        lon: float,
+        runs: list[Run],
+    ) -> StreamResult:
+        """Stream point data incrementally, polling for new steps until done."""
+        # Compute grid points and metadata (no I/O for regular grids)
+        grid_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
+        actual_lat, actual_lon = lat, lon
+        expected: dict[str, ModelExpected] = {}
+
+        for run in runs:
+            if run.model not in grid_cache:
+                grid_cache[run.model] = self._nearest(run.model, lat, lon)
+                _, actual_lat, actual_lon = grid_cache[run.model]
+            if run.model not in expected:
+                steps, member_types = expected_for_model(run.model, run.init_time.hour)
+                expected[run.model] = ModelExpected(steps=steps, member_types=member_types)
+
+        units = {p: PARAM_UNITS.get(p, "") for p in params}
+        expected_keys = {
+            (run.model, step, mt, param)
+            for run in runs
+            for step in expected[run.model].steps
+            for mt in expected[run.model].member_types
+            for param in params
+        }
+
+        async def _points():
+            sent: set[tuple[str, int, str, str]] = set()
+            while sent != expected_keys:
+                found_new = False
+                for run in runs:
+                    point_slices = grid_cache[run.model][0]
+                    for param in params:
+                        for fc in self._store.get_forecasts(run, param):
+                            key = (run.model, fc.step, fc.member_type.value, param)
+                            if key in sent:
+                                continue
+                            if not fc.file_path.exists():
+                                log.warning("[stream] %s %s: missing %s, skipping",
+                                            run.model, run.init_time.strftime("%Hz"),
+                                            fc.file_path.name)
+                                sent.add(key)
+                                found_new = True
+                                continue
+                            reader = OmFileReader(str(fc.file_path))
+                            data = np.array(reader[(*point_slices, slice(None))]).flatten()
+                            reader.close()
+                            values = [None if math.isnan(float(v)) else float(v) for v in data]
+                            yield StepResult(
+                                model=run.model,
+                                step=fc.step,
+                                member_type=fc.member_type.value,
+                                param=param,
+                                values=values,
+                            )
+                            sent.add(key)
+                            found_new = True
+                if sent == expected_keys:
+                    break
+                if not found_new:
+                    await asyncio.sleep(1)
+
+        return StreamResult(
+            lat=actual_lat,
+            lon=actual_lon,
+            units=units,
+            expected=expected,
+            points=_points(),
         )
 
     def _read_run(

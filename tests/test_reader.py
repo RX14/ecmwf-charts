@@ -1,4 +1,6 @@
+import asyncio
 import math
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -6,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ecmwf_charts.store import Store, Run, MemberType
-from ecmwf_charts.reader import Reader, Trace, ParamData
+from ecmwf_charts.reader import Reader, Trace, ParamData, StepResult, StreamResult
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
@@ -361,5 +363,184 @@ class TestOmMultipleRuns:
         result = reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
         assert result.traces[0].steps == [0]
+        store.close()
+
+
+# -- Streaming --
+
+def _mock_expected(model, hour):
+    """Return expected (steps, member_types) matching the test fixtures."""
+    return STEPS, ["cf", "pf"]
+
+
+async def _collect(async_iter):
+    """Drain an async iterator into a list."""
+    return [item async for item in async_iter]
+
+
+@pytest.fixture
+def stream_store(tmp_path):
+    """Store with CF+PF OM fixtures for 2t and 2d, steps [0, 6, 12]."""
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+    run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+    store.create_run(run)
+    for step in STEPS:
+        for mt in [MemberType.CF, MemberType.PF]:
+            for param in ["2d", "2t"]:
+                om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
+                store.register_forecasts(
+                    run, step, mt, f"https://test/{mt.value}_{step:03d}",
+                    [(param, om_path)],
+                )
+    yield store, run
+    store.close()
+
+
+class TestStream:
+    """Reader.stream() — async iterator yielding StepResult per OM file."""
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    async def test_metadata(self, _mock, stream_store):
+        """StreamResult carries snapped lat/lon, units, and expected model info."""
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+        assert isinstance(result, StreamResult)
+        assert abs(result.lat - LAT) < 0.25
+        assert abs(result.lon - LON) < 0.25
+        assert result.units["2t"] == "°C"
+        assert "aifs-ens" in result.expected
+        assert result.expected["aifs-ens"].steps == STEPS
+        assert result.expected["aifs-ens"].member_types == ["cf", "pf"]
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    async def test_yields_all_existing_data(self, _mock, stream_store):
+        """All registered forecasts are yielded as StepResult objects."""
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+        points = await _collect(result.points)
+        # 3 steps × 2 member_types × 1 param = 6 step events
+        assert len(points) == 6
+        assert all(isinstance(p, StepResult) for p in points)
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    async def test_step_result_fields(self, _mock, stream_store):
+        """Each StepResult has the correct model, step, member_type, param."""
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+        points = await _collect(result.points)
+        keys = {(p.model, p.step, p.member_type, p.param) for p in points}
+        for step in STEPS:
+            for mt in ["cf", "pf"]:
+                assert (run.model, step, mt, "2t") in keys
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    async def test_multiple_params(self, _mock, stream_store):
+        """Requesting multiple params yields data for all of them."""
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t", "2d"], LAT, LON, [run])
+        points = await _collect(result.points)
+        # 3 steps × 2 member_types × 2 params = 12 step events
+        assert len(points) == 12
+        params = {p.param for p in points}
+        assert params == {"2t", "2d"}
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    async def test_values_are_floats_or_none(self, _mock, stream_store):
+        """Values are list of float|None, not numpy types."""
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+        points = await _collect(result.points)
+        for p in points:
+            assert isinstance(p.values, list)
+            for v in p.values:
+                assert v is None or isinstance(v, float)
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    async def test_terminates_when_complete(self, _mock, stream_store):
+        """Iterator stops naturally when all expected data has been yielded."""
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+        points = await _collect(result.points)
+        # Should terminate, not hang — the fact we get here is the assertion
+        assert len(points) > 0
+
+    @pytest.mark.asyncio
+    async def test_skips_missing_files(self, tmp_path):
+        """Missing OM files are skipped, not crashes."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+        # Register a file that doesn't exist on disk
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://test/cf_000",
+            [("2t", tmp_path / "nonexistent.om")],
+        )
+        # And one that does
+        store.register_forecasts(
+            run, 6, MemberType.CF, "https://test/cf_006",
+            [("2t", OM_FIXTURE_DIR / "cf_2t_006.om")],
+        )
+
+        def mock_expected(model, hour):
+            return [0, 6], ["cf"]
+
+        reader = Reader(store)
+        with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
+            result = await reader.stream(["2t"], LAT, LON, [run])
+            points = await _collect(result.points)
+        # Missing file is skipped but counted as sent; only existing file yields
+        assert len(points) == 1
+        assert points[0].step == 6
+        store.close()
+
+    @pytest.mark.asyncio
+    async def test_polls_for_new_data(self, tmp_path):
+        """Data registered after stream starts is picked up on next poll."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = Run("aifs-ens", datetime(2026, 4, 10, 12))
+        store.create_run(run)
+
+        # Start with only step 0
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://test/cf_000",
+            [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
+        )
+
+        # Mock expected to only require steps [0, 6] with cf only
+        def mock_expected(model, hour):
+            return [0, 6], ["cf"]
+
+        reader = Reader(store)
+        with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
+            result = await reader.stream(["2t"], LAT, LON, [run])
+
+            points = []
+            async def collect_with_insert():
+                async for p in result.points:
+                    points.append(p)
+                    if len(points) == 1:
+                        # After first point arrives, register step 6
+                        store.register_forecasts(
+                            run, 6, MemberType.CF, "https://test/cf_006",
+                            [("2t", OM_FIXTURE_DIR / "cf_2t_006.om")],
+                        )
+
+            with patch("asyncio.sleep", return_value=None):
+                await collect_with_insert()
+
+        assert len(points) == 2
+        assert {p.step for p in points} == {0, 6}
         store.close()
 
