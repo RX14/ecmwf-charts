@@ -674,17 +674,17 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
 
   const pairs: { temp: Trace; dew: Trace; weight: number }[] = []
   for (const t of tempData.traces) {
+    if (t.member_type === '_anchor') continue
     const key = `${t.model}:${t.member_type}:${t.member}`
     const d = dewMap.get(key)
     if (!d) continue
     const isCF = t.member_type === 'cf'
     const isFC = t.member_type === 'fc'
-    // CF gets 1.5x weight, FC gets 1x, PF gets 1x
     pairs.push({ temp: t, dew: d, weight: isCF ? 1.5 : isFC ? 1.0 : 1.0 })
   }
+  if (pairs.length === 0) return
 
-  const pfCount = pairs.filter(p => p.temp.member_type === 'pf' || p.temp.member_type === 'ef').length
-  if (pfCount === 0) return
+  const pfCount = Math.max(1, pairs.filter(p => p.temp.member_type === 'pf' || p.temp.member_type === 'ef').length)
 
   // Get grid bounds from ECharts
   const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
