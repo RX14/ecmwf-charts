@@ -357,7 +357,7 @@ class Reader:
             finally:
                 elapsed = time.perf_counter() - t0
                 status = "done" if sent == expected_keys else "stopped"
-                log.info("[stream] %s %s params=%s: %s in %.1fs (%d/%d files)",
+                log.info("[stream] %s params=%s: %s in %.1fs (%d/%d files)",
                          models_str, params_str, status, elapsed,
                          n_files, len(expected_keys))
 
