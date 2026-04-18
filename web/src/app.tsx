@@ -315,7 +315,12 @@ function App() {
       for (const [param, traces] of accum) {
         const traceList: Trace[] = [...traces.entries()].map(([key, tv]) => {
           const [model, member_type, member] = key.split(':')
-          return { model, init_time: streamInitTime, member_type, member: parseInt(member), ...tv }
+          // Sort by step — SSE events may arrive out of order
+          const idx = tv.steps.map((_, i) => i).sort((a, b) => tv.steps[a] - tv.steps[b])
+          return {
+            model, init_time: streamInitTime, member_type, member: parseInt(member),
+            steps: idx.map(i => tv.steps[i]), values: idx.map(i => tv.values[i]),
+          }
         })
         for (const [model, meta] of modelMeta) {
           traceList.push({
