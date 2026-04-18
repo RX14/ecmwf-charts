@@ -5,7 +5,7 @@ from pathlib import Path
 from ecmwf_charts.store import ForecastFile, Store, MemberType, Run
 
 
-def make_run(model="aifs-ens", hour=12):
+def make_run(model="aifs", hour=12):
     return Run(model=model, init_time=datetime(2026, 4, 10, hour))
 
 
@@ -27,7 +27,7 @@ class TestCreateRun:
         assert len(store.list_runs()) == 1
 
     def test_different_models(self, store):
-        store.create_run(make_run(model="aifs-ens"))
+        store.create_run(make_run(model="aifs"))
         store.create_run(make_run(model="ifs"))
         assert len(store.list_runs()) == 2
 
@@ -87,18 +87,18 @@ class TestGetLatestRun:
     def test_returns_most_recent(self, store):
         store.create_run(make_run(hour=0))
         store.create_run(make_run(hour=12))
-        run = store.get_latest_run("aifs-ens")
+        run = store.get_latest_run("aifs")
         assert run.init_time == datetime(2026, 4, 10, 12)
 
     def test_returns_none_when_empty(self, store):
-        assert store.get_latest_run("aifs-ens") is None
+        assert store.get_latest_run("aifs") is None
 
 
 class TestRetention:
     def test_deletes_old_runs(self, store):
-        run = Run(model="aifs-ens", init_time=datetime(2026, 4, 8, 0))
+        run = Run(model="aifs", init_time=datetime(2026, 4, 8, 0))
         store.create_run(run)
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-08-00z"
+        run_dir = store.grib_dir / "aifs" / "2026-04-08-00z"
         run_dir.mkdir(parents=True)
         om_path = run_dir / "2t_000_cf.om"
         om_path.write_bytes(b"fake om")
@@ -112,6 +112,26 @@ class TestRetention:
         assert store.list_runs() == []
         assert not om_path.exists()
         assert not run_dir.exists()
+
+    def test_cleans_up_old_model_directories(self, store):
+        """After AIFS migration, file_path still points to old aifs-ens/ dir.
+        Retention should clean up based on actual file paths, not model name."""
+        run = Run(model="aifs", init_time=datetime(2026, 4, 8, 0))
+        store.create_run(run)
+        # File lives under old directory name
+        old_run_dir = store.grib_dir / "aifs-ens" / "2026-04-08-00z"
+        old_run_dir.mkdir(parents=True)
+        om_path = old_run_dir / "2t_000_cf.om"
+        om_path.write_bytes(b"fake om")
+        store.register_forecasts(
+            run, 0, MemberType.CF, "https://test/cf_000",
+            [("2t", om_path)],
+        )
+
+        store.delete_runs_before(datetime(2026, 4, 9, 0))
+
+        assert not om_path.exists()
+        assert not old_run_dir.exists()
 
     def test_keeps_recent_runs(self, store):
         store.create_run(make_run())
@@ -217,6 +237,70 @@ class TestRegisterForecasts:
             )
         forecasts = store.get_forecasts(run, "2t")
         assert [f.step for f in forecasts] == [0, 6, 12]
+
+
+class TestAifsMigration:
+    """Opening a store with old aifs-ens/aifs-single model names renames them to aifs."""
+
+    def test_migrates_runs(self, tmp_path):
+        # Pre-populate with old schema (no migration yet)
+        db_path = tmp_path / "test.db"
+        import sqlite3
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE runs (model TEXT, init_time TEXT, PRIMARY KEY (model, init_time))")
+        conn.execute("CREATE TABLE forecasts (model TEXT, init_time TEXT, step INTEGER, member_type TEXT, param TEXT, file_path TEXT, source_url TEXT, created_at TEXT, PRIMARY KEY (model, init_time, step, member_type, param))")
+        conn.execute("INSERT INTO runs VALUES ('aifs-ens', '2026-04-10T12:00:00')")
+        conn.execute("INSERT INTO runs VALUES ('aifs-single', '2026-04-10T12:00:00')")
+        conn.execute("INSERT INTO runs VALUES ('ifs', '2026-04-10T12:00:00')")
+        conn.commit()
+        conn.close()
+
+        store = Store(db_path, tmp_path / "gribs")
+        runs = store.list_runs()
+        models = {r.model for r in runs}
+        assert models == {"aifs", "ifs"}
+        assert len(runs) == 2  # two old runs merged into one aifs
+        store.close()
+
+    def test_migrates_forecasts(self, tmp_path):
+        db_path = tmp_path / "test.db"
+        import sqlite3
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE runs (model TEXT, init_time TEXT, PRIMARY KEY (model, init_time))")
+        conn.execute("CREATE TABLE forecasts (model TEXT, init_time TEXT, step INTEGER, member_type TEXT, param TEXT, file_path TEXT, source_url TEXT, created_at TEXT, PRIMARY KEY (model, init_time, step, member_type, param))")
+        conn.execute("INSERT INTO runs VALUES ('aifs-ens', '2026-04-10T12:00:00')")
+        conn.execute("INSERT INTO runs VALUES ('aifs-single', '2026-04-10T12:00:00')")
+        conn.execute("INSERT INTO forecasts VALUES ('aifs-ens', '2026-04-10T12:00:00', 0, 'cf', '2t', 'cf_2t_000.om', 'http://x', '2026-04-10')")
+        conn.execute("INSERT INTO forecasts VALUES ('aifs-single', '2026-04-10T12:00:00', 0, 'fc', '2t', 'fc_2t_000.om', 'http://y', '2026-04-10')")
+        conn.commit()
+        conn.close()
+
+        store = Store(db_path, tmp_path / "gribs")
+        run = Run(model="aifs", init_time=datetime(2026, 4, 10, 12))
+        forecasts = store.get_forecasts(run, "2t")
+        mts = {f.member_type for f in forecasts}
+        assert mts == {MemberType.CF, MemberType.FC}
+        store.close()
+
+    def test_idempotent(self, tmp_path):
+        """Running migration twice doesn't fail or duplicate data."""
+        db_path = tmp_path / "test.db"
+        import sqlite3
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE runs (model TEXT, init_time TEXT, PRIMARY KEY (model, init_time))")
+        conn.execute("CREATE TABLE forecasts (model TEXT, init_time TEXT, step INTEGER, member_type TEXT, param TEXT, file_path TEXT, source_url TEXT, created_at TEXT, PRIMARY KEY (model, init_time, step, member_type, param))")
+        conn.execute("INSERT INTO runs VALUES ('aifs-ens', '2026-04-10T12:00:00')")
+        conn.commit()
+        conn.close()
+
+        store = Store(db_path, tmp_path / "gribs")
+        store.close()
+        # Open again — migration runs a second time
+        store = Store(db_path, tmp_path / "gribs")
+        runs = store.list_runs()
+        assert len(runs) == 1
+        assert runs[0].model == "aifs"
+        store.close()
 
 
 class TestIsSourceRegistered:

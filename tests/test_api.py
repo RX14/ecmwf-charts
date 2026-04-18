@@ -14,7 +14,7 @@ from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
-RUN = Run(model="aifs-ens", init_time=datetime(2026, 4, 10, 12))
+RUN = Run(model="aifs", init_time=datetime(2026, 4, 10, 12))
 STEPS = [0, 6, 12]
 
 
@@ -45,7 +45,7 @@ class TestListRuns:
         assert resp.status_code == 200
         runs = resp.json()
         assert len(runs) == 1
-        assert runs[0]["model"] == "aifs-ens"
+        assert runs[0]["model"] == "aifs"
         assert runs[0]["init_time"] == "2026-04-10T12:00:00"
 
     def test_filters_by_model(self, client):
@@ -57,7 +57,7 @@ class TestListRuns:
 class TestGetTraces:
     def test_returns_traces(self, client):
         resp = client.get("/api/traces", params={
-            "model": "aifs-ens",
+            "model": "aifs",
             "init_time": "2026-04-10T12:00:00",
             "param": "2d",
             "lat": "52.5",
@@ -75,12 +75,12 @@ class TestGetTraces:
             assert len(trace["values"]) == 3
 
     def test_missing_required_param_returns_400(self, client):
-        resp = client.get("/api/traces", params={"model": "aifs-ens"})
+        resp = client.get("/api/traces", params={"model": "aifs"})
         assert resp.status_code == 400
 
     def test_nonexistent_run_returns_empty(self, client):
         resp = client.get("/api/traces", params={
-            "model": "aifs-ens",
+            "model": "aifs",
             "init_time": "2099-01-01T00:00:00",
             "param": "2d",
             "lat": "52.5",
@@ -91,7 +91,7 @@ class TestGetTraces:
 
     def test_comma_separated_models(self, client):
         resp = client.get("/api/traces", params={
-            "model": "aifs-ens,nonexistent",
+            "model": "aifs,nonexistent",
             "init_time": "2026-04-10T12:00:00",
             "param": "2d",
             "lat": "52.5",
@@ -99,13 +99,13 @@ class TestGetTraces:
         })
         assert resp.status_code == 200
         data = resp.json()
-        # Should still return aifs-ens traces, ignore nonexistent
+        # Should still return aifs traces, ignore nonexistent
         assert len(data["traces"]) == 4
-        assert all(t["model"] == "aifs-ens" for t in data["traces"])
+        assert all(t["model"] == "aifs" for t in data["traces"])
 
     def test_bad_lat_returns_400(self, client):
         resp = client.get("/api/traces", params={
-            "model": "aifs-ens",
+            "model": "aifs",
             "init_time": "2026-04-10T12:00:00",
             "param": "2d",
             "lat": "notanumber",

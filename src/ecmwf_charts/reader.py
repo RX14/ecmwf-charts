@@ -73,8 +73,7 @@ GRID_0_25 = RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=
 
 _MODEL_GRID: dict[str, RegularGrid] = {
     "ifs": GRID_0_25,
-    "aifs-ens": GRID_0_25,
-    "aifs-single": GRID_0_25,
+    "aifs": GRID_0_25,
 }
 
 # Models not in _MODEL_GRID use unstructured grids (shipped clat/clon + KDTree).

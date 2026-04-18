@@ -296,10 +296,11 @@ class TestExpectedForModel:
     """expected_for_model unions steps and member_types across all configs
     that share a model identifier."""
 
-    def test_single_config_model(self):
-        steps, mts = expected_for_model("aifs-ens", 12)
+    def test_aifs_unions_both_configs(self):
+        """AIFS has aifs-ens (cf, pf) and aifs-single (fc) — both model='aifs'."""
+        steps, mts = expected_for_model("aifs", 12)
         assert steps == list(range(0, 366, 6))
-        assert mts == ["cf", "pf"]
+        assert sorted(mts) == ["cf", "fc", "pf"]
 
     def test_multi_config_model_unions_member_types(self):
         """IFS has ifs-ens (ef) and ifs-single (fc) — both model='ifs'."""
@@ -322,7 +323,7 @@ class TestExpectedForModel:
 
     def test_configs_for_model(self):
         assert len(configs_for_model("ifs")) == 2
-        assert len(configs_for_model("aifs-ens")) == 1
+        assert len(configs_for_model("aifs")) == 2
         assert len(configs_for_model("nonexistent")) == 0
 
 

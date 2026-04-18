@@ -39,7 +39,7 @@ def _write_om(path: Path, shape: tuple, sf: float = 20.0):
     writer.close(child)
 
 
-def _seed_om_run(store, model="aifs-ens", init_time=datetime(2026, 4, 10, 12)):
+def _seed_om_run(store, model="aifs", init_time=datetime(2026, 4, 10, 12)):
     """Create OM files in the expected layout for rebuild to find."""
     run_dir = store.grib_dir / model / init_time.strftime("%Y-%m-%d-%Hz")
     run_dir.mkdir(parents=True)
@@ -98,7 +98,7 @@ class TestRebuild:
     def test_skips_unrecognised_files(self, store):
         run = _seed_om_run(store)
         # Add some junk
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
+        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "README.txt").write_text("not om")
         (run_dir / "weird.om").write_text("bad name")
         rebuild(store)
@@ -116,7 +116,7 @@ class TestValidate:
     def test_detects_shape_mismatch(self, store):
         run = _seed_om_run(store)
         # Overwrite step 6 cf 2t with a different shape
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
+        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
         _write_om(run_dir / "2t_006_cf.om", (721, 1440, 2))  # 2 members instead of 1
         rebuild(store)
         errors = validate(store)
@@ -145,7 +145,7 @@ class TestValidate:
         _seed_om_run(store)
         rebuild(store)
         # Delete a file after registration
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
+        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "2t_006_cf.om").unlink()
         errors = validate(store)
         assert any("missing" in e for e in errors)
@@ -154,7 +154,7 @@ class TestValidate:
         """validate(fix=True) removes forecasts rows whose files are missing."""
         run = _seed_om_run(store)
         rebuild(store)
-        run_dir = store.grib_dir / "aifs-ens" / "2026-04-10-12z"
+        run_dir = store.grib_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "2t_006_cf.om").unlink()
 
         # Before fix: stale row exists

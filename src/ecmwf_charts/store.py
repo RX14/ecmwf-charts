@@ -103,6 +103,19 @@ class Store:
                 PRIMARY KEY (model, init_time, step, member_type, param)
             )
         """)
+
+        # Migrate old aifs-ens / aifs-single model names → unified "aifs"
+        self._conn.execute(
+            "UPDATE forecasts SET model = 'aifs' WHERE model IN ('aifs-ens', 'aifs-single')"
+        )
+        self._conn.execute(
+            "INSERT OR IGNORE INTO runs (model, init_time) "
+            "SELECT 'aifs', init_time FROM runs WHERE model IN ('aifs-ens', 'aifs-single')"
+        )
+        self._conn.execute(
+            "DELETE FROM runs WHERE model IN ('aifs-ens', 'aifs-single')"
+        )
+
         self._conn.commit()
 
     # -- Write side (ingester) --
@@ -145,9 +158,11 @@ class Store:
                 "SELECT DISTINCT file_path FROM forecasts WHERE model = ? AND init_time = ?",
                 key,
             ).fetchall()
+            run_dirs: set[Path] = set()
             for f in files:
                 p = Path(f["file_path"])
                 if p.exists():
+                    run_dirs.add(p.parent)
                     p.unlink()
             self._conn.execute(
                 "DELETE FROM forecasts WHERE model = ? AND init_time = ?", key,
@@ -155,10 +170,10 @@ class Store:
             self._conn.execute(
                 "DELETE FROM runs WHERE model = ? AND init_time = ?", key,
             )
-            # Clean up empty run directory
-            run_dir = self.grib_dir / row["model"] / f"{init_time:%Y-%m-%d-%Hz}"
-            if run_dir.is_dir() and not any(run_dir.iterdir()):
-                run_dir.rmdir()
+            # Clean up empty run directories
+            for run_dir in run_dirs:
+                if run_dir.is_dir() and not any(run_dir.iterdir()):
+                    run_dir.rmdir()
             log.info("[retention] Deleted %s %s (%d files)",
                      row["model"], row["init_time"], len(files))
         self._conn.commit()

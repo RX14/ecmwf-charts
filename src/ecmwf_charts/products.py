@@ -47,7 +47,7 @@ _ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]
 
 AIFS_ENS = ProductConfig(
     name="aifs-ens",
-    model="aifs-ens",
+    model="aifs",
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
     earliest_release_minutes=325,       # observed min ~330m
@@ -97,7 +97,7 @@ IFS_SINGLE = ProductConfig(
 
 AIFS_SINGLE = ProductConfig(
     name="aifs-single",
-    model="aifs-single",
+    model="aifs",
     steps=list(range(0, 366, 6)),
     run_hours=[0, 6, 12, 18],
     earliest_release_minutes=305,       # observed min ~308m

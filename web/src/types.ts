@@ -32,7 +32,7 @@ export interface ModelGroup {
 }
 
 export const MODELS: ModelGroup[] = [
-  { label: 'AIFS', apiModels: ['aifs-ens', 'aifs-single'] },
+  { label: 'AIFS', apiModels: ['aifs'] },
   { label: 'IFS', apiModels: ['ifs'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
 ]

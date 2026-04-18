@@ -5,8 +5,7 @@ import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode } from './type
 import { WIND_UNITS } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
-  'aifs-ens':      { label: 'AIFS',    color: '#2563eb' },
-  'aifs-single':   { label: 'AIFS',    color: '#2563eb' },
+  'aifs':          { label: 'AIFS',    color: '#2563eb' },
   'ifs':           { label: 'IFS',     color: '#d97706' },
   'icon-d2':       { label: 'ICON-D2', color: '#059669' },
 }
