@@ -37,6 +37,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
 ]
 
+export type PrecipMode = 'rate' | 'accumulated'
 export type WindUnit = 'm/s' | 'km/h' | 'kt' | 'mph'
 export const WIND_UNITS: { key: WindUnit; label: string; factor: number }[] = [
   { key: 'm/s',  label: 'm/s',  factor: 1 },

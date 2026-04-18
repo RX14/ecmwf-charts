@@ -1,7 +1,7 @@
 import { useRef, useEffect, useState } from 'react'
 import * as echarts from 'echarts'
 import SunCalc from 'suncalc3'
-import type { ParamData, ParamConfig, Trace, WindUnit } from './types.js'
+import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode } from './types.js'
 import { WIND_UNITS } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
@@ -85,10 +85,10 @@ function precipRate(values: number[], steps: number[]): number[] {
   })
 }
 
-function invisibleSeries(data: ParamData, isPrecip: boolean): echarts.SeriesOption[] {
+function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): echarts.SeriesOption[] {
   return data.traces.map(t => {
     const initMs = new Date(t.init_time + 'Z').getTime()
-    const vals = isPrecip ? precipRate(t.values, t.steps) : t.values
+    const vals = transform ? transform(t) : t.values
     return {
       type: 'line' as const,
       data: t.steps.map((s, i) => [initMs + s * 3600_000, vals[i]]),
@@ -605,7 +605,7 @@ function buildMeteogramSeries(
 ): echarts.SeriesOption[] {
   const datasets = [...Object.values(allData)]
   if (compareAllData) datasets.push(...Object.values(compareAllData))
-  return datasets.flatMap(d => invisibleSeries(d, false))
+  return datasets.flatMap(d => invisibleSeries(d))
 }
 
 function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allData: Record<string, ParamData>) {
@@ -722,7 +722,7 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
-function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData, mode: PrecipMode) {
   const t0 = performance.now()
   if (!data.traces.length) return
 
@@ -769,7 +769,7 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: P
     const target = isFC ? fcBuf : buf
     const contribution = isFC ? 1.0 / Math.max(pfCount, 1) : 1.0 / pfCount
 
-    const vals = precipRate(trace.values, trace.steps)
+    const vals = mode === 'rate' ? precipRate(trace.values, trace.steps) : trace.values
     const tInit = new Date(trace.init_time + 'Z').getTime()
     let si = 0
 
@@ -780,8 +780,13 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: P
       while (si < trace.steps.length - 1 && trace.steps[si + 1] < stepHours) si++
       if (stepHours < trace.steps[0] || stepHours > trace.steps[trace.steps.length - 1]) continue
 
-      // Step-wise: use current step value (no interpolation for precip rate)
-      const val = vals[si]
+      let val: number
+      if (mode === 'accumulated' && si < trace.steps.length - 1 && trace.steps[si] < stepHours) {
+        const f = (stepHours - trace.steps[si]) / (trace.steps[si + 1] - trace.steps[si])
+        val = vals[si] * (1 - f) + vals[si + 1] * f
+      } else {
+        val = vals[si]
+      }
 
       if (val <= 0) continue
 
@@ -941,9 +946,9 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   }
 }
 
-export function Chart({ data, allData, config, shading, windUnit, compareData, compareAllData }: {
+export function Chart({ data, allData, config, shading, windUnit, precipMode, compareData, compareAllData }: {
   data: ParamData; allData: Record<string, ParamData>; config: ParamConfig
-  shading: 'off' | 'contour' | 'kde' | 'adaptive'; windUnit: WindUnit
+  shading: 'off' | 'contour' | 'kde' | 'adaptive'; windUnit: WindUnit; precipMode: PrecipMode
   compareData: ParamData | null; compareAllData: Record<string, ParamData> | null
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -973,6 +978,11 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
     const isMeteogram = config.chartType === 'meteogram'
     const isPrecip = config.chartType === 'precip'
     const isPlume = !isMeteogram && !isPrecip
+    const precipTransform = isPrecip
+      ? precipMode === 'rate'
+        ? (t: Trace) => precipRate(t.values, t.steps)
+        : (t: Trace) => t.values  // accumulated: raw values
+      : undefined
 
     // For wind chart, derive speed from u/v components
     const chartData = isWind ? deriveWindSpeed(allData, windUnit) : data
@@ -996,23 +1006,12 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
     const series: echarts.SeriesOption[] = isMeteogram
       ? buildMeteogramSeries(allData, compareAllData)
       : isPrecip
-      ? chartData.traces.map(trace => {
-        // Invisible rate series for axis scaling — canvas renders the density
-        const vals = precipRate(trace.values, trace.steps)
-        const traceInit = new Date(trace.init_time + 'Z').getTime()
-        return {
-          type: 'line' as const,
-          data: trace.steps.map((s, i) => [traceInit + s * 3600_000, vals[i]]),
-          lineStyle: { width: 0, color: 'transparent' },
-          itemStyle: { color: 'transparent' },
-          showSymbol: false, silent: true, symbol: 'none',
-        }
-      })
+      ? invisibleSeries(chartData, precipTransform)
       : buildPlumeSeries(chartData)
 
     // Invisible compare series for axis scaling when toggling
     if (compareData && !isMeteogram) {
-      series.push(...invisibleSeries(compareData, isPrecip))
+      series.push(...invisibleSeries(compareData, precipTransform))
     }
 
     // Invisible series for night shading
@@ -1040,7 +1039,7 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
       },
       yAxis: {
         type: 'value',
-        name: isPrecip ? 'mm/h' : chartData.unit,
+        name: isPrecip ? (precipMode === 'rate' ? 'mm/h' : 'mm') : chartData.unit,
         nameLocation: 'middle',
         nameGap: 40,
         splitLine: { lineStyle: { color: (isPlume || isMeteogram || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
@@ -1105,7 +1104,7 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
     } else if (isMeteogram && densityRef.current) {
       renderMeteogram(densityRef.current, chartRef.current, allData)
     } else if (isPrecip && densityRef.current) {
-      renderPrecip(densityRef.current, chartRef.current, chartData)
+      renderPrecip(densityRef.current, chartRef.current, chartData, precipMode)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
@@ -1117,7 +1116,7 @@ export function Chart({ data, allData, config, shading, windUnit, compareData, c
     } else if (roseRef.current) {
       roseRef.current.width = 0; roseRef.current.height = 0
     }
-  }, [data, config, shading, windUnit, compareData, allData, compareAllData, resizeKey])
+  }, [data, config, shading, windUnit, precipMode, compareData, allData, compareAllData, resizeKey])
 
   const showRoses = config.chartType === 'wind'
 

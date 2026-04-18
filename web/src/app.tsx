@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import * as L from 'leaflet'
 import { Chart, DensityScale } from './chart.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS } from './types.js'
-import type { WindUnit } from './types.js'
+import type { WindUnit, PrecipMode } from './types.js'
 import type { RunInfo, ParamData } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
@@ -40,6 +40,7 @@ interface State {
   param: string
   shading: Shading
   windUnit: WindUnit
+  precipMode: PrecipMode
   lat: number
   lon: number
   data: Record<string, ParamData> | null
@@ -55,6 +56,7 @@ type Action =
   | { type: 'SELECT_PARAM'; param: string }
   | { type: 'SELECT_SHADING'; shading: Shading }
   | { type: 'SELECT_WIND_UNIT'; windUnit: WindUnit }
+  | { type: 'SELECT_PRECIP_MODE'; precipMode: PrecipMode }
   | { type: 'SELECT_LOCATION'; lat: number; lon: number }
   | { type: 'TOGGLE_PREV' }
   | { type: 'CLEAR_PREV' }
@@ -93,6 +95,8 @@ function reducer(state: State, action: Action): State {
       return { ...state, shading: action.shading }
     case 'SELECT_WIND_UNIT':
       return { ...state, windUnit: action.windUnit }
+    case 'SELECT_PRECIP_MODE':
+      return { ...state, precipMode: action.precipMode }
     case 'SELECT_LOCATION':
       return { ...state, lat: action.lat, lon: action.lon, data: null, prev: null }
     case 'TOGGLE_PREV': {
@@ -126,7 +130,7 @@ function closestTime(times: string[], target: string): string {
   return best
 }
 
-function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; windUnit?: string; lat?: number; lon?: number } {
+function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; windUnit?: string; precipMode?: PrecipMode; lat?: number; lon?: number } {
   const p = new URLSearchParams(location.search)
   const s = p.get('shading')
   const lat = p.get('lat'), lon = p.get('lon')
@@ -136,18 +140,20 @@ function readURL(): { model?: string; param?: string; initTime?: string; shading
     initTime: p.get('init_time') ?? undefined,
     shading: (s === 'off' || s === 'contour' || s === 'kde' || s === 'adaptive') ? s : undefined,
     windUnit: p.get('wind_unit') ?? undefined,
+    precipMode: (p.get('precip_mode') ?? undefined) as PrecipMode | undefined,
     lat: lat ? parseFloat(lat) : undefined,
     lon: lon ? parseFloat(lon) : undefined,
   }
 }
 
-function writeURL(model: string, param: string, initTime: string, shading: Shading, windUnit: WindUnit, lat: number, lon: number) {
+function writeURL(model: string, param: string, initTime: string, shading: Shading, windUnit: WindUnit, precipMode: PrecipMode, lat: number, lon: number) {
   const p = new URLSearchParams()
   if (model) p.set('model', model)
   if (param) p.set('param', param)
   if (initTime) p.set('init_time', initTime)
   if (shading !== 'off') p.set('shading', shading)
   if (windUnit !== 'km/h') p.set('wind_unit', windUnit)
+  if (precipMode !== 'rate') p.set('precip_mode', precipMode)
   if (lat !== DEFAULT_LAT || lon !== DEFAULT_LON) {
     p.set('lat', lat.toFixed(4))
     p.set('lon', lon.toFixed(4))
@@ -232,6 +238,7 @@ function App() {
   const [state, dispatch] = useReducer(reducer, {
     runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
     shading: url.shading ?? 'off', windUnit: (url.windUnit as WindUnit) ?? 'km/h',
+    precipMode: (url.precipMode as PrecipMode) ?? 'rate',
     lat: url.lat ?? DEFAULT_LAT, lon: url.lon ?? DEFAULT_LON,
     data: null, prev: null, loading: true, error: null,
   })
@@ -278,8 +285,8 @@ function App() {
 
   // Sync state to URL
   useEffect(() => {
-    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.lat, state.lon)
-  }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.lat, state.lon])
+    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.lat, state.lon)
+  }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.lat, state.lon])
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = PARAMS.find(p => p.key === state.param)!
@@ -319,7 +326,17 @@ function App() {
           >
             {WIND_UNITS.map(u => <option key={u.key} value={u.key}>{u.label}</option>)}
           </select>
+        ) : paramConfig.chartType === 'precip' ? (
+          <select
+            className="label-select"
+            value={state.precipMode}
+            onChange={e => dispatch({ type: 'SELECT_PRECIP_MODE', precipMode: e.target.value as PrecipMode })}
+          >
+            <option value="rate">mm/h</option>
+            <option value="accumulated">mm (accumulated)</option>
+          </select>
         ) : <span />}
+
         <div className="header-title">
           <select
             className="label-select"
@@ -346,6 +363,7 @@ function App() {
             config={paramConfig}
             shading={state.shading}
             windUnit={state.windUnit}
+            precipMode={state.precipMode}
             compareData={state.prev?.data?.[primaryKey] ?? null}
             compareAllData={state.prev?.data ?? null}
           />
