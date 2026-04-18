@@ -198,7 +198,7 @@ class StreamResult:
         self._stop_event.set()
 
 
-def _om_grid_and_data(reader: OmFileReader, model: str) -> tuple[str, OmFileReader]:
+def _om_grid_and_data(reader: OmFileReader, model: str, param: str = "") -> tuple[str, OmFileReader]:
     """Extract grid ID and data variable from an OM file.
 
     New files have a root group with 'grid' scalar and 'data' array children.
@@ -207,6 +207,12 @@ def _om_grid_and_data(reader: OmFileReader, model: str) -> tuple[str, OmFileRead
     try:
         grid_id = reader.get_child_by_name("grid").read_scalar()
         data_var = reader.get_child_by_name("data")
+        om_unit = reader.get_child_by_name("unit").read_scalar()
+        expected_unit = PARAM_UNITS.get(param)
+        if expected_unit and om_unit != expected_unit:
+            raise ValueError(
+                f"Unit mismatch for {param}: OM file has {om_unit!r}, expected {expected_unit!r}"
+            )
     except ValueError:
         if model not in _MODEL_DEFAULT_GRID:
             raise ValueError(f"No grid metadata and no default for model {model}")
@@ -347,7 +353,7 @@ class Reader:
                             found_new = True
                             continue
                         reader = OmFileReader(str(fc.file_path))
-                        grid_id, data_var = _om_grid_and_data(reader, run.model)
+                        grid_id, data_var = _om_grid_and_data(reader, run.model, param)
                         if grid_id not in nearest_cache:
                             nearest_cache[grid_id] = self._resolve_grid(grid_id).nearest(lat, lon)
                         point_slices = nearest_cache[grid_id][0]
