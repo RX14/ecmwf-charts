@@ -1202,23 +1202,62 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       } as echarts.SeriesOption)
     }
 
+    // Meteogram multi-grid: compute strip heights from trace counts
+    let windStripH = 0, precipStripH = 0
+    if (isMeteogram) {
+      if (allData['10u'] && allData['10v']) {
+        const ws = deriveWindSpeed(allData, 'km/h')
+        const fcN = ws.traces.filter(t => t.member_type === 'fc').length
+        const ensN = ws.traces.filter(t => t.member_type !== 'fc' && t.member_type !== '_anchor').length
+        windStripH = (fcN ? 4 : 0) + ensN
+      }
+      if (allData['tp']) {
+        const tp = allData['tp'].traces.filter(t => t.member_type !== '_anchor')
+        const fcN = tp.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
+        const ensN = tp.filter(t => t.member_type === 'pf' || t.member_type === 'ef').length
+        precipStripH = (fcN ? 4 : 0) + ensN
+      }
+      // Invisible series on strip grids for x-axis range + axisPointer snapping
+      if (allData['10u'] && allData['10v']) {
+        const ws = deriveWindSpeed(allData, 'km/h')
+        series.push(...invisibleSeries(ws).map(s => ({ ...s, xAxisIndex: 1, yAxisIndex: 1, silent: false })))
+      }
+      if (allData['tp']) {
+        series.push(...invisibleSeries(allData['tp']).map(s => ({ ...s, xAxisIndex: 2, yAxisIndex: 2, silent: false })))
+      }
+    }
+    const STRIP_GAP = 4
+
     const setOptStart = performance.now()
     chartRef.current.setOption({
       animation: false,
       useUTC: false,
       backgroundColor: 'transparent',
-      grid: { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
-      xAxis: {
-        type: 'time',
+      grid: isMeteogram ? [
+        { left: 25, right: 20, top: 10, bottom: windStripH + STRIP_GAP + precipStripH + STRIP_GAP + 30 },
+        { left: 25, right: 20, height: windStripH, bottom: precipStripH + STRIP_GAP + 30 },
+        { left: 25, right: 20, height: precipStripH, bottom: 30 },
+      ] : { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
+      xAxis: isMeteogram ? [
+        { type: 'time' as const, gridIndex: 0, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false } },
+        { type: 'time' as const, gridIndex: 1, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } },
+        { type: 'time' as const, gridIndex: 2, splitLine: { show: false } },
+      ] : {
+        type: 'time' as const,
         splitLine: { show: false },
       },
-      yAxis: {
-        type: 'value',
+      yAxis: isMeteogram ? [
+        { type: 'value' as const, gridIndex: 0, name: chartData.unit, nameLocation: 'middle' as const, nameGap: 40, splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } } },
+        { type: 'value' as const, gridIndex: 1, show: false },
+        { type: 'value' as const, gridIndex: 2, show: false },
+      ] : {
+        type: 'value' as const,
         name: isPrecip ? (precipMode === 'rate' ? 'mm/h' : 'mm') : chartData.unit,
-        nameLocation: 'middle',
+        nameLocation: 'middle' as const,
         nameGap: 40,
-        splitLine: { lineStyle: { color: (isPlume || isMeteogram || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
+        splitLine: { lineStyle: { color: (isPlume || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
+      ...(isMeteogram ? { axisPointer: { link: [{ xAxisIndex: [0, 1, 2] }] } } : {}),
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'line' },
@@ -1292,9 +1331,11 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       roseRef.current.width = 0; roseRef.current.height = 0
     }
 
-    // Render meteogram secondary strips (wind speed + precip)
+    // Render meteogram secondary strips (wind speed + precip) into grid 1 / grid 2
     if (isMeteogram && chartRef.current) {
-      // Compute x range from the main temp data for alignment
+      const getGridRect = (idx: number) =>
+        (chartRef.current as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', idx)?.coordinateSystem?.getRect()
+
       const tempTraces = allData['2t']?.traces ?? []
       if (tempTraces.length) {
         const mInitTime = new Date(tempTraces[0].init_time + 'Z').getTime()
@@ -1311,15 +1352,19 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         const mDataRight = Math.round(chartRef.current.convertToPixel('grid', [mXMax, 0])[0])
         const mDataW = mDataRight - mDataLeft
 
-        // Wind speed strip
-        if (windStripRef.current && allData['10u'] && allData['10v']) {
+        // Wind speed strip — positioned at grid 1
+        const windRect = getGridRect(1)
+        if (windStripRef.current && windRect && allData['10u'] && allData['10v']) {
+          windStripRef.current.style.top = `${windRect.y}px`
           const windSpeed = deriveWindSpeed(allData, 'km/h')
           renderMemberStrip(windStripRef.current, chartRef.current,
             windSpeed.traces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
         }
 
-        // Precip strip
-        if (precipStripRef.current && allData['tp']) {
+        // Precip strip — positioned at grid 2
+        const precipRect = getGridRect(2)
+        if (precipStripRef.current && precipRect && allData['tp']) {
+          precipStripRef.current.style.top = `${precipRect.y}px`
           const precipTraces = allData['tp'].traces.map(t => ({
             ...t, values: precipRate(t.values, t.steps),
           }))
@@ -1339,17 +1384,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <canvas ref={densityRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+        <canvas ref={windStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
+        <canvas ref={precipStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
         <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }} />
       </div>
       {showRoses && (
         <canvas ref={roseRef} style={{ width: '100%', height: 50, flexShrink: 0 }} />
-      )}
-      {config.chartType === 'meteogram' && (
-        <>
-          <canvas ref={windStripRef} style={{ width: '100%', flexShrink: 0 }} />
-          <div style={{ height: 4, flexShrink: 0 }} />
-          <canvas ref={precipStripRef} style={{ width: '100%', flexShrink: 0 }} />
-        </>
       )}
     </div>
   )
