@@ -28,8 +28,7 @@ API_PORT = 8000
 async def main():
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-        datefmt="%H:%M:%S",
+        format="%(name)s %(levelname)s %(message)s",
     )
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
@@ -104,8 +103,7 @@ def _data_dir() -> Path:
 def _run_cli(fn):
     logging.basicConfig(
         level=logging.INFO,
-        format="%(asctime)s %(name)s %(levelname)s %(message)s",
-        datefmt="%H:%M:%S",
+        format="%(name)s %(levelname)s %(message)s",
     )
     data_dir = _data_dir()
     store = Store(data_dir / "index.db", data_dir)
