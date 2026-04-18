@@ -11,7 +11,7 @@ const DEFAULT_LAT = 52.5257
 const DEFAULT_LON = 13.5697
 
 const MULTI_PARAMS: Record<string, string[]> = {
-  meteogram: ['2t', '2d', '10u', '10v', 'tp'],
+  meteogram: ['2t', '2d', '10u', '10v', 'tp', 'tcc'],
   wind: ['10u', '10v'],
 }
 

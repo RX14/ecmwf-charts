@@ -101,6 +101,13 @@ const PRECIP_SCALE: [number, number, number, number][] = [
   [100,  212, 212, 212],
 ]
 
+// Cloud cover (%): clear=white, overcast=grey
+const CLOUD_SCALE: [number, number, number, number][] = [
+  [  0, 255, 255, 255],
+  [ 50, 210, 210, 210],
+  [100, 120, 120, 120],
+]
+
 function scaleColor(value: number, scale: [number, number, number, number][]): [number, number, number, number] {
   if (value <= scale[0][0]) return [scale[0][1], scale[0][2], scale[0][3], 255]
   for (let i = 1; i < scale.length; i++) {
@@ -1123,6 +1130,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
   const roseRef = useRef<HTMLCanvasElement>(null)
   const windStripRef = useRef<HTMLCanvasElement>(null)
   const precipStripRef = useRef<HTMLCanvasElement>(null)
+  const cloudStripRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
   const [resizeKey, setResizeKey] = useState(0)
 
@@ -1200,11 +1208,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       if (isMeteogram) {
         series.push({ type: 'line', data: [], xAxisIndex: 1, yAxisIndex: 1, markArea: nightMarkArea } as echarts.SeriesOption)
         series.push({ type: 'line', data: [], xAxisIndex: 2, yAxisIndex: 2, markArea: nightMarkArea } as echarts.SeriesOption)
+        series.push({ type: 'line', data: [], xAxisIndex: 3, yAxisIndex: 3, markArea: nightMarkArea } as echarts.SeriesOption)
       }
     }
 
     // Meteogram multi-grid: compute strip heights from trace counts
-    let windStripH = 0, precipStripH = 0
+    let windStripH = 0, precipStripH = 0, cloudStripH = 0
     if (isMeteogram) {
       if (allData['10u'] && allData['10v']) {
         const ws = deriveWindSpeed(allData, 'km/h')
@@ -1218,6 +1227,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         const ensN = tp.filter(t => t.member_type === 'pf' || t.member_type === 'ef').length
         precipStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
       }
+      if (allData['tcc']) {
+        const tcc = allData['tcc'].traces.filter(t => t.member_type !== '_anchor')
+        const fcN = tcc.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
+        const ensN = tcc.filter(t => t.member_type === 'pf' || t.member_type === 'ef').length
+        cloudStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
+      }
       // Invisible series on strip grids for x-axis range + axisPointer snapping
       for (const src of [allData, compareAllData]) {
         if (!src) continue
@@ -1228,6 +1243,9 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         if (src['tp']) {
           series.push(...invisibleSeries(src['tp']).map(s => ({ ...s, xAxisIndex: 2, yAxisIndex: 2, silent: false })))
         }
+        if (src['tcc']) {
+          series.push(...invisibleSeries(src['tcc']).map(s => ({ ...s, xAxisIndex: 3, yAxisIndex: 3, silent: false })))
+        }
       }
     }
     const setOptStart = performance.now()
@@ -1236,14 +1254,16 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       useUTC: false,
       backgroundColor: 'transparent',
       grid: isMeteogram ? [
-        { left: 25, right: 20, top: 10, bottom: windStripH + precipStripH + 30 },
-        { left: 25, right: 20, height: windStripH, bottom: precipStripH + 30 },
-        { left: 25, right: 20, height: precipStripH, bottom: 30 },
+        { left: 25, right: 20, top: 10, bottom: windStripH + precipStripH + cloudStripH + 30 },
+        { left: 25, right: 20, height: windStripH, bottom: precipStripH + cloudStripH + 30 },
+        { left: 25, right: 20, height: precipStripH, bottom: cloudStripH + 30 },
+        { left: 25, right: 20, height: cloudStripH, bottom: 30 },
       ] : { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
       xAxis: isMeteogram ? [
         { type: 'time' as const, gridIndex: 0, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false } },
         { type: 'time' as const, gridIndex: 1, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } },
-        { type: 'time' as const, gridIndex: 2, splitLine: { show: false } },
+        { type: 'time' as const, gridIndex: 2, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } },
+        { type: 'time' as const, gridIndex: 3, splitLine: { show: false } },
       ] : {
         type: 'time' as const,
         splitLine: { show: false },
@@ -1252,6 +1272,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         { type: 'value' as const, gridIndex: 0, name: chartData.unit, nameLocation: 'middle' as const, nameGap: 40, splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } } },
         { type: 'value' as const, gridIndex: 1, show: false },
         { type: 'value' as const, gridIndex: 2, show: false },
+        { type: 'value' as const, gridIndex: 3, show: false },
       ] : {
         type: 'value' as const,
         name: isPrecip ? (precipMode === 'rate' ? 'mm/h' : 'mm') : chartData.unit,
@@ -1259,7 +1280,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         nameGap: 40,
         splitLine: { lineStyle: { color: (isPlume || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
-      ...(isMeteogram ? { axisPointer: { link: [{ xAxisIndex: [0, 1, 2] }] } } : {}),
+      ...(isMeteogram ? { axisPointer: { link: [{ xAxisIndex: [0, 1, 2, 3] }] } } : {}),
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'line' },
@@ -1373,10 +1394,19 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           renderMemberStrip(precipStripRef.current, chartRef.current,
             precipTraces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true)
         }
+
+        // Cloud cover strip — positioned at grid 3
+        const cloudRect = getGridRect(3)
+        if (cloudStripRef.current && cloudRect && allData['tcc']) {
+          cloudStripRef.current.style.top = `${cloudRect.y}px`
+          renderMemberStrip(cloudStripRef.current, chartRef.current,
+            allData['tcc'].traces.filter(t => t.member_type !== '_anchor'), mInitTime, mXMin, mXMax, mDataLeft, mDataW, CLOUD_SCALE)
+        }
       }
     } else {
       if (windStripRef.current) { windStripRef.current.width = 0; windStripRef.current.height = 0 }
       if (precipStripRef.current) { precipStripRef.current.width = 0; precipStripRef.current.height = 0 }
+      if (cloudStripRef.current) { cloudStripRef.current.width = 0; cloudStripRef.current.height = 0 }
     }
   }, [data, config, shading, windUnit, precipMode, compareData, allData, compareAllData, resizeKey])
 
@@ -1388,6 +1418,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         <canvas ref={densityRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         <canvas ref={windStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
         <canvas ref={precipStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
+        <canvas ref={cloudStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
         <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }} />
       </div>
       {showRoses && (
