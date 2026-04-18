@@ -70,6 +70,50 @@ export function DensityScale() {
   return <canvas ref={canvasRef} style={{ width: 120, height: 8, borderRadius: 2 }} />
 }
 
+// Fixed meteorological color scales (value → RGB)
+// Wind speed (km/h): calm → strong → extreme
+// Placeholder scales — to be replaced with verified Windy defaults
+// Wind speed (km/h)
+const WIND_SCALE: [number, number, number, number][] = [
+  [0,   255, 255, 255],
+  [10,  255, 255, 255],
+  [15,  130, 190, 255],
+  [25,  80, 165, 80],
+  [40,  220, 220, 50],
+  [55,  240, 160, 30],
+  [70,  220, 50, 30],
+  [90,  180, 40, 180],
+]
+// Precip rate (mm/h)
+const PRECIP_SCALE: [number, number, number, number][] = [
+  [0,   255, 255, 255],
+  [0.1, 180, 215, 255],
+  [0.5, 50, 150, 255],
+  [1,   0, 100, 210],
+  [3,   20, 200, 20],
+  [6,   255, 240, 40],
+  [10,  240, 100, 0],
+  [20,  180, 0, 0],
+  [40,  190, 0, 250],
+]
+
+function scaleColor(value: number, scale: [number, number, number, number][]): [number, number, number, number] {
+  if (value <= scale[0][0]) return [scale[0][1], scale[0][2], scale[0][3], 255]
+  for (let i = 1; i < scale.length; i++) {
+    if (value <= scale[i][0]) {
+      const f = (value - scale[i - 1][0]) / (scale[i][0] - scale[i - 1][0])
+      return [
+        Math.round(scale[i - 1][1] * (1 - f) + scale[i][1] * f),
+        Math.round(scale[i - 1][2] * (1 - f) + scale[i][2] * f),
+        Math.round(scale[i - 1][3] * (1 - f) + scale[i][3] * f),
+        255,
+      ]
+    }
+  }
+  const last = scale[scale.length - 1]
+  return [last[1], last[2], last[3], 255]
+}
+
 const LAT = 52.5257
 const LON = 13.5697
 
@@ -603,8 +647,11 @@ function buildMeteogramSeries(
   allData: Record<string, ParamData>,
   compareAllData: Record<string, ParamData> | null,
 ): echarts.SeriesOption[] {
-  const datasets = [...Object.values(allData)]
-  if (compareAllData) datasets.push(...Object.values(compareAllData))
+  const datasets: ParamData[] = []
+  for (const key of ['2t', '2d']) {
+    if (allData[key]) datasets.push(allData[key])
+    if (compareAllData?.[key]) datasets.push(compareAllData[key])
+  }
   return datasets.flatMap(d => invisibleSeries(d))
 }
 
@@ -720,6 +767,63 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
 
   const t1 = performance.now()
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
+}
+
+function renderMemberStrip(
+  canvas: HTMLCanvasElement, chart: echarts.ECharts,
+  traces: Trace[], initTime: number,
+  xMinData: number, xMaxData: number, dataLeft: number, dataW: number,
+  scale: [number, number, number, number][],
+  stepwise = false,
+) {
+  if (!traces.length) return
+
+  const dpr = window.devicePixelRatio || 1
+  const nMembers = traces.length
+  const nX = Math.round(dataW * dpr)
+  const rowsPerMember = Math.round(dpr)
+  const nY = nMembers * rowsPerMember
+  canvas.width = Math.round(canvas.offsetWidth * dpr)
+  canvas.height = nY
+  canvas.style.height = `${nMembers}px`
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+  const img = ctx.createImageData(nX, nY)
+  const pixels = img.data
+
+  for (let mi = 0; mi < nMembers; mi++) {
+    const t = traces[mi]
+    const tInit = new Date(t.init_time + 'Z').getTime()
+    let si = 0
+    const yStart = mi * rowsPerMember
+
+    for (let xi = 0; xi < nX; xi++) {
+      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
+      const stepHours = (dataTime - tInit) / 3600_000
+
+      while (si < t.steps.length - 1 && t.steps[si + 1] < stepHours) si++
+      if (stepHours < t.steps[0] || stepHours > t.steps[t.steps.length - 1]) continue
+
+      let val: number
+      if (stepwise || si >= t.steps.length - 1 || t.steps[si] >= stepHours) {
+        val = t.values[si]
+      } else {
+        const f = (stepHours - t.steps[si]) / (t.steps[si + 1] - t.steps[si])
+        val = t.values[si] * (1 - f) + t.values[si + 1] * f
+      }
+
+      // Fill all pixel rows for this member
+      const [cr, cg, cb, ca] = scaleColor(val, scale)
+      for (let r = 0; r < rowsPerMember && yStart + r < nY; r++) {
+        const idx = ((yStart + r) * nX + xi) * 4
+        pixels[idx] = cr; pixels[idx + 1] = cg; pixels[idx + 2] = cb; pixels[idx + 3] = ca
+      }
+    }
+    si = 0
+  }
+
+  ctx.putImageData(img, Math.round(dataLeft * dpr), 0)
 }
 
 function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData, mode: PrecipMode) {
@@ -954,6 +1058,8 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
   const containerRef = useRef<HTMLDivElement>(null)
   const densityRef = useRef<HTMLCanvasElement>(null)
   const roseRef = useRef<HTMLCanvasElement>(null)
+  const windStripRef = useRef<HTMLCanvasElement>(null)
+  const precipStripRef = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
   const [resizeKey, setResizeKey] = useState(0)
 
@@ -1116,6 +1222,46 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     } else if (roseRef.current) {
       roseRef.current.width = 0; roseRef.current.height = 0
     }
+
+    // Render meteogram secondary strips (wind speed + precip)
+    if (isMeteogram && chartRef.current) {
+      // Compute x range from the main temp data for alignment
+      const tempTraces = allData['2t']?.traces ?? []
+      if (tempTraces.length) {
+        const mInitTime = new Date(tempTraces[0].init_time + 'Z').getTime()
+        let mXMin = Infinity, mXMax = -Infinity
+        for (const t of tempTraces) {
+          const tInit = new Date(t.init_time + 'Z').getTime()
+          for (const s of t.steps) {
+            const x = tInit + s * 3600_000
+            if (x < mXMin) mXMin = x
+            if (x > mXMax) mXMax = x
+          }
+        }
+        const mDataLeft = Math.round(chartRef.current.convertToPixel('grid', [mXMin, 0])[0])
+        const mDataRight = Math.round(chartRef.current.convertToPixel('grid', [mXMax, 0])[0])
+        const mDataW = mDataRight - mDataLeft
+
+        // Wind speed strip
+        if (windStripRef.current && allData['10u'] && allData['10v']) {
+          const windSpeed = deriveWindSpeed(allData, 'km/h')
+          renderMemberStrip(windStripRef.current, chartRef.current,
+            windSpeed.traces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
+        }
+
+        // Precip strip
+        if (precipStripRef.current && allData['tp']) {
+          const precipTraces = allData['tp'].traces.map(t => ({
+            ...t, values: precipRate(t.values, t.steps),
+          }))
+          renderMemberStrip(precipStripRef.current, chartRef.current,
+            precipTraces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true)
+        }
+      }
+    } else {
+      if (windStripRef.current) { windStripRef.current.width = 0; windStripRef.current.height = 0 }
+      if (precipStripRef.current) { precipStripRef.current.width = 0; precipStripRef.current.height = 0 }
+    }
   }, [data, config, shading, windUnit, precipMode, compareData, allData, compareAllData, resizeKey])
 
   const showRoses = config.chartType === 'wind'
@@ -1128,6 +1274,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       </div>
       {showRoses && (
         <canvas ref={roseRef} style={{ width: '100%', height: 50, flexShrink: 0 }} />
+      )}
+      {config.chartType === 'meteogram' && (
+        <>
+          <canvas ref={windStripRef} style={{ width: '100%', flexShrink: 0 }} />
+          <canvas ref={precipStripRef} style={{ width: '100%', flexShrink: 0 }} />
+        </>
       )}
     </div>
   )
