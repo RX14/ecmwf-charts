@@ -224,42 +224,43 @@ class Reader:
 
         raise ValueError(f"Unknown grid for model {model}")
 
-    def read(self, param: str, lat: float, lon: float, runs: list[Run] | None = None) -> ParamData:
+    async def read(self, param: str, lat: float, lon: float, runs: list[Run] | None = None) -> ParamData:
         """Read all traces for a param at a location across the given runs."""
         if runs is None:
             runs = self._store.list_runs()
 
-        unit = PARAM_UNITS.get(param, "")
+        result = await self.stream([param], lat, lon, runs)
+        result.stop()  # read what's on disk now, don't poll
 
-        grid_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
-        all_traces = []
-        actual_lat, actual_lon = lat, lon
-
-        for run in runs:
-            member_data, actual_lat, actual_lon = self._read_run(
-                run, param, lat, lon, grid_cache,
-            )
-            if member_data is None:
-                continue
-
-            for (mt, member_num), step_vals in sorted(member_data.items()):
-                if all(math.isnan(v) for v in step_vals.values()):
+        # Collect step results and reshape into per-member traces
+        member_data: dict[tuple[str, int, str], dict[int, float]] = {}  # (model, member, mt) → {step: val}
+        async for step in result.points:
+            for m, val in enumerate(step.values):
+                if val is None:
                     continue
-                sorted_steps = sorted(step_vals.keys())
-                all_traces.append(Trace(
-                    model=run.model,
-                    init_time=run.init_time.isoformat(),
-                    member_type=mt,
-                    member=member_num,
-                    steps=sorted_steps,
-                    values=[step_vals[s] for s in sorted_steps],
-                ))
+                key = (step.model, m, step.member_type)
+                if key not in member_data:
+                    member_data[key] = {}
+                member_data[key][step.step] = val
+
+        all_traces = []
+        for (model, member_num, mt), step_vals in sorted(member_data.items()):
+            sorted_steps = sorted(step_vals.keys())
+            run = next(r for r in runs if r.model == model)
+            all_traces.append(Trace(
+                model=model,
+                init_time=run.init_time.isoformat(),
+                member_type=mt,
+                member=member_num,
+                steps=sorted_steps,
+                values=[step_vals[s] for s in sorted_steps],
+            ))
 
         return ParamData(
             param=param,
-            unit=unit,
-            lat=actual_lat,
-            lon=actual_lon,
+            unit=result.units.get(param, ""),
+            lat=result.lat,
+            lon=result.lon,
             traces=all_traces,
         )
 
@@ -278,11 +279,18 @@ class Reader:
 
         for run in runs:
             if run.model not in grid_cache:
-                grid_cache[run.model] = self._nearest(run.model, lat, lon)
+                try:
+                    grid_cache[run.model] = self._nearest(run.model, lat, lon)
+                except ValueError:
+                    log.warning("[stream] Unknown grid for model %s, skipping", run.model)
+                    continue
                 _, actual_lat, actual_lon = grid_cache[run.model]
             if run.model not in expected:
                 steps, member_types = expected_for_model(run.model, run.init_time.hour)
                 expected[run.model] = ModelExpected(steps=steps, member_types=member_types)
+
+        # Filter runs to only those with known grids
+        runs = [r for r in runs if r.model in grid_cache]
 
         units = {p: PARAM_UNITS.get(p, "") for p in params}
         expected_keys = {
@@ -305,7 +313,7 @@ class Reader:
             n_files = 0
             t0 = time.perf_counter()
             try:
-                while sent != expected_keys and not stop_event.is_set():
+                while True:
                     # Collect all available forecasts, sorted step-major
                     pending: list[tuple[int, Run, str, ForecastFile]] = []
                     for run in runs:
@@ -326,8 +334,6 @@ class Reader:
                             sent.add(key)
                             found_new = True
                             continue
-                        if stop_event.is_set():
-                            return
                         point_slices = grid_cache[run.model][0]
                         reader = OmFileReader(str(fc.file_path))
                         data = np.array(reader[(*point_slices, slice(None))]).flatten()
@@ -343,7 +349,7 @@ class Reader:
                         )
                         sent.add(key)
                         found_new = True
-                    if sent == expected_keys:
+                    if sent == expected_keys or stop_event.is_set():
                         break
                     if not found_new:
                         await asyncio.sleep(1)
@@ -363,43 +369,4 @@ class Reader:
             _stop_event=stop_event,
         )
 
-    def _read_run(
-        self,
-        run: Run,
-        param: str,
-        lat: float,
-        lon: float,
-        grid_cache: dict[str, tuple[tuple[slice, ...], float, float]],
-    ) -> tuple[dict[tuple[str, int], dict[int, float]] | None, float, float]:
-        forecasts = self._store.get_forecasts(run, param)
-        if not forecasts:
-            return None, lat, lon
-        if run.model not in grid_cache:
-            grid_cache[run.model] = self._nearest(run.model, lat, lon)
-        point_slices, actual_lat, actual_lon = grid_cache[run.model]
-
-        member_data: dict[tuple[str, int], dict[int, float]] = {}
-        t0 = time.perf_counter()
-        for fc in forecasts:
-            if not fc.file_path.exists():
-                log.warning("[read] %s %s: missing %s, skipping",
-                            run.model, run.init_time.strftime("%Hz"), fc.file_path.name)
-                continue
-            reader = OmFileReader(str(fc.file_path))
-            data = np.array(reader[(*point_slices, slice(None))]).flatten()
-            reader.close()
-            for m in range(len(data)):
-                val = float(data[m])
-                key = (fc.member_type.value, m)
-                if key not in member_data:
-                    member_data[key] = {}
-                member_data[key][fc.step] = val
-        t_read = time.perf_counter() - t0
-
-        log.info(
-            "[read] %s %s param=%s: %.0fms (%d om files)",
-            run.model, run.init_time.strftime("%Hz"), forecasts[0].param,
-            t_read * 1000, len(forecasts),
-        )
-        return member_data, actual_lat, actual_lon
 

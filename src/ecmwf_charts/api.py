@@ -38,7 +38,7 @@ def make_app(store: Store) -> Starlette:
             for r in runs
         ])
 
-    def get_traces(request: Request) -> JSONResponse:
+    async def get_traces(request: Request) -> JSONResponse:
         try:
             model = request.query_params["model"]
             init_time = datetime.fromisoformat(request.query_params["init_time"])
@@ -49,7 +49,7 @@ def make_app(store: Store) -> Starlette:
             return JSONResponse({"error": str(e)}, status_code=400)
 
         runs = [Run(model=m.strip(), init_time=init_time) for m in model.split(",")]
-        data = reader.read(param, lat, lon, runs=runs)
+        data = await reader.read(param, lat, lon, runs=runs)
         return JSONResponse(asdict(data))
 
     async def stream(request: Request) -> StreamingResponse:

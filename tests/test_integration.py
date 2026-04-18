@@ -296,7 +296,7 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
 
     # -- Reader: extracts a plausible temperature for Berlin via the KDTree --
     reader = Reader(store)
-    result = reader.read("2t", 52.52, 13.40, runs=[run])
+    result = await reader.read("2t", 52.52, 13.40, runs=[run])
     assert len(result.traces) == 1
     trace = result.traces[0]
     assert trace.member_type == "fc"

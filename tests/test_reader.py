@@ -82,10 +82,11 @@ class TestReaderUnstructuredDispatch:
         store.register_forecasts(run, 0, MemberType.FC, "https://test/fc_000", param_files)
         return store, run
 
-    def test_reads_unstructured_grid_forecast(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_reads_unstructured_grid_forecast(self, tmp_path):
         store, run = self._store_with_icon_d2_om(tmp_path)
         reader = Reader(store)
-        result = reader.read("2t", 52.52, 13.40, runs=[run])
+        result = await reader.read("2t", 52.52, 13.40, runs=[run])
         store.close()
 
         assert len(result.traces) == 1
@@ -93,12 +94,13 @@ class TestReaderUnstructuredDispatch:
         assert trace.steps == [0]
         assert -40 < trace.values[0] < 50
 
-    def test_halo_cell_returns_no_traces(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_halo_cell_returns_no_traces(self, tmp_path):
         """Halo cells outside the domain have NaN values. With only
         one step, the all-NaN trace is filtered out — no data."""
         store, run = self._store_with_icon_d2_om(tmp_path)
         reader = Reader(store)
-        result = reader.read("2t", 62.0, 5.0, runs=[run])
+        result = await reader.read("2t", 62.0, 5.0, runs=[run])
         store.close()
 
         assert len(result.traces) == 0
@@ -157,6 +159,18 @@ class TestRegularGrid:
         assert s1 == s2  # 180° and -180° are the same column
 
 
+# -- Helpers --
+
+def _mock_expected(model, hour):
+    """Return expected (steps, member_types) matching the test fixtures."""
+    return STEPS, ["cf", "pf"]
+
+
+async def _collect(async_iter):
+    """Drain an async iterator into a list."""
+    return [item async for item in async_iter]
+
+
 # -- OM reader path --
 
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
@@ -184,37 +198,41 @@ class TestOmReaderPath:
         yield store, run
         store.close()
 
-    def test_returns_traces(self, om_store):
+    @pytest.mark.asyncio
+    async def test_returns_traces(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2t", LAT, LON, runs=[run])
+        result = await reader.read("2t", LAT, LON, runs=[run])
         assert isinstance(result, ParamData)
         assert result.param == "2t"
 
-    def test_trace_count(self, om_store):
+    @pytest.mark.asyncio
+    async def test_trace_count(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         cf = [t for t in result.traces if t.member_type == "cf"]
         pf = [t for t in result.traces if t.member_type == "pf"]
         assert len(cf) == 1
         assert len(pf) == N_PF_MEMBERS
 
-    def test_steps_on_each_trace(self, om_store):
+    @pytest.mark.asyncio
+    async def test_steps_on_each_trace(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         for trace in result.traces:
             assert trace.steps == STEPS
 
-    def test_no_conversion_applied(self, om_store):
+    @pytest.mark.asyncio
+    async def test_no_conversion_applied(self, om_store):
         """OM values are already in display units — Reader must not re-convert."""
         from omfiles import OmFileReader
         from ecmwf_charts.reader import GRID_0_25
 
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2t", LAT, LON, runs=[run])
+        result = await reader.read("2t", LAT, LON, runs=[run])
         cf = next(t for t in result.traces if t.member_type == "cf")
 
         # Read the same cell directly from the OM file — no Reader involvement
@@ -227,53 +245,60 @@ class TestOmReaderPath:
         # Reader should return the raw value — no CONVERSIONS applied
         assert abs(cf.values[0] - raw_val) < 0.06  # within sf=20 precision
 
-    def test_unit_string(self, om_store):
+    @pytest.mark.asyncio
+    async def test_unit_string(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2t", LAT, LON, runs=[run])
+        result = await reader.read("2t", LAT, LON, runs=[run])
         assert result.unit == "°C"
 
-    def test_pf_members_are_distinct(self, om_store):
+    @pytest.mark.asyncio
+    async def test_pf_members_are_distinct(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         pf = [t for t in result.traces if t.member_type == "pf"]
         members = {t.member for t in pf}
         assert len(members) == N_PF_MEMBERS
 
-    def test_different_params_give_different_values(self, om_store):
+    @pytest.mark.asyncio
+    async def test_different_params_give_different_values(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        d2 = reader.read("2d", LAT, LON, runs=[run])
-        t2 = reader.read("2t", LAT, LON, runs=[run])
+        d2 = await reader.read("2d", LAT, LON, runs=[run])
+        t2 = await reader.read("2t", LAT, LON, runs=[run])
         cf_2d = next(t for t in d2.traces if t.member_type == "cf")
         cf_2t = next(t for t in t2.traces if t.member_type == "cf")
         # 2t base is 10K higher than 2d → ~10°C difference
         assert cf_2t.values[0] > cf_2d.values[0] + 5
 
-    def test_trace_metadata(self, om_store):
+    @pytest.mark.asyncio
+    async def test_trace_metadata(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         cf = result.traces[0]
         assert cf.model == "aifs"
         assert cf.init_time == "2026-04-10T12:00:00"
 
-    def test_values_length_matches_steps(self, om_store):
+    @pytest.mark.asyncio
+    async def test_values_length_matches_steps(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         for trace in result.traces:
             assert len(trace.values) == len(trace.steps)
 
-    def test_snaps_to_nearest_grid_point(self, om_store):
+    @pytest.mark.asyncio
+    async def test_snaps_to_nearest_grid_point(self, om_store):
         store, run = om_store
         reader = Reader(store)
-        result = reader.read("2d", 52.6, 13.4, runs=[run])
+        result = await reader.read("2d", 52.6, 13.4, runs=[run])
         assert abs(result.lat - 52.5) < 0.25
         assert abs(result.lon - 13.5) < 0.25
 
-    def test_reads_old_sparse_member_layout(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_reads_old_sparse_member_layout(self, tmp_path):
         """Old PF files have a phantom NaN at member index 0. Reader must
         skip it and still return the real members."""
         from omfiles import OmFileWriter
@@ -296,7 +321,7 @@ class TestOmReaderPath:
                                  [("2t", om_path)])
 
         reader = Reader(store)
-        result = reader.read("2t", LAT, LON, runs=[run])
+        result = await reader.read("2t", LAT, LON, runs=[run])
         pf = [t for t in result.traces if t.member_type == "pf"]
         assert len(pf) == 3  # NaN member filtered out
         values = {t.values[0] for t in pf}
@@ -307,7 +332,8 @@ class TestOmReaderPath:
 class TestOmFcMemberType:
     """FC (deterministic forecast) via OM path."""
 
-    def test_fc_traces_returned(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_fc_traces_returned(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = Run("aifs", datetime(2026, 4, 10, 12))
         store.create_run(run)
@@ -319,7 +345,7 @@ class TestOmFcMemberType:
                     [(param, om_path)],
                 )
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
         assert result.traces[0].member_type == "fc"
         assert result.traces[0].steps == STEPS
@@ -327,7 +353,8 @@ class TestOmFcMemberType:
 
 
 class TestOmMultipleRuns:
-    def test_multiple_runs_produce_separate_traces(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_multiple_runs_produce_separate_traces(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run1 = Run("aifs", datetime(2026, 4, 10, 12))
         run2 = Run("ifs", datetime(2026, 4, 10, 12))
@@ -342,12 +369,13 @@ class TestOmMultipleRuns:
                         [(param, om_path)],
                     )
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON)
+        result = await reader.read("2d", LAT, LON)
         models = set(t.model for t in result.traces)
         assert models == {"aifs", "ifs"}
         store.close()
 
-    def test_reads_incomplete_runs(self, tmp_path):
+    @pytest.mark.asyncio
+    async def test_reads_incomplete_runs(self, tmp_path):
         """A run with only some steps registered still returns those steps."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = Run("aifs", datetime(2026, 4, 10, 12))
@@ -360,17 +388,10 @@ class TestOmMultipleRuns:
                 [(param, om_path)],
             )
         reader = Reader(store)
-        result = reader.read("2d", LAT, LON, runs=[run])
+        result = await reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
         assert result.traces[0].steps == [0]
         store.close()
-
-
-# -- Streaming --
-
-def _mock_expected(model, hour):
-    """Return expected (steps, member_types) matching the test fixtures."""
-    return STEPS, ["cf", "pf"]
 
 
 async def _collect(async_iter):
