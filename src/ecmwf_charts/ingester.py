@@ -250,7 +250,7 @@ class Ingester:
                 if attempt == self.MAX_RETRIES:
                     raise
                 delay = 60 * attempt
-                log.warning("[%s] Attempt %d/%d failed for %s, retrying in %ds: %s",
+                log.warning("[%s] Attempt %d/%d failed for %s, retrying in %ds: %r",
                             job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
             except (httpx.ConnectError, httpx.ConnectTimeout):
@@ -259,7 +259,7 @@ class Ingester:
                 if attempt == self.MAX_RETRIES:
                     raise
                 delay = 60 * attempt
-                log.warning("[%s] Attempt %d/%d failed for %s, retrying in %ds: %s",
+                log.warning("[%s] Attempt %d/%d failed for %s, retrying in %ds: %r",
                             job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
 
