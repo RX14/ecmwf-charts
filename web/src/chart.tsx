@@ -72,17 +72,16 @@ export function DensityScale() {
 
 // Fixed meteorological color scales (value → RGB)
 // Wind speed (km/h): calm → strong → extreme
-// Placeholder scales — to be replaced with verified Windy defaults
-// Wind speed (km/h)
+// Windy meteogram wind scale — from _shared-additional-colors.js "windDetail"
+// Source values in m/s, converted to km/h. Windy interpolates in YUV space.
 const WIND_SCALE: [number, number, number, number][] = [
-  [0,   255, 255, 255],
-  [10,  255, 255, 255],
-  [15,  130, 190, 255],
-  [25,  80, 165, 80],
-  [40,  220, 220, 50],
-  [55,  240, 160, 30],
-  [70,  220, 50, 30],
-  [90,  180, 40, 180],
+  [  0.0, 255, 255, 255],  // 0 m/s — white
+  [ 10.8, 255, 255, 255],  // 3 m/s — still white
+  [ 14.4,   0, 200, 254],  // 4 m/s — cyan
+  [ 21.6,   0, 230,   0],  // 6 m/s — green
+  [ 36.0, 254, 174,   0],  // 10 m/s — orange
+  [ 68.4, 254,   0, 150],  // 19 m/s — magenta
+  [360.0, 151,  50, 222],  // 100 m/s — purple
 ]
 // Precip rate (mm/h)
 const PRECIP_SCALE: [number, number, number, number][] = [
