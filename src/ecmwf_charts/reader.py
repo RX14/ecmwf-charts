@@ -319,37 +319,43 @@ class Reader:
             t0 = time.perf_counter()
             try:
                 while sent != expected_keys and not stop_event.is_set():
-                    found_new = False
+                    # Collect all available forecasts, sorted step-major
+                    pending: list[tuple[int, Run, str, ForecastFile]] = []
                     for run in runs:
-                        point_slices = grid_cache[run.model][0]
                         for param in params:
                             for fc in self._store.get_forecasts(run, param):
                                 key = (run.model, fc.step, fc.member_type.value, param)
-                                if key in sent:
-                                    continue
-                                if not fc.file_path.exists():
-                                    log.warning("[stream] %s %s: missing %s, skipping",
-                                                run.model, run.init_time.strftime("%Hz"),
-                                                fc.file_path.name)
-                                    sent.add(key)
-                                    found_new = True
-                                    continue
-                                if stop_event.is_set():
-                                    return
-                                reader = OmFileReader(str(fc.file_path))
-                                data = np.array(reader[(*point_slices, slice(None))]).flatten()
-                                reader.close()
-                                n_files += 1
-                                values = [None if math.isnan(float(v)) else float(v) for v in data]
-                                yield StepResult(
-                                    model=run.model,
-                                    step=fc.step,
-                                    member_type=fc.member_type.value,
-                                    param=param,
-                                    values=values,
-                                )
-                                sent.add(key)
-                                found_new = True
+                                if key not in sent:
+                                    pending.append((fc.step, run, param, fc))
+                    pending.sort(key=lambda t: t[0])
+
+                    found_new = False
+                    for _, run, param, fc in pending:
+                        key = (run.model, fc.step, fc.member_type.value, param)
+                        if not fc.file_path.exists():
+                            log.warning("[stream] %s %s: missing %s, skipping",
+                                        run.model, run.init_time.strftime("%Hz"),
+                                        fc.file_path.name)
+                            sent.add(key)
+                            found_new = True
+                            continue
+                        if stop_event.is_set():
+                            return
+                        point_slices = grid_cache[run.model][0]
+                        reader = OmFileReader(str(fc.file_path))
+                        data = np.array(reader[(*point_slices, slice(None))]).flatten()
+                        reader.close()
+                        n_files += 1
+                        values = [None if math.isnan(float(v)) else float(v) for v in data]
+                        yield StepResult(
+                            model=run.model,
+                            step=fc.step,
+                            member_type=fc.member_type.value,
+                            param=param,
+                            values=values,
+                        )
+                        sent.add(key)
+                        found_new = True
                     if sent == expected_keys:
                         break
                     if not found_new:
