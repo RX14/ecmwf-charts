@@ -810,7 +810,7 @@ function renderMemberStrip(
   const ensTraces = traces.filter(t => t.member_type !== 'fc')
 
   const FC_CSS_PX = 4
-  const ENS_CSS_PX = 1
+  const ENS_CSS_PX = ensTraces.length < 25 ? 2 : 1
   const fcRows = Math.round(FC_CSS_PX * dpr)
   const ensRowsPer = Math.round(ENS_CSS_PX * dpr)
   const totalCssH = (fcTraces.length ? FC_CSS_PX : 0) + ensTraces.length * ENS_CSS_PX
@@ -1210,13 +1210,13 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         const ws = deriveWindSpeed(allData, 'km/h')
         const fcN = ws.traces.filter(t => t.member_type === 'fc').length
         const ensN = ws.traces.filter(t => t.member_type !== 'fc' && t.member_type !== '_anchor').length
-        windStripH = (fcN ? 4 : 0) + ensN
+        windStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
       }
       if (allData['tp']) {
         const tp = allData['tp'].traces.filter(t => t.member_type !== '_anchor')
         const fcN = tp.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
         const ensN = tp.filter(t => t.member_type === 'pf' || t.member_type === 'ef').length
-        precipStripH = (fcN ? 4 : 0) + ensN
+        precipStripH = (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
       }
       // Invisible series on strip grids for x-axis range + axisPointer snapping
       for (const src of [allData, compareAllData]) {
@@ -1360,16 +1360,16 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           windStripRef.current.style.top = `${windRect.y}px`
           const windSpeed = deriveWindSpeed(allData, 'km/h')
           renderMemberStrip(windStripRef.current, chartRef.current,
-            windSpeed.traces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
+            windSpeed.traces.filter(t => t.member_type !== '_anchor'), mInitTime, mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
         }
 
         // Precip strip — positioned at grid 2
         const precipRect = getGridRect(2)
         if (precipStripRef.current && precipRect && allData['tp']) {
           precipStripRef.current.style.top = `${precipRect.y}px`
-          const precipTraces = allData['tp'].traces.map(t => ({
-            ...t, values: precipRate(t.values, t.steps),
-          }))
+          const precipTraces = allData['tp'].traces
+            .filter(t => t.member_type !== '_anchor')
+            .map(t => ({ ...t, values: precipRate(t.values, t.steps) }))
           renderMemberStrip(precipStripRef.current, chartRef.current,
             precipTraces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true)
         }
