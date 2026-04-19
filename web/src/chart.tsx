@@ -459,7 +459,7 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
   const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
   const dataW = dataRight - dataLeft
-  if (gridW <= 0 || gridH <= 0) return
+  if (gridW <= 0 || gridH <= 0 || dataW <= 0) return
 
   // Set canvas size
   canvas.width = canvas.offsetWidth
@@ -717,6 +717,7 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   // Additive accumulation buffer at native canvas resolution
   const nX = dataW
   const nY = gridH
+  if (nX <= 0 || nY <= 0) return
   const buf = new Float32Array(nX * nY)
 
   for (const { temp, dew, weight } of pairs) {
@@ -823,6 +824,7 @@ function renderMemberStrip(
   const totalCssH = (fcTraces.length ? FC_CSS_PX : 0) + ensTraces.length * ENS_CSS_PX
   const nY = (fcTraces.length ? fcRows : 0) + ensTraces.length * ensRowsPer
 
+  if (nX <= 0 || nY <= 0) return
   canvas.width = Math.round(canvas.offsetWidth * dpr)
   canvas.height = nY
   canvas.style.height = `${totalCssH}px`
@@ -931,7 +933,7 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: P
   const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
   const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
   const dataW = dataRight - dataLeft
-  if (dataW <= 0) return
+  if (dataW <= 0 || gridH <= 0) return
 
   const nX = dataW
   const nY = gridH
