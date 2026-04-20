@@ -29,7 +29,7 @@ function initTimesForGroup(runs: RunInfo[], label: string): string[] {
   return [...new Set(times)].sort().reverse()
 }
 
-interface Prev { model: string; initTime: string; data: Record<string, ParamData> | null }
+// --- State: pure user intent, no data ---
 
 type Shading = 'off' | 'contour' | 'kde' | 'adaptive'
 
@@ -38,14 +38,12 @@ interface State {
   model: string
   initTime: string
   param: string
+  lat: number
+  lon: number
+  prev: { model: string; initTime: string } | null
   shading: Shading
   windUnit: WindUnit
   precipMode: PrecipMode
-  lat: number
-  lon: number
-  data: Record<string, ParamData> | null
-  prev: Prev | null
-  loading: boolean
   error: string | null
 }
 
@@ -60,8 +58,6 @@ type Action =
   | { type: 'SELECT_LOCATION'; lat: number; lon: number }
   | { type: 'TOGGLE_PREV' }
   | { type: 'CLEAR_PREV' }
-  | { type: 'FETCH_START' }
-  | { type: 'STREAM_DATA'; label: string; initTime: string; data: Record<string, ParamData>; done: boolean }
   | { type: 'ERROR'; error: string }
 
 function reducer(state: State, action: Action): State {
@@ -77,53 +73,25 @@ function reducer(state: State, action: Action): State {
       const times = initTimesForGroup(state.runs, action.model)
       const initTime = times.includes(state.initTime) ? state.initTime
         : closestTime(times, state.initTime)
-      return {
-        ...state,
-        prev: { model: state.model, initTime: state.initTime, data: state.data },
-        model: action.model, initTime, data: null,
-      }
+      return { ...state, prev: { model: state.model, initTime: state.initTime }, model: action.model, initTime }
     }
     case 'SELECT_INIT_TIME':
-      return {
-        ...state,
-        prev: { model: state.model, initTime: state.initTime, data: state.data },
-        initTime: action.initTime, data: null,
-      }
+      return { ...state, prev: { model: state.model, initTime: state.initTime }, initTime: action.initTime }
     case 'SELECT_PARAM':
-      return { ...state, param: action.param, data: null, prev: null }
-    case 'SELECT_SHADING':
-      return { ...state, shading: action.shading }
-    case 'SELECT_WIND_UNIT':
-      return { ...state, windUnit: action.windUnit }
-    case 'SELECT_PRECIP_MODE':
-      return { ...state, precipMode: action.precipMode }
+      return { ...state, param: action.param, prev: null }
     case 'SELECT_LOCATION':
-      return { ...state, lat: action.lat, lon: action.lon, data: null, prev: null }
+      return { ...state, lat: action.lat, lon: action.lon, prev: null }
     case 'TOGGLE_PREV': {
       if (!state.prev) return state
-      return {
-        ...state,
-        model: state.prev.model, initTime: state.prev.initTime, data: state.prev.data,
-        prev: { model: state.model, initTime: state.initTime, data: state.data },
-      }
+      return { ...state, model: state.prev.model, initTime: state.prev.initTime,
+               prev: { model: state.model, initTime: state.initTime } }
     }
     case 'CLEAR_PREV':
       return { ...state, prev: null }
-    case 'FETCH_START':
-      return { ...state, loading: true, error: null }
-    case 'STREAM_DATA': {
-      const isCurrent = action.label === state.model && action.initTime === state.initTime
-      const isPrev = state.prev && action.label === state.prev.model && action.initTime === state.prev.initTime
-      if (isCurrent) {
-        return { ...state, data: action.data, ...(action.done ? { loading: false } : {}) }
-      }
-      if (isPrev) {
-        return { ...state, prev: { ...state.prev!, data: action.data } }
-      }
-      return state
-    }
-    case 'ERROR':
-      return { ...state, loading: false, error: action.error }
+    case 'SELECT_SHADING': return { ...state, shading: action.shading }
+    case 'SELECT_WIND_UNIT': return { ...state, windUnit: action.windUnit }
+    case 'SELECT_PRECIP_MODE': return { ...state, precipMode: action.precipMode }
+    case 'ERROR': return { ...state, error: action.error }
   }
 }
 
@@ -172,6 +140,15 @@ function writeURL(model: string, param: string, initTime: string, shading: Shadi
 
 function formatTime(iso: string): string {
   return `${iso.slice(0, 10)} ${iso.slice(11, 13)}z`
+}
+
+// --- Cache: owns streams + data ---
+
+interface CacheEntry {
+  data: Record<string, ParamData>
+  status: 'loading' | 'complete'
+  es: EventSource | null
+  idleTimer: ReturnType<typeof setTimeout> | undefined
 }
 
 function LocationPicker({ lat, lon, onSelect }: {
@@ -249,8 +226,14 @@ function App() {
     shading: url.shading ?? 'off', windUnit: (url.windUnit as WindUnit) ?? 'km/h',
     precipMode: (url.precipMode as PrecipMode) ?? 'rate',
     lat: url.lat ?? DEFAULT_LAT, lon: url.lon ?? DEFAULT_LON,
-    data: null, prev: null, loading: true, error: null,
+    prev: null, error: null,
   })
+
+  const cache = useRef(new Map<string, CacheEntry>())
+  const [, bump] = useState(0)
+
+  const cacheKey = (model: string, initTime: string) =>
+    `${model}:${initTime}:${state.param}:${state.lat}:${state.lon}`
 
   const refreshRuns = useCallback(() => {
     fetch(`${API}/runs`)
@@ -261,77 +244,80 @@ function App() {
 
   useEffect(() => { refreshRuns() }, [refreshRuns])
 
-  // Active streams keyed by "label:initTime" — max 2 (current + prev)
-  const streamsRef = useRef<Map<string, EventSource>>(new Map())
-
   // Close all streams on unmount
   useEffect(() => () => {
-    for (const es of streamsRef.current.values()) es.close()
+    for (const entry of cache.current.values()) {
+      clearTimeout(entry.idleTimer)
+      entry.es?.close()
+    }
   }, [])
 
+  // Reconcile cache with user intent
   useEffect(() => {
     if (!state.model || !state.initTime || !state.param) return
 
-    const currentKey = `${state.model}:${state.initTime}`
-    const prevKey = state.prev ? `${state.prev.model}:${state.prev.initTime}` : null
+    const currentKey = cacheKey(state.model, state.initTime)
+    const prevKey = state.prev ? cacheKey(state.prev.model, state.prev.initTime) : null
 
-    // Close orphaned streams (neither current nor prev)
-    for (const [key, es] of streamsRef.current) {
+    // Evict orphaned entries
+    for (const [key, entry] of cache.current) {
       if (key !== currentKey && key !== prevKey) {
-        es.close()
-        streamsRef.current.delete(key)
+        clearTimeout(entry.idleTimer)
+        entry.es?.close()
+        cache.current.delete(key)
       }
     }
 
-    // Don't start a new stream if data exists or stream already running
-    if (state.data || streamsRef.current.has(currentKey)) return
-    dispatch({ type: 'FETCH_START' })
+    // Start stream for current if no cache entry
+    if (!cache.current.has(currentKey)) {
+      startStream(currentKey, state.model, state.initTime)
+    }
+  }, [state.model, state.initTime, state.param, state.lat, state.lon])
 
-    const streamLabel = state.model
-    const streamInitTime = state.initTime
-
-    const group = groupForLabel(state.model)
+  function startStream(key: string, model: string, initTime: string) {
+    const group = groupForLabel(model)
     const params = paramsToFetch(state.param)
 
-    const url = new URL(`${API}/stream`, location.origin)
-    for (const m of group.apiModels) url.searchParams.append('model', m)
-    for (const p of params) url.searchParams.append('param', p)
-    url.searchParams.set('init_time', state.initTime)
-    url.searchParams.set('lat', String(state.lat))
-    url.searchParams.set('lon', String(state.lon))
+    const streamUrl = new URL(`${API}/stream`, location.origin)
+    for (const m of group.apiModels) streamUrl.searchParams.append('model', m)
+    for (const p of params) streamUrl.searchParams.append('param', p)
+    streamUrl.searchParams.set('init_time', initTime)
+    streamUrl.searchParams.set('lat', String(state.lat))
+    streamUrl.searchParams.set('lon', String(state.lon))
 
     const accum = new Map<string, Map<string, { steps: number[]; values: number[] }>>()
     const units = new Map<string, string>()
     const modelMeta = new Map<string, { init_time: string; steps: number[] }>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
-    let idleTimer: ReturnType<typeof setTimeout> | undefined
 
-    const es = new EventSource(url.toString())
-    streamsRef.current.set(currentKey, es)
+    const es = new EventSource(streamUrl.toString())
+    const entry: CacheEntry = { data: {}, status: 'loading', es, idleTimer: undefined }
+    cache.current.set(key, entry)
 
     function flush(done: boolean) {
       const data: Record<string, ParamData> = {}
       for (const [param, traces] of accum) {
-        const traceList: Trace[] = [...traces.entries()].map(([key, tv]) => {
-          const [model, member_type, member] = key.split(':')
-          // Sort by step — SSE events may arrive out of order
+        const traceList: Trace[] = [...traces.entries()].map(([k, tv]) => {
+          const [m, member_type, member] = k.split(':')
           const idx = tv.steps.map((_, i) => i).sort((a, b) => tv.steps[a] - tv.steps[b])
           return {
-            model, init_time: streamInitTime, member_type, member: parseInt(member),
+            model: m, init_time: initTime, member_type, member: parseInt(member),
             steps: idx.map(i => tv.steps[i]), values: idx.map(i => tv.values[i]),
           }
         })
-        for (const [model, meta] of modelMeta) {
+        for (const [m, meta] of modelMeta) {
           traceList.push({
-            model, init_time: meta.init_time, member_type: '_anchor', member: 0,
+            model: m, init_time: meta.init_time, member_type: '_anchor', member: 0,
             steps: [meta.steps[0] ?? 0, meta.steps[meta.steps.length - 1] ?? 0],
             values: [0, 0],
           })
         }
         data[param] = { param, unit: units.get(param) ?? '', lat, lon, traces: traceList }
       }
-      dispatch({ type: 'STREAM_DATA', label: streamLabel, initTime: streamInitTime, data, done })
+      entry.data = data
+      if (done) { entry.status = 'complete'; entry.es = null }
+      bump(v => v + 1)
     }
 
     es.addEventListener('init', (e) => {
@@ -348,59 +334,66 @@ function App() {
     })
 
     es.addEventListener('step', (e) => {
-      const { model, step, member_type, param, values: vals } = JSON.parse(e.data) as {
+      const { model: m, step, member_type, param, values: vals } = JSON.parse(e.data) as {
         model: string; step: number; member_type: string; param: string; values: (number | null)[]
       }
       if (!accum.has(param)) accum.set(param, new Map())
       const traces = accum.get(param)!
-      for (let m = 0; m < vals.length; m++) {
-        if (vals[m] === null) continue
-        const key = `${model}:${member_type}:${m}`
-        if (!traces.has(key)) traces.set(key, { steps: [], values: [] })
-        const tv = traces.get(key)!
+      for (let i = 0; i < vals.length; i++) {
+        if (vals[i] === null) continue
+        const traceKey = `${m}:${member_type}:${i}`
+        if (!traces.has(traceKey)) traces.set(traceKey, { steps: [], values: [] })
+        const tv = traces.get(traceKey)!
         tv.steps.push(step)
-        tv.values.push(vals[m]!)
+        tv.values.push(vals[i]!)
       }
 
       const now = performance.now()
       if (now - lastFlush > 200) { lastFlush = now; flush(false) }
 
-      clearTimeout(idleTimer)
-      idleTimer = setTimeout(() => flush(false), 200)
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = setTimeout(() => flush(false), 200)
     })
 
     es.addEventListener('done', () => {
-      clearTimeout(idleTimer)
+      clearTimeout(entry.idleTimer)
       flush(true)
       es.close()
-      streamsRef.current.delete(currentKey)
     })
 
     es.addEventListener('error', () => {
-      clearTimeout(idleTimer)
+      clearTimeout(entry.idleTimer)
       if (accum.size > 0) flush(false)
       es.close()
-      streamsRef.current.delete(currentKey)
+      entry.es = null
     })
-  }, [state.model, state.initTime, state.param, state.lat, state.lon])
+  }
 
   // Sync state to URL
   useEffect(() => {
     if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.lat, state.lon)
   }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.lat, state.lon])
 
+  // Derived values
+  const currentKey = state.model && state.initTime ? cacheKey(state.model, state.initTime) : ''
+  const prevKey = state.prev ? cacheKey(state.prev.model, state.prev.initTime) : null
+  const currentEntry = cache.current.get(currentKey) ?? null
+  const prevEntry = prevKey ? cache.current.get(prevKey) ?? null : null
+
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = PARAMS.find(p => p.key === state.param)!
   const showToggle = state.prev &&
     (state.prev.model !== state.model || state.prev.initTime !== state.initTime)
 
-  if (!state.runs.length && state.loading) {
+  if (!state.runs.length) {
     return <div className="loading">Loading...</div>
   }
 
-  // Primary data for chart — first param in the set
   const primaryKey = paramsToFetch(state.param)[0]
-  const primaryData = state.data?.[primaryKey] ?? null
+  const primaryData = currentEntry?.data[primaryKey] ?? null
+  const allData = currentEntry?.data ?? null
+  const compareData = prevEntry?.data[primaryKey] ?? null
+  const compareAllData = prevEntry?.data ?? null
 
   return (
     <div className="page">
@@ -457,20 +450,20 @@ function App() {
       </header>
 
       <main className="chart-area">
-        {primaryData ? (
+        {primaryData && allData ? (
           <Chart
             data={primaryData}
-            allData={state.data!}
+            allData={allData}
             config={paramConfig}
             shading={state.shading}
             windUnit={state.windUnit}
             precipMode={state.precipMode}
-            compareData={state.prev?.data?.[primaryKey] ?? null}
-            compareAllData={state.prev?.data ?? null}
+            compareData={compareData}
+            compareAllData={compareAllData}
           />
-        ) : state.loading ? (
+        ) : (
           <div className="loading">Loading {paramConfig.label}...</div>
-        ) : null}
+        )}
       </main>
 
       <footer className="chart-footer">
