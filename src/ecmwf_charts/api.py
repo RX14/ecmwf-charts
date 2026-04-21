@@ -117,7 +117,7 @@ def make_app(store: Store) -> Starlette:
                     "models": {
                         model: {
                             "init_time": init_time.isoformat(),
-                            "steps": me.steps,
+                            "valid_times": me.valid_times,
                             "member_types": me.member_types,
                         }
                         for model, me in result.expected.items()

@@ -1,5 +1,5 @@
 import pytest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from ecmwf_charts.store import ForecastFile, Store, MemberType, Run
@@ -7,6 +7,11 @@ from ecmwf_charts.store import ForecastFile, Store, MemberType, Run
 
 def make_run(model="aifs", hour=12):
     return Run(model=model, init_time=datetime(2026, 4, 10, hour))
+
+
+def _vt(init_hour: int, step: int) -> str:
+    """valid_time ISO string for a step offset from 2026-04-10 at init_hour."""
+    return (datetime(2026, 4, 10, init_hour) + timedelta(hours=step)).isoformat()
 
 
 @pytest.fixture
@@ -30,23 +35,6 @@ class TestCreateRun:
         store.create_run(make_run(model="aifs"))
         store.create_run(make_run(model="ifs"))
         assert len(store.list_runs()) == 2
-
-
-class TestAvailableSteps:
-    def test_returns_sorted(self, store):
-        run = make_run()
-        store.create_run(run)
-        for step in [24, 0, 12, 6]:
-            store.register_forecasts(
-                run, step, MemberType.CF, f"https://test/cf_{step:03d}",
-                [("2t", Path(f"2t_{step:03d}_cf.om"))],
-            )
-        assert store.get_available_steps(run) == [0, 6, 12, 24]
-
-    def test_empty_run(self, store):
-        run = make_run()
-        store.create_run(run)
-        assert store.get_available_steps(run) == []
 
 
 class TestListRuns:
@@ -75,7 +63,7 @@ class TestListRuns:
         store.create_run(empty)
         store.create_run(with_data)
         store.register_forecasts(
-            with_data, 0, MemberType.CF, "https://test/cf_000",
+            with_data, _vt(12, 0), MemberType.CF, "https://test/cf_000",
             [("2t", Path("2t_000_cf.om"))],
         )
         runs = store.list_runs(has_data=True)
@@ -103,7 +91,7 @@ class TestRetention:
         om_path = run_dir / "2t_000_cf.om"
         om_path.write_bytes(b"fake om")
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, "2026-04-08T00:00:00", MemberType.CF, "https://test/cf_000",
             [("2t", om_path)],
         )
 
@@ -124,7 +112,7 @@ class TestRetention:
         om_path = old_run_dir / "2t_000_cf.om"
         om_path.write_bytes(b"fake om")
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, "2026-04-08T00:00:00", MemberType.CF, "https://test/cf_000",
             [("2t", om_path)],
         )
 
@@ -158,36 +146,37 @@ class TestRegisterForecasts:
         run = make_run()
         store.create_run(run)
         store.register_forecasts(
-            run, 0, MemberType.EF, "https://example.com/ef_000.grib2",
+            run, _vt(12, 0), MemberType.EF, "https://example.com/ef_000.grib2",
             [("2t", Path("ef_2t_000.om")), ("2d", Path("ef_2d_000.om"))],
         )
         forecasts = store.get_forecasts(run, "2t")
         assert len(forecasts) == 1
-        assert forecasts[0].step == 0
+        assert forecasts[0].valid_time == _vt(12, 0)
         assert forecasts[0].param == "2t"
         assert forecasts[0].file_path == Path("ef_2t_000.om")
 
-    def test_multiple_steps(self, store):
+    def test_multiple_valid_times(self, store):
         run = make_run()
         store.create_run(run)
         for step in [0, 6, 12]:
             store.register_forecasts(
-                run, step, MemberType.CF, f"https://example.com/cf_{step:03d}",
+                run, _vt(12, step), MemberType.CF, f"https://example.com/cf_{step:03d}",
                 [("2t", Path(f"cf_2t_{step:03d}.om"))],
             )
         forecasts = store.get_forecasts(run, "2t")
         assert len(forecasts) == 3
-        assert [f.step for f in forecasts] == [0, 6, 12]
+        assert [f.valid_time for f in forecasts] == [_vt(12, 0), _vt(12, 6), _vt(12, 12)]
 
     def test_replace_on_duplicate(self, store):
         run = make_run()
         store.create_run(run)
+        vt = _vt(12, 0)
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://old",
+            run, vt, MemberType.CF, "https://old",
             [("2t", Path("old.om"))],
         )
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://new",
+            run, vt, MemberType.CF, "https://new",
             [("2t", Path("new.om"))],
         )
         forecasts = store.get_forecasts(run, "2t")
@@ -204,7 +193,7 @@ class TestRegisterForecasts:
         run = make_run()
         store.create_run(run)
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, _vt(12, 0), MemberType.CF, "https://test/cf_000",
             [("2t", Path("2t_000_cf.om")), ("2d", Path("2d_000_cf.om"))],
         )
         assert len(store.get_forecasts(run, "2t")) == 1
@@ -214,12 +203,13 @@ class TestRegisterForecasts:
     def test_returns_all_member_types(self, store):
         run = make_run()
         store.create_run(run)
+        vt = _vt(12, 0)
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, vt, MemberType.CF, "https://test/cf_000",
             [("2t", Path("2t_000_cf.om"))],
         )
         store.register_forecasts(
-            run, 0, MemberType.PF, "https://test/pf_000",
+            run, vt, MemberType.PF, "https://test/pf_000",
             [("2t", Path("2t_000_pf.om"))],
         )
         forecasts = store.get_forecasts(run, "2t")
@@ -227,16 +217,16 @@ class TestRegisterForecasts:
         mts = {f.member_type for f in forecasts}
         assert mts == {MemberType.CF, MemberType.PF}
 
-    def test_ordered_by_step(self, store):
+    def test_ordered_by_valid_time(self, store):
         run = make_run()
         store.create_run(run)
         for step in [12, 0, 6]:
             store.register_forecasts(
-                run, step, MemberType.CF, f"https://test/cf_{step:03d}",
+                run, _vt(12, step), MemberType.CF, f"https://test/cf_{step:03d}",
                 [("2t", Path(f"2t_{step:03d}_cf.om"))],
             )
         forecasts = store.get_forecasts(run, "2t")
-        assert [f.step for f in forecasts] == [0, 6, 12]
+        assert [f.valid_time for f in forecasts] == [_vt(12, 0), _vt(12, 6), _vt(12, 12)]
 
 
 class TestAifsMigration:
@@ -271,7 +261,7 @@ class TestAifsMigration:
         conn.execute("INSERT INTO runs VALUES ('aifs-ens', '2026-04-10T12:00:00')")
         conn.execute("INSERT INTO runs VALUES ('aifs-single', '2026-04-10T12:00:00')")
         conn.execute("INSERT INTO forecasts VALUES ('aifs-ens', '2026-04-10T12:00:00', 0, 'cf', '2t', 'cf_2t_000.om', 'http://x', '2026-04-10')")
-        conn.execute("INSERT INTO forecasts VALUES ('aifs-single', '2026-04-10T12:00:00', 0, 'fc', '2t', 'fc_2t_000.om', 'http://y', '2026-04-10')")
+        conn.execute("INSERT INTO forecasts VALUES ('aifs-single', '2026-04-10T12:00:00', 6, 'fc', '2t', 'fc_2t_000.om', 'http://y', '2026-04-10')")
         conn.commit()
         conn.close()
 
@@ -280,6 +270,12 @@ class TestAifsMigration:
         forecasts = store.get_forecasts(run, "2t")
         mts = {f.member_type for f in forecasts}
         assert mts == {MemberType.CF, MemberType.FC}
+        # Migrated valid_times must use ISO format with T separator,
+        # matching what the ingester produces via datetime.isoformat().
+        # If they have space separators instead, the reader's expected
+        # set (T-separated) will never match the DB rows.
+        assert forecasts[0].valid_time == "2026-04-10T12:00:00"
+        assert forecasts[1].valid_time == "2026-04-10T18:00:00"
         store.close()
 
     def test_idempotent(self, tmp_path):
@@ -311,7 +307,7 @@ class TestIsSourceRegistered:
         run = make_run()
         store.create_run(run)
         store.register_forecasts(
-            run, 0, MemberType.EF, "https://example.com/ef_000",
+            run, _vt(12, 0), MemberType.EF, "https://example.com/ef_000",
             [("2t", Path("ef_2t_000.om"))],
         )
         assert store.is_source_registered("https://example.com/ef_000") is True
@@ -320,7 +316,7 @@ class TestIsSourceRegistered:
         run = make_run()
         store.create_run(run)
         store.register_forecasts(
-            run, 0, MemberType.EF, "https://example.com/ef_000",
+            run, _vt(12, 0), MemberType.EF, "https://example.com/ef_000",
             [("2t", Path("ef_2t_000.om"))],
         )
         assert store.is_source_registered("https://example.com/ef_006") is False

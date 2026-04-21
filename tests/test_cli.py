@@ -5,7 +5,7 @@ Validate checks OM array shapes for consistency across steps.
 Migrate converts existing GRIB data to OM format.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -70,13 +70,14 @@ class TestRebuild:
         assert len(store.get_forecasts(run, "2t")) == 4
         assert len(store.get_forecasts(run, "2d")) == 4
 
-    def test_extracts_step_and_member_type(self, store):
+    def test_extracts_valid_time_and_member_type(self, store):
         run = _seed_om_run(store)
         rebuild(store)
         forecasts = store.get_forecasts(run, "2t")
-        steps = sorted(set(f.step for f in forecasts))
+        init = run.init_time
+        vts = sorted(set(f.valid_time for f in forecasts))
         mts = sorted(set(f.member_type for f in forecasts), key=lambda m: m.value)
-        assert steps == [0, 6]
+        assert vts == [init.isoformat(), (init + timedelta(hours=6)).isoformat()]
         assert mts == [MemberType.CF, MemberType.PF]
 
     def test_icon_d2_style_filenames(self, store):
@@ -85,7 +86,10 @@ class TestRebuild:
         forecasts = store.get_forecasts(run, "2t")
         assert len(forecasts) == 2
         assert all(f.member_type == MemberType.FC for f in forecasts)
-        assert {f.step for f in forecasts} == {0, 1}
+        init = run.init_time
+        assert {f.valid_time for f in forecasts} == {
+            init.isoformat(), (init + timedelta(hours=1)).isoformat()
+        }
 
     def test_both_styles_coexist(self, store):
         """A data_dir with both ECMWF and ICON-D2 directories indexes both."""
@@ -158,14 +162,15 @@ class TestValidate:
         (run_dir / "2t_006_cf.om").unlink()
 
         # Before fix: stale row exists
+        vt6 = (run.init_time + timedelta(hours=6)).isoformat()
         forecasts = store.get_forecasts(run, "2t")
-        assert any(f.step == 6 and f.member_type == MemberType.CF for f in forecasts)
+        assert any(f.valid_time == vt6 and f.member_type == MemberType.CF for f in forecasts)
 
         validate(store, fix=True)
 
         # After fix: stale row gone, others intact
         forecasts = store.get_forecasts(run, "2t")
-        assert not any(f.step == 6 and f.member_type == MemberType.CF for f in forecasts)
-        assert len(forecasts) == 3  # 2 steps × 2 mts - 1 deleted
+        assert not any(f.valid_time == vt6 and f.member_type == MemberType.CF for f in forecasts)
+        assert len(forecasts) == 3  # 2 times × 2 mts - 1 deleted
 
 

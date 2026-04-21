@@ -188,22 +188,23 @@ def expected_for_model(
     init_time: datetime,
     since: datetime,
     until: datetime | None,
-) -> tuple[list[int], list[str]]:
-    """Union of (steps, member_types) across all configs for a model.
+) -> tuple[list[str], list[str]]:
+    """Union of (valid_times, member_types) across all configs for a model.
 
-    Only steps whose forecast valid time (init_time + step hours) falls
-    within [since, until] are included.  If until is None, no upper bound.
+    Only valid times within [since, until] are included.
+    If until is None, no upper bound.
     """
     configs = configs_for_model(model)
     hour = init_time.hour
     all_steps = sorted({s for c in configs for s in c.steps_for(hour)})
-    steps = [
-        s for s in all_steps
+    valid_times = [
+        (init_time + timedelta(hours=s)).isoformat()
+        for s in all_steps
         if init_time + timedelta(hours=s) >= since
         and (until is None or init_time + timedelta(hours=s) <= until)
     ]
     member_types = sorted({mt for c in configs for mt in c.source.member_types})
-    return steps, member_types
+    return valid_times, member_types
 
 
 # -- Pure scheduling functions --

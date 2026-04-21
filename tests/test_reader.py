@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from omfiles import OmFileReader
@@ -13,7 +13,9 @@ from ecmwf_charts.reader import Reader, Trace, ParamData, StepResult, StreamResu
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
+INIT_TIME = datetime(2026, 4, 10, 12)
 STEPS = [0, 6, 12]
+VALID_TIMES = [(INIT_TIME + timedelta(hours=s)).isoformat() for s in STEPS]
 N_PF_MEMBERS = 3
 LAT, LON = 52.5, 13.5
 
@@ -80,7 +82,7 @@ class TestReaderUnstructuredDispatch:
         om_dir = tmp_path / "om"
         om_dir.mkdir()
         param_files = _convert_to_om(grib, om_dir, "fc", 0)
-        store.register_forecasts(run, 0, MemberType.FC, "https://test/fc_000", param_files)
+        store.register_forecasts(run, "2026-04-13T00:00:00", MemberType.FC, "https://test/fc_000", param_files)
         return store, run
 
     @pytest.mark.asyncio
@@ -92,7 +94,7 @@ class TestReaderUnstructuredDispatch:
 
         assert len(result.traces) == 1
         trace = result.traces[0]
-        assert trace.steps == [0]
+        assert trace.valid_times == ["2026-04-13T00:00:00"]
         assert -40 < trace.values[0] < 50
 
     @pytest.mark.asyncio
@@ -204,8 +206,8 @@ class TestOmGridAndData:
 # -- Helpers --
 
 def _mock_expected(model, init_time, since, until):
-    """Return expected (steps, member_types) matching the test fixtures."""
-    return STEPS, ["cf", "pf"]
+    """Return expected (valid_times, member_types) matching the test fixtures."""
+    return VALID_TIMES, ["cf", "pf"]
 
 
 async def _collect(async_iter):
@@ -225,15 +227,15 @@ class TestOmReaderPath:
     def om_store(self, tmp_path):
         """Store with OM-only data registered from on-disk fixtures."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
+        run = Run("aifs", INIT_TIME)
         store.create_run(run)
 
-        for step in STEPS:
+        for step, vt in zip(STEPS, VALID_TIMES):
             for mt in [MemberType.CF, MemberType.PF]:
                 for param in ["2d", "2t"]:
                     om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
                     store.register_forecasts(
-                        run, step, mt, f"https://test/{mt.value}_{step:03d}",
+                        run, vt, mt, f"https://test/{mt.value}_{step:03d}",
                         [(param, om_path)],
                     )
 
@@ -264,7 +266,7 @@ class TestOmReaderPath:
         reader = Reader(store)
         result = await reader.read("2d", LAT, LON, runs=[run])
         for trace in result.traces:
-            assert trace.steps == STEPS
+            assert trace.valid_times == VALID_TIMES
 
     @pytest.mark.asyncio
     async def test_no_conversion_applied(self, om_store):
@@ -329,7 +331,7 @@ class TestOmReaderPath:
         reader = Reader(store)
         result = await reader.read("2d", LAT, LON, runs=[run])
         for trace in result.traces:
-            assert len(trace.values) == len(trace.steps)
+            assert len(trace.values) == len(trace.valid_times)
 
     @pytest.mark.asyncio
     async def test_snaps_to_nearest_grid_point(self, om_store):
@@ -359,7 +361,7 @@ class TestOmReaderPath:
                                    scale_factor=20.0, add_offset=0.0,
                                    compression="pfor_delta_2d", name="data")
         writer.close(child)
-        store.register_forecasts(run, 0, MemberType.PF, "https://test/pf_000",
+        store.register_forecasts(run, VALID_TIMES[0], MemberType.PF, "https://test/pf_000",
                                  [("2t", om_path)])
 
         reader = Reader(store)
@@ -377,20 +379,20 @@ class TestOmFcMemberType:
     @pytest.mark.asyncio
     async def test_fc_traces_returned(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
+        run = Run("aifs", INIT_TIME)
         store.create_run(run)
-        for step in STEPS:
+        for step, vt in zip(STEPS, VALID_TIMES):
             for param in ["2d", "2t"]:
                 om_path = OM_FIXTURE_DIR / f"cf_{param}_{step:03d}.om"
                 store.register_forecasts(
-                    run, step, MemberType.FC, f"https://test/fc_{step:03d}",
+                    run, vt, MemberType.FC, f"https://test/fc_{step:03d}",
                     [(param, om_path)],
                 )
         reader = Reader(store)
         result = await reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
         assert result.traces[0].member_type == "fc"
-        assert result.traces[0].steps == STEPS
+        assert result.traces[0].valid_times == VALID_TIMES
         store.close()
 
 
@@ -398,16 +400,16 @@ class TestOmMultipleRuns:
     @pytest.mark.asyncio
     async def test_multiple_runs_produce_separate_traces(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run1 = Run("aifs", datetime(2026, 4, 10, 12))
-        run2 = Run("ifs", datetime(2026, 4, 10, 12))
+        run1 = Run("aifs", INIT_TIME)
+        run2 = Run("ifs", INIT_TIME)
         store.create_run(run1)
         store.create_run(run2)
         for run, mt in [(run1, MemberType.CF), (run2, MemberType.FC)]:
-            for step in STEPS:
+            for step, vt in zip(STEPS, VALID_TIMES):
                 for param in ["2d", "2t"]:
                     om_path = OM_FIXTURE_DIR / f"cf_{param}_{step:03d}.om"
                     store.register_forecasts(
-                        run, step, mt, f"https://test/{run.model}/{step}",
+                        run, vt, mt, f"https://test/{run.model}/{step}",
                         [(param, om_path)],
                     )
         reader = Reader(store)
@@ -418,21 +420,20 @@ class TestOmMultipleRuns:
 
     @pytest.mark.asyncio
     async def test_reads_incomplete_runs(self, tmp_path):
-        """A run with only some steps registered still returns those steps."""
+        """A run with only step 0 registered still returns that data."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
+        run = Run("aifs", INIT_TIME)
         store.create_run(run)
-        # Only register step 0
         for param in ["2d", "2t"]:
             om_path = OM_FIXTURE_DIR / f"cf_{param}_000.om"
             store.register_forecasts(
-                run, 0, MemberType.CF, "https://test/cf_000",
+                run, VALID_TIMES[0], MemberType.CF, "https://test/cf_000",
                 [(param, om_path)],
             )
         reader = Reader(store)
         result = await reader.read("2d", LAT, LON, runs=[run])
         assert len(result.traces) == 1
-        assert result.traces[0].steps == [0]
+        assert result.traces[0].valid_times == [VALID_TIMES[0]]
         store.close()
 
 
@@ -443,16 +444,16 @@ async def _collect(async_iter):
 
 @pytest.fixture
 def stream_store(tmp_path):
-    """Store with CF+PF OM fixtures for 2t and 2d, steps [0, 6, 12]."""
+    """Store with CF+PF OM fixtures for 2t and 2d, valid_times from STEPS [0, 6, 12]."""
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    run = Run("aifs", datetime(2026, 4, 10, 12))
+    run = Run("aifs", INIT_TIME)
     store.create_run(run)
-    for step in STEPS:
+    for step, vt in zip(STEPS, VALID_TIMES):
         for mt in [MemberType.CF, MemberType.PF]:
             for param in ["2d", "2t"]:
                 om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
                 store.register_forecasts(
-                    run, step, mt, f"https://test/{mt.value}_{step:03d}",
+                    run, vt, mt, f"https://test/{mt.value}_{step:03d}",
                     [(param, om_path)],
                 )
     yield store, run
@@ -474,7 +475,7 @@ class TestStream:
         assert abs(result.lon - LON) < 0.25
         assert result.units["2t"] == "°C"
         assert "aifs" in result.expected
-        assert result.expected["aifs"].steps == STEPS
+        assert result.expected["aifs"].valid_times == VALID_TIMES
         assert result.expected["aifs"].member_types == ["cf", "pf"]
 
     @pytest.mark.asyncio
@@ -497,10 +498,10 @@ class TestStream:
         reader = Reader(store)
         result = await reader.stream(["2t"], LAT, LON, [run])
         points = await _collect(result.points)
-        keys = {(p.model, p.step, p.member_type, p.param) for p in points}
-        for step in STEPS:
+        keys = {(p.model, p.valid_time, p.member_type, p.param) for p in points}
+        for vt in VALID_TIMES:
             for mt in ["cf", "pf"]:
-                assert (run.model, step, mt, "2t") in keys
+                assert (run.model, vt, mt, "2t") in keys
 
     @pytest.mark.asyncio
     @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
@@ -543,21 +544,22 @@ class TestStream:
     async def test_skips_missing_files(self, tmp_path):
         """Missing OM files are skipped, not crashes."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
+        run = Run("aifs", INIT_TIME)
         store.create_run(run)
+        vt0, vt6 = VALID_TIMES[0], VALID_TIMES[1]
         # Register a file that doesn't exist on disk
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, vt0, MemberType.CF, "https://test/cf_000",
             [("2t", tmp_path / "nonexistent.om")],
         )
         # And one that does
         store.register_forecasts(
-            run, 6, MemberType.CF, "https://test/cf_006",
+            run, vt6, MemberType.CF, "https://test/cf_006",
             [("2t", OM_FIXTURE_DIR / "cf_2t_006.om")],
         )
 
         def mock_expected(model, init_time, since, until):
-            return [0, 6], ["cf"]
+            return [vt0, vt6], ["cf"]
 
         reader = Reader(store)
         with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
@@ -565,25 +567,25 @@ class TestStream:
             points = await _collect(result.points)
         # Missing file is skipped but counted as sent; only existing file yields
         assert len(points) == 1
-        assert points[0].step == 6
+        assert points[0].valid_time == vt6
         store.close()
 
     @pytest.mark.asyncio
     async def test_polls_for_new_data(self, tmp_path):
         """Data registered after stream starts is picked up on next poll."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
+        run = Run("aifs", INIT_TIME)
         store.create_run(run)
+        vt0, vt6 = VALID_TIMES[0], VALID_TIMES[1]
 
         # Start with only step 0
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, vt0, MemberType.CF, "https://test/cf_000",
             [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
         )
 
-        # Mock expected to only require steps [0, 6] with cf only
         def mock_expected(model, init_time, since, until):
-            return [0, 6], ["cf"]
+            return [vt0, vt6], ["cf"]
 
         reader = Reader(store)
         with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
@@ -596,7 +598,7 @@ class TestStream:
                     if len(points) == 1:
                         # After first point arrives, register step 6
                         store.register_forecasts(
-                            run, 6, MemberType.CF, "https://test/cf_006",
+                            run, vt6, MemberType.CF, "https://test/cf_006",
                             [("2t", OM_FIXTURE_DIR / "cf_2t_006.om")],
                         )
 
@@ -604,23 +606,24 @@ class TestStream:
                 await collect_with_insert()
 
         assert len(points) == 2
-        assert {p.step for p in points} == {0, 6}
+        assert {p.valid_time for p in points} == {vt0, vt6}
         store.close()
 
     @pytest.mark.asyncio
     async def test_stop_terminates_poll_loop(self, tmp_path):
         """Calling result.stop() breaks out of the poll loop promptly."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
+        run = Run("aifs", INIT_TIME)
         store.create_run(run)
+        vt0, vt6 = VALID_TIMES[0], VALID_TIMES[1]
         store.register_forecasts(
-            run, 0, MemberType.CF, "https://test/cf_000",
+            run, vt0, MemberType.CF, "https://test/cf_000",
             [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
         )
 
-        # Expect steps [0, 6] — step 6 will never arrive
+        # vt6 will never arrive
         def mock_expected(model, init_time, since, until):
-            return [0, 6], ["cf"]
+            return [vt0, vt6], ["cf"]
 
         reader = Reader(store)
         with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
@@ -629,37 +632,63 @@ class TestStream:
             points = []
             async for p in result.points:
                 points.append(p)
-                # After getting step 0, stop the stream
                 result.stop()
 
-        # Got the one available step, then stopped — didn't hang
         assert len(points) == 1
-        assert points[0].step == 0
+        assert points[0].valid_time == vt0
         store.close()
 
     @pytest.mark.asyncio
-    async def test_since_filters_steps(self, stream_store):
-        """read(since=) excludes early steps from results."""
-        store, run = stream_store
+    async def test_migrated_data_readable(self, tmp_path):
+        """Data migrated from step→valid_time must be readable through the
+        reader. If the migration produces a different timestamp format than
+        the ingester (e.g. space vs T separator), the reader returns empty
+        traces — the chart shows no data after a server restart."""
+        import sqlite3
+        db_path = tmp_path / "test.db"
+        conn = sqlite3.connect(db_path)
+        conn.execute("CREATE TABLE runs (model TEXT, init_time TEXT, PRIMARY KEY (model, init_time))")
+        conn.execute("CREATE TABLE forecasts (model TEXT, init_time TEXT, step INTEGER, "
+                     "member_type TEXT, param TEXT, file_path TEXT, source_url TEXT, created_at TEXT, "
+                     "PRIMARY KEY (model, init_time, step, member_type, param))")
+        conn.execute("INSERT INTO runs VALUES ('aifs', '2026-04-10T12:00:00')")
+        om_path = str(OM_FIXTURE_DIR / "cf_2t_000.om")
+        conn.execute("INSERT INTO forecasts VALUES ('aifs', '2026-04-10T12:00:00', 0, 'cf', '2t', ?, 'http://x', '2026-04-10')",
+                     (om_path,))
+        conn.commit()
+        conn.close()
+
+        store = Store(db_path, tmp_path / "gribs")
+        run = Run("aifs", INIT_TIME)
         reader = Reader(store)
-        # since = init_time + 12h → only step 12 valid (steps 0, 6 excluded)
-        since = datetime(2026, 4, 11, 0)
-        result = await reader.read("2t", LAT, LON, [run], since=since)
-        steps = {s for t in result.traces for s in t.steps}
-        assert 0 not in steps
-        assert 6 not in steps
-        assert 12 in steps
+        result = await reader.read("2t", LAT, LON, [run])
+        store.close()
+
+        assert len(result.traces) > 0, "Migrated data not found — timestamp format mismatch?"
 
     @pytest.mark.asyncio
-    async def test_until_filters_steps(self, stream_store):
-        """read(until=) excludes late steps from results."""
+    async def test_since_filters_valid_times(self, stream_store):
+        """read(since=) excludes early valid_times from results."""
         store, run = stream_store
         reader = Reader(store)
-        # until = init_time + 6h → only steps 0, 6 valid (step 12 excluded)
+        # since = init_time + 12h → only VALID_TIMES[2] included
+        since = datetime(2026, 4, 11, 0)
+        result = await reader.read("2t", LAT, LON, [run], since=since)
+        vts = {vt for t in result.traces for vt in t.valid_times}
+        assert VALID_TIMES[0] not in vts
+        assert VALID_TIMES[1] not in vts
+        assert VALID_TIMES[2] in vts
+
+    @pytest.mark.asyncio
+    async def test_until_filters_valid_times(self, stream_store):
+        """read(until=) excludes late valid_times from results."""
+        store, run = stream_store
+        reader = Reader(store)
+        # until = init_time + 6h → only VALID_TIMES[0:2] included
         until = datetime(2026, 4, 10, 18)
         result = await reader.read("2t", LAT, LON, [run], until=until)
-        steps = {s for t in result.traces for s in t.steps}
-        assert 0 in steps
-        assert 6 in steps
-        assert 12 not in steps
+        vts = {vt for t in result.traces for vt in t.valid_times}
+        assert VALID_TIMES[0] in vts
+        assert VALID_TIMES[1] in vts
+        assert VALID_TIMES[2] not in vts
 

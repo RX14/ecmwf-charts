@@ -132,21 +132,20 @@ function deaccumulate(values: number[]): number[] {
   return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))
 }
 
-function precipRate(values: number[], steps: number[]): number[] {
+function precipRate(values: number[], times: number[]): number[] {
   const deacc = deaccumulate(values)
   return deacc.map((v, i) => {
-    const dt = i === 0 ? steps[0] : steps[i] - steps[i - 1]
-    return dt > 0 ? v / dt : 0  // step 0 at hour 0: dt=0, rate=0 (no interval)
+    const dt = i === 0 ? 0 : (times[i] - times[i - 1]) / 3600_000  // hours
+    return dt > 0 ? v / dt : 0
   })
 }
 
 function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): echarts.SeriesOption[] {
   return data.traces.map(t => {
-    const initMs = new Date(t.init_time + 'Z').getTime()
     const vals = transform ? transform(t) : t.values
     return {
       type: 'line' as const,
-      data: t.steps.map((s, i) => [initMs + s * 3600_000, vals[i]]),
+      data: t.times.map((ms, i) => [ms, vals[i]]),
       lineStyle: { width: 0, color: 'transparent' },
       itemStyle: { color: 'transparent' },
       showSymbol: false, silent: true, symbol: 'none',
@@ -189,13 +188,11 @@ function percentiles(values: number[], ps: number[]): number[] {
 function ensembleStats(traces: Trace[], axisTime: number): { p10: number; p50: number; p90: number } | null {
   const pfTraces = traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return null
-  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
-  const stepHours = (axisTime - initTime) / 3600_000
   const values: number[] = []
   for (const t of pfTraces) {
-    let best = 0, bestDiff = Math.abs(t.steps[0] - stepHours)
-    for (let i = 1; i < t.steps.length; i++) {
-      const diff = Math.abs(t.steps[i] - stepHours)
+    let best = 0, bestDiff = Math.abs(t.times[0] - axisTime)
+    for (let i = 1; i < t.times.length; i++) {
+      const diff = Math.abs(t.times[i] - axisTime)
       if (diff < bestDiff) { best = i; bestDiff = diff }
     }
     values.push(t.values[best])
@@ -210,28 +207,21 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
   const boldTraces = data.traces.filter(t => t.member_type === 'cf' || t.member_type === 'fc')
 
   if (pfTraces.length > 1) {
-    const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
-    const byStep = new Map<number, number[]>()
+    const byTime = new Map<number, number[]>()
     for (const t of pfTraces) {
-      for (let i = 0; i < t.steps.length; i++) {
-        const s = t.steps[i]
-        if (!byStep.has(s)) byStep.set(s, [])
-        byStep.get(s)!.push(t.values[i])
+      for (let i = 0; i < t.times.length; i++) {
+        const ms = t.times[i]
+        if (!byTime.has(ms)) byTime.set(ms, [])
+        byTime.get(ms)!.push(t.values[i])
       }
     }
-    const steps = [...byStep.keys()].sort((a, b) => a - b)
-    const times = steps.map(s => initTime + s * 3600_000)
-    const p50 = steps.map(s => {
-      const vals = byStep.get(s)!
-      return percentiles(vals, [50])[0]
-    })
+    const times = [...byTime.keys()].sort((a, b) => a - b)
 
     // Faint spaghetti
     for (const trace of pfTraces) {
-      const traceInit = new Date(trace.init_time + 'Z').getTime()
       series.push({
         type: 'line',
-        data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
+        data: trace.times.map((ms, i) => [ms, trace.values[i]]),
         lineStyle: { width: 1, color: 'rgba(70, 120, 220, 0.31)' },
         itemStyle: { color: 'rgba(70, 120, 220, 0)' },
         showSymbol: false, symbol: 'none', silent: true, z: 3,
@@ -244,10 +234,9 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
     const isFC = trace.member_type === 'fc'
     const isCF = trace.member_type === 'cf'
     const color = isFC ? 'rgba(0, 0, 0, 0.38)' : isCF ? 'rgba(80, 50, 200, 0.55)' : 'rgba(70, 120, 220, 0.31)'
-    const traceInit = new Date(trace.init_time + 'Z').getTime()
     series.push({
       type: 'line',
-      data: trace.steps.map((s, i) => [traceInit + s * 3600_000, trace.values[i]]),
+      data: trace.times.map((ms, i) => [ms, trace.values[i]]),
       lineStyle: { width: 1, color },
       itemStyle: { color: 'transparent' },
       showSymbol: false, silent: true, z: 3,
@@ -326,17 +315,15 @@ function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: echarts.ECharts
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
 
-  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
-  const byStep = new Map<number, number[]>()
+  const byTime = new Map<number, number[]>()
   for (const t of pfTraces) {
-    for (let i = 0; i < t.steps.length; i++) {
-      const s = t.steps[i]
-      if (!byStep.has(s)) byStep.set(s, [])
-      byStep.get(s)!.push(t.values[i])
+    for (let i = 0; i < t.times.length; i++) {
+      const ms = t.times[i]
+      if (!byTime.has(ms)) byTime.set(ms, [])
+      byTime.get(ms)!.push(t.values[i])
     }
   }
-  const steps = [...byStep.keys()].sort((a, b) => a - b)
-  const times = steps.map(s => initTime + s * 3600_000)
+  const times = [...byTime.keys()].sort((a, b) => a - b)
 
   const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
   if (!coordSys) return
@@ -356,11 +343,11 @@ function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: echarts.ECharts
   const HALF_W = 0.5
   const EVAL_STEP = 0.2
   const nY = Math.ceil((yMax - yMin) / EVAL_STEP) + 1
-  const nX = steps.length
+  const nX = times.length
   const grid = new Float64Array(nX * nY)
 
   for (let si = 0; si < nX; si++) {
-    const sorted = byStep.get(steps[si])!.slice().sort((a, b) => a - b)
+    const sorted = byTime.get(times[si])!.slice().sort((a, b) => a - b)
     const N = sorted.length
 
     // Silverman pilot bandwidth
@@ -422,17 +409,15 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
 
-  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
-  const byStep = new Map<number, number[]>()
+  const byTime = new Map<number, number[]>()
   for (const t of pfTraces) {
-    for (let i = 0; i < t.steps.length; i++) {
-      const s = t.steps[i]
-      if (!byStep.has(s)) byStep.set(s, [])
-      byStep.get(s)!.push(t.values[i])
+    for (let i = 0; i < t.times.length; i++) {
+      const ms = t.times[i]
+      if (!byTime.has(ms)) byTime.set(ms, [])
+      byTime.get(ms)!.push(t.values[i])
     }
   }
-  const steps = [...byStep.keys()].sort((a, b) => a - b)
-  const times = steps.map(s => initTime + s * 3600_000)
+  const times = [...byTime.keys()].sort((a, b) => a - b)
 
   // Get grid pixel bounds from ECharts
   const p1 = chart.convertToPixel('grid', [times[0], 0])
@@ -469,15 +454,15 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
 
   const n = pfTraces.length
   const nYBins = 300
-  const nSteps = steps.length
+  const nTimes = times.length
   const yScale = nYBins / (yMax - yMin)
 
   // Compute KDE independently at each step
   const stepColumns: Float32Array[] = []
   let maxDensity = 0
 
-  for (let si = 0; si < nSteps; si++) {
-    const members = byStep.get(steps[si])!
+  for (let si = 0; si < nTimes; si++) {
+    const members = byTime.get(times[si])!
     const sorted = [...members].sort((a, b) => a - b)
 
     // Silverman bandwidth
@@ -522,10 +507,10 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   for (let px = 0; px < nXPixels; px++) {
     // Find surrounding steps
     let si = 0
-    while (si < nSteps - 1 && stepPx[si + 1] < px) si++
+    while (si < nTimes - 1 && stepPx[si + 1] < px) si++
 
     let col: Float32Array
-    if (si >= nSteps - 1 || stepPx[si] >= px) {
+    if (si >= nTimes - 1 || stepPx[si] >= px) {
       col = stepColumns[si]
     } else {
       // Linearly interpolate density between steps
@@ -552,7 +537,7 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   ctx.imageSmoothingQuality = 'high'
   ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
   const t2 = performance.now()
-  console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nSteps} steps → ${nXPixels}x${nYBins} pixels)`)
+  console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nTimes} steps → ${nXPixels}x${nYBins} pixels)`)
 }
 
 function renderContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
@@ -560,17 +545,15 @@ function renderContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
 
-  const initTime = new Date(pfTraces[0].init_time + 'Z').getTime()
-  const byStep = new Map<number, number[]>()
+  const byTime = new Map<number, number[]>()
   for (const t of pfTraces) {
-    for (let i = 0; i < t.steps.length; i++) {
-      const s = t.steps[i]
-      if (!byStep.has(s)) byStep.set(s, [])
-      byStep.get(s)!.push(t.values[i])
+    for (let i = 0; i < t.times.length; i++) {
+      const ms = t.times[i]
+      if (!byTime.has(ms)) byTime.set(ms, [])
+      byTime.get(ms)!.push(t.values[i])
     }
   }
-  const steps = [...byStep.keys()].sort((a, b) => a - b)
-  const times = steps.map(s => initTime + s * 3600_000)
+  const times = [...byTime.keys()].sort((a, b) => a - b)
 
   const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
   if (!coordSys) return
@@ -591,11 +574,11 @@ function renderContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   // Build 2D grid: fixed 1K bins
   const EVAL_STEP = 0.2
   const nY = Math.ceil((yMax - yMin) / EVAL_STEP) + 1
-  const nX = steps.length
+  const nX = times.length
   const grid = new Float64Array(nX * nY)
 
   for (let si = 0; si < nX; si++) {
-    const members = byStep.get(steps[si])!
+    const members = byTime.get(times[si])!
     const N = members.length
     const bins = new Map<number, number>()
     for (const m of members) {
@@ -706,10 +689,9 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
 
   // Determine x range from data
-  const initTime = new Date(pairs[0].temp.init_time + 'Z').getTime()
-  const allSteps = pairs[0].temp.steps
-  const xMinData = initTime + allSteps[0] * 3600_000
-  const xMaxData = initTime + allSteps[allSteps.length - 1] * 3600_000
+  const allTimes = pairs[0].temp.times
+  const xMinData = allTimes[0]
+  const xMaxData = allTimes[allTimes.length - 1]
   const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
   const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
   const dataW = dataRight - dataLeft
@@ -721,31 +703,26 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const buf = new Float32Array(nX * nY)
 
   for (const { temp, dew, weight } of pairs) {
-    const tInit = new Date(temp.init_time + 'Z').getTime()
     const contribution = weight / pfCount
 
-    // Warm-start step indices
     let si = 0
 
     for (let xi = 0; xi < nX; xi++) {
       const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
-      const stepHours = (dataTime - tInit) / 3600_000
 
-      // Find surrounding step
-      while (si < temp.steps.length - 1 && temp.steps[si + 1] < stepHours) si++
+      while (si < temp.times.length - 1 && temp.times[si + 1] < dataTime) si++
 
-      // Skip if outside this member's data range
-      if (stepHours < temp.steps[0] || stepHours > temp.steps[temp.steps.length - 1]) continue
+      if (dataTime < temp.times[0] || dataTime > temp.times[temp.times.length - 1]) continue
 
       let tempVal: number, dewVal: number
-      if (si >= temp.steps.length - 1) {
+      if (si >= temp.times.length - 1) {
         tempVal = temp.values[temp.values.length - 1]
         dewVal = dew.values[dew.values.length - 1]
-      } else if (temp.steps[si] >= stepHours) {
+      } else if (temp.times[si] >= dataTime) {
         tempVal = temp.values[si]
         dewVal = dew.values[si]
       } else {
-        const f = (stepHours - temp.steps[si]) / (temp.steps[si + 1] - temp.steps[si])
+        const f = (dataTime - temp.times[si]) / (temp.times[si + 1] - temp.times[si])
         tempVal = temp.values[si] * (1 - f) + temp.values[si + 1] * f
         dewVal = dew.values[si] * (1 - f) + dew.values[si + 1] * f
       }
@@ -780,16 +757,15 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   // Draw FC as two black lines (2t and 2d) on top of density
   const fcPairs = pairs.filter(p => p.temp.member_type === 'fc')
   for (const { temp, dew } of fcPairs) {
-    const tInit = new Date(temp.init_time + 'Z').getTime()
     const toY = (v: number) => gridY + (yMax - v) / (yMax - yMin) * gridH
 
-    for (const { trace, label } of [{ trace: temp, label: '2t' }, { trace: dew, label: '2d' }]) {
+    for (const { trace } of [{ trace: temp }, { trace: dew }]) {
       ctx.beginPath()
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.2)'
       ctx.lineWidth = 0.5
       let started = false
-      for (let i = 0; i < trace.steps.length; i++) {
-        const x = chart.convertToPixel('grid', [tInit + trace.steps[i] * 3600_000, 0])[0]
+      for (let i = 0; i < trace.times.length; i++) {
+        const x = chart.convertToPixel('grid', [trace.times[i], 0])[0]
         const y = toY(trace.values[i])
         if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
       }
@@ -803,7 +779,7 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
 
 function renderMemberStrip(
   canvas: HTMLCanvasElement, chart: echarts.ECharts,
-  traces: Trace[], initTime: number,
+  traces: Trace[],
   xMinData: number, xMaxData: number, dataLeft: number, dataW: number,
   scale: [number, number, number, number][],
   stepwise = false,
@@ -837,9 +813,11 @@ function renderMemberStrip(
   // Sort ensemble by weighted-average value — 50% of weight in first 48h (exponential decay)
   const lambda = Math.LN2 / 48  // half-life = 48 hours
   const sorted = ensTraces.map(t => {
+    const t0 = t.times[0]
     let wSum = 0, vSum = 0
     for (let i = 0; i < t.values.length; i++) {
-      const w = Math.exp(-lambda * t.steps[i])
+      const hoursFromStart = (t.times[i] - t0) / 3600_000
+      const w = Math.exp(-lambda * hoursFromStart)
       wSum += w
       vSum += t.values[i] * w
     }
@@ -850,9 +828,11 @@ function renderMemberStrip(
   const allSorted: { trace: Trace; rows: number; sortKey: number }[] =
     sorted.map(s => ({ ...s, rows: ensRowsPer }))
   for (const t of fcTraces) {
+    const t0 = t.times[0]
     let wSum = 0, vSum = 0
     for (let i = 0; i < t.values.length; i++) {
-      const w = Math.exp(-lambda * t.steps[i])
+      const hoursFromStart = (t.times[i] - t0) / 3600_000
+      const w = Math.exp(-lambda * hoursFromStart)
       wSum += w
       vSum += t.values[i] * w
     }
@@ -868,21 +848,19 @@ function renderMemberStrip(
   }
 
   for (const { trace: t, yStart, rows } of ordered) {
-    const tInit = new Date(t.init_time + 'Z').getTime()
     let si = 0
 
     for (let xi = 0; xi < nX; xi++) {
       const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
-      const stepHours = (dataTime - tInit) / 3600_000
 
-      while (si < t.steps.length - 1 && t.steps[si + 1] < stepHours) si++
-      if (stepHours < t.steps[0] || stepHours > t.steps[t.steps.length - 1]) continue
+      while (si < t.times.length - 1 && t.times[si + 1] < dataTime) si++
+      if (dataTime < t.times[0] || dataTime > t.times[t.times.length - 1]) continue
 
       let val: number
-      if (stepwise || si >= t.steps.length - 1 || t.steps[si] >= stepHours) {
+      if (stepwise || si >= t.times.length - 1 || t.times[si] >= dataTime) {
         val = t.values[si]
       } else {
-        const f = (stepHours - t.steps[si]) / (t.steps[si + 1] - t.steps[si])
+        const f = (dataTime - t.times[si]) / (t.times[si + 1] - t.times[si])
         val = t.values[si] * (1 - f) + t.values[si + 1] * f
       }
 
@@ -920,16 +898,13 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: P
   const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
 
   const allTraces = [...pfTraces, ...fcTraces]
-  const initTime = new Date(allTraces[0].init_time + 'Z').getTime()
 
   // Find x range across all traces
-  let xMinStep = Infinity, xMaxStep = -Infinity
+  let xMinData = Infinity, xMaxData = -Infinity
   for (const t of allTraces) {
-    if (t.steps[0] < xMinStep) xMinStep = t.steps[0]
-    if (t.steps[t.steps.length - 1] > xMaxStep) xMaxStep = t.steps[t.steps.length - 1]
+    if (t.times[0] < xMinData) xMinData = t.times[0]
+    if (t.times[t.times.length - 1] > xMaxData) xMaxData = t.times[t.times.length - 1]
   }
-  const xMinData = initTime + xMinStep * 3600_000
-  const xMaxData = initTime + xMaxStep * 3600_000
   const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
   const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
   const dataW = dataRight - dataLeft
@@ -945,20 +920,18 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: P
     const target = isFC ? fcBuf : buf
     const contribution = isFC ? 1.0 / Math.max(pfCount, 1) : 1.0 / pfCount
 
-    const vals = mode === 'rate' ? precipRate(trace.values, trace.steps) : trace.values
-    const tInit = new Date(trace.init_time + 'Z').getTime()
+    const vals = mode === 'rate' ? precipRate(trace.values, trace.times) : trace.values
     let si = 0
 
     for (let xi = 0; xi < nX; xi++) {
       const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
-      const stepHours = (dataTime - tInit) / 3600_000
 
-      while (si < trace.steps.length - 1 && trace.steps[si + 1] < stepHours) si++
-      if (stepHours < trace.steps[0] || stepHours > trace.steps[trace.steps.length - 1]) continue
+      while (si < trace.times.length - 1 && trace.times[si + 1] < dataTime) si++
+      if (dataTime < trace.times[0] || dataTime > trace.times[trace.times.length - 1]) continue
 
       let val: number
-      if (mode === 'accumulated' && si < trace.steps.length - 1 && trace.steps[si] < stepHours) {
-        const f = (stepHours - trace.steps[si]) / (trace.steps[si + 1] - trace.steps[si])
+      if (mode === 'accumulated' && si < trace.times.length - 1 && trace.times[si] < dataTime) {
+        const f = (dataTime - trace.times[si]) / (trace.times[si + 1] - trace.times[si])
         val = vals[si] * (1 - f) + vals[si + 1] * f
       } else {
         val = vals[si]
@@ -1008,11 +981,11 @@ function deriveWindSpeed(allData: Record<string, ParamData>, windUnit: WindUnit)
   for (const ut of uData.traces) {
     const vt = vMap.get(`${ut.model}:${ut.member_type}:${ut.member}`)
     if (!vt) continue
-    const len = Math.min(ut.steps.length, vt.steps.length)
+    const len = Math.min(ut.times.length, vt.times.length)
     traces.push({
       model: ut.model, init_time: ut.init_time,
       member_type: ut.member_type, member: ut.member,
-      steps: ut.steps.slice(0, len),
+      times: ut.times.slice(0, len),
       values: ut.values.slice(0, len).map((u, i) => Math.sqrt(u * u + vt.values[i] * vt.values[i]) * factor),
     })
   }
@@ -1027,8 +1000,7 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const pfV = vData.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfU.length < 2) return
 
-  const initTime = new Date(pfU[0].init_time + 'Z').getTime()
-  const byStep = new Map<number, { u: number; v: number }[]>()
+  const byTime = new Map<number, { u: number; v: number }[]>()
 
   const vMap = new Map<string, Trace>()
   for (const t of pfV) vMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
@@ -1036,16 +1008,16 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   for (const ut of pfU) {
     const vt = vMap.get(`${ut.model}:${ut.member_type}:${ut.member}`)
     if (!vt) continue
-    const len = Math.min(ut.steps.length, vt.steps.length)
+    const len = Math.min(ut.times.length, vt.times.length)
     for (let i = 0; i < len; i++) {
-      const s = ut.steps[i]
-      if (!byStep.has(s)) byStep.set(s, [])
-      byStep.get(s)!.push({ u: ut.values[i], v: vt.values[i] })
+      const ms = ut.times[i]
+      if (!byTime.has(ms)) byTime.set(ms, [])
+      byTime.get(ms)!.push({ u: ut.values[i], v: vt.values[i] })
     }
   }
 
-  const steps = [...byStep.keys()].sort((a, b) => a - b)
-  if (!steps.length) return
+  const times = [...byTime.keys()].sort((a, b) => a - b)
+  if (!times.length) return
 
   const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
   if (!coordSys) return
@@ -1060,24 +1032,22 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const MIN_ROSE_R = 10
   const MAX_ROSE_R = Math.min(canvas.height / 2 - 2, 20)
 
-  // Find the minimum time interval (hours) that gives enough pixel space
-  // Start from the smallest gap in the data, double until roses fit
+  // Find the minimum time interval that gives enough pixel space for roses
   const pxPerHour = Math.abs(
-    chart.convertToPixel('grid', [initTime + 3600_000, 0])[0] -
-    chart.convertToPixel('grid', [initTime, 0])[0]
+    chart.convertToPixel('grid', [times[0] + 3600_000, 0])[0] -
+    chart.convertToPixel('grid', [times[0], 0])[0]
   )
 
-  let intervalH = steps.length > 1 ? steps[1] - steps[0] : 1
-  while (intervalH * pxPerHour < 2 * MIN_ROSE_R + 2) intervalH *= 2
+  let intervalMs = times.length > 1 ? times[1] - times[0] : 3600_000
+  while ((intervalMs / 3600_000) * pxPerHour < 2 * MIN_ROSE_R + 2) intervalMs *= 2
 
-  // Filter steps to this interval
-  const filteredSteps = steps.filter(s => s % intervalH === 0)
-  const roseGapPx = intervalH * pxPerHour
+  // Filter times to this interval
+  const filteredTimes = times.filter(ms => (ms - times[0]) % intervalMs === 0)
+  const roseGapPx = (intervalMs / 3600_000) * pxPerHour
   const roseR = Math.min(MAX_ROSE_R, roseGapPx / 2 - 1)
 
-  for (const step of filteredSteps) {
-    const members = byStep.get(step)!
-    const time = initTime + step * 3600_000
+  for (const time of filteredTimes) {
+    const members = byTime.get(time)!
     const cx = chart.convertToPixel('grid', [time, 0])[0]
     const cy = canvas.height / 2
 
@@ -1159,7 +1129,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     const isPlume = !isMeteogram && !isPrecip
     const precipTransform = isPrecip
       ? precipMode === 'rate'
-        ? (t: Trace) => precipRate(t.values, t.steps)
+        ? (t: Trace) => precipRate(t.values, t.times)
         : (t: Trace) => t.values  // accumulated: raw values
       : undefined
 
@@ -1172,11 +1142,9 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     if (compareData) traceSets.push(compareData.traces)
     for (const traces of traceSets) {
       for (const t of traces) {
-        const tInit = new Date(t.init_time + 'Z').getTime()
-        for (const s of t.steps) {
-          const x = tInit + s * 3600_000
-          if (x < xMin) xMin = x
-          if (x > xMax) xMax = x
+        for (const ms of t.times) {
+          if (ms < xMin) xMin = ms
+          if (ms > xMax) xMax = ms
         }
       }
     }
@@ -1359,14 +1327,11 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
 
       const tempTraces = allData['2t']?.traces ?? []
       if (tempTraces.length) {
-        const mInitTime = new Date(tempTraces[0].init_time + 'Z').getTime()
         let mXMin = Infinity, mXMax = -Infinity
         for (const t of tempTraces) {
-          const tInit = new Date(t.init_time + 'Z').getTime()
-          for (const s of t.steps) {
-            const x = tInit + s * 3600_000
-            if (x < mXMin) mXMin = x
-            if (x > mXMax) mXMax = x
+          for (const ms of t.times) {
+            if (ms < mXMin) mXMin = ms
+            if (ms > mXMax) mXMax = ms
           }
         }
         const mDataLeft = Math.round(chartRef.current.convertToPixel('grid', [mXMin, 0])[0])
@@ -1379,7 +1344,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           windStripRef.current.style.top = `${windRect.y}px`
           const windSpeed = deriveWindSpeed(allData, 'km/h')
           renderMemberStrip(windStripRef.current, chartRef.current,
-            windSpeed.traces.filter(t => t.member_type !== '_anchor'), mInitTime, mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
+            windSpeed.traces.filter(t => t.member_type !== '_anchor'), mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
         }
 
         // Precip strip — positioned at grid 2
@@ -1388,9 +1353,9 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           precipStripRef.current.style.top = `${precipRect.y}px`
           const precipTraces = allData['tp'].traces
             .filter(t => t.member_type !== '_anchor')
-            .map(t => ({ ...t, values: precipRate(t.values, t.steps) }))
+            .map(t => ({ ...t, values: precipRate(t.values, t.times) }))
           renderMemberStrip(precipStripRef.current, chartRef.current,
-            precipTraces, mInitTime, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true)
+            precipTraces, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true)
         }
 
         // Cloud cover strip — positioned at grid 3
@@ -1398,7 +1363,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         if (cloudStripRef.current && cloudRect && allData['tcc']) {
           cloudStripRef.current.style.top = `${cloudRect.y}px`
           renderMemberStrip(cloudStripRef.current, chartRef.current,
-            allData['tcc'].traces.filter(t => t.member_type !== '_anchor'), mInitTime, mXMin, mXMax, mDataLeft, mDataW, CLOUD_SCALE)
+            allData['tcc'].traces.filter(t => t.member_type !== '_anchor'), mXMin, mXMax, mDataLeft, mDataW, CLOUD_SCALE)
         }
       }
     } else {

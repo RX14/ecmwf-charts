@@ -2,7 +2,7 @@
 
 import logging
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from omfiles import OmFileReader
@@ -88,12 +88,11 @@ def rebuild(store: Store):
         steps = sorted(set(step for _, step, _, _ in om_files))
         urls = _url_lookup(model, init_time, steps)
 
-        # Group by (step, member_type, source_url) for atomic registration
+        # Group by (valid_time, member_type, source_url) for atomic registration
         from collections import defaultdict
-        groups: dict[tuple[int, MemberType, str], list[tuple[str, Path]]] = defaultdict(list)
+        groups: dict[tuple[str, MemberType, str], list[tuple[str, Path]]] = defaultdict(list)
         for param, step, mt, path in om_files:
-            # Find the URL that matches this (step, mt) — the relative_path
-            # from the Source encodes these, so scan for a match.
+            valid_time = (init_time + timedelta(hours=step)).isoformat()
             url = ""
             for rel_path, u in urls.items():
                 if f"_{step:03d}." in rel_path and rel_path.startswith(mt.value):
@@ -102,10 +101,10 @@ def rebuild(store: Store):
                 if f"_{step:03d}." in rel_path and f"_{param}_" in rel_path:
                     url = u
                     break
-            groups[(step, mt, url)].append((param, path))
+            groups[(valid_time, mt, url)].append((param, path))
 
-        for (step, mt, url), param_files in groups.items():
-            store.register_forecasts(run, step, mt, url, param_files)
+        for (valid_time, mt, url), param_files in groups.items():
+            store.register_forecasts(run, valid_time, mt, url, param_files)
 
         run_count = len(om_files)
         log.info("[rebuild] %s %s: %d om files", model, run_dir.name, run_count)
@@ -129,28 +128,28 @@ def validate(store: Store, fix: bool = False) -> list[str]:
         run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
 
         # Collect shapes by (param, member_type)
-        by_group: dict[tuple[str, str], dict[int, tuple]] = {}
+        by_group: dict[tuple[str, str], dict[str, tuple]] = {}
         for param in ["2t", "2d", "10u", "10v", "tp", "tcc"]:
             for fc in store.get_forecasts(run, param):
                 key = (fc.param, fc.member_type.value)
                 if not fc.file_path.exists():
-                    msg = f"{run_label} {fc.param} {fc.member_type.value} step {fc.step}: file missing"
+                    msg = f"{run_label} {fc.param} {fc.member_type.value} {fc.valid_time}: file missing"
                     log.warning("[validate] %s", msg)
                     errors.append(msg)
                     stale_paths.append(str(fc.file_path))
                     continue
                 reader = OmFileReader(str(fc.file_path))
-                by_group.setdefault(key, {})[fc.step] = reader.shape
+                by_group.setdefault(key, {})[fc.valid_time] = reader.shape
                 reader.close()
 
-        for (param, mt), step_shapes in by_group.items():
-            shapes = set(step_shapes.values())
+        for (param, mt), time_shapes in by_group.items():
+            shapes = set(time_shapes.values())
             if len(shapes) == 1:
-                log.info("[validate] %s %s_%s: %d steps OK (shape %s)",
-                         run_label, param, mt, len(step_shapes), shapes.pop())
+                log.info("[validate] %s %s_%s: %d times OK (shape %s)",
+                         run_label, param, mt, len(time_shapes), shapes.pop())
             else:
-                for step, shape in sorted(step_shapes.items()):
-                    msg = f"{run_label} {param}_{mt} step {step}: shape {shape}"
+                for vt, shape in sorted(time_shapes.items()):
+                    msg = f"{run_label} {param}_{mt} {vt}: shape {shape}"
                     log.warning("[validate] %s", msg)
                     errors.append(msg)
 
@@ -165,5 +164,3 @@ def validate(store: Store, fix: bool = False) -> list[str]:
     else:
         log.warning("[validate] %d issues found", len(errors))
     return errors
-
-    log.info("[migrate] Done: %d files converted", converted)

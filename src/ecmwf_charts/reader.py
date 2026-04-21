@@ -159,7 +159,7 @@ class Trace:
     init_time: str  # ISO format
     member_type: str  # "cf" or "pf"
     member: int
-    steps: list[int]
+    valid_times: list[str]
     values: list[float]
 
 
@@ -175,7 +175,7 @@ class ParamData:
 @dataclass
 class StepResult:
     model: str
-    step: int
+    valid_time: str
     member_type: str
     param: str
     values: list[float | None]  # 0-indexed, None for NaN
@@ -183,7 +183,7 @@ class StepResult:
 
 @dataclass
 class ModelExpected:
-    steps: list[int]
+    valid_times: list[str]
     member_types: list[str]
 
 
@@ -257,27 +257,27 @@ class Reader:
         result.stop()  # read what's on disk now, don't poll
 
         # Collect step results and reshape into per-member traces
-        member_data: dict[tuple[str, int, str], dict[int, float]] = {}  # (model, member, mt) → {step: val}
-        async for step in result.points:
-            for m, val in enumerate(step.values):
+        member_data: dict[tuple[str, int, str], dict[str, float]] = {}  # (model, member, mt) → {valid_time: val}
+        async for sr in result.points:
+            for m, val in enumerate(sr.values):
                 if val is None:
                     continue
-                key = (step.model, m, step.member_type)
+                key = (sr.model, m, sr.member_type)
                 if key not in member_data:
                     member_data[key] = {}
-                member_data[key][step.step] = val
+                member_data[key][sr.valid_time] = val
 
         all_traces = []
-        for (model, member_num, mt), step_vals in sorted(member_data.items()):
-            sorted_steps = sorted(step_vals.keys())
+        for (model, member_num, mt), time_vals in sorted(member_data.items()):
+            sorted_times = sorted(time_vals.keys())
             run = next(r for r in runs if r.model == model)
             all_traces.append(Trace(
                 model=model,
                 init_time=run.init_time.isoformat(),
                 member_type=mt,
                 member=member_num,
-                steps=sorted_steps,
-                values=[step_vals[s] for s in sorted_steps],
+                valid_times=sorted_times,
+                values=[time_vals[t] for t in sorted_times],
             ))
 
         return ParamData(
@@ -313,19 +313,19 @@ class Reader:
                 nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
                 _, actual_lat, actual_lon = nearest_cache[default_grid]
                 run_since = since or run.init_time
-                steps, member_types = expected_for_model(
+                valid_times, member_types = expected_for_model(
                     run.model, run.init_time, since=run_since, until=until,
                 )
-                expected[run.model] = ModelExpected(steps=steps, member_types=member_types)
+                expected[run.model] = ModelExpected(valid_times=valid_times, member_types=member_types)
 
         # Filter runs to only those with known grids
         runs = [r for r in runs if r.model in expected]
 
         units = {p: PARAM_UNITS.get(p, "") for p in params}
         expected_keys = {
-            (run.model, step, mt, param)
+            (run.model, vt, mt, param)
             for run in runs
-            for step in expected[run.model].steps
+            for vt in expected[run.model].valid_times
             for mt in expected[run.model].member_types
             for param in params
         }
@@ -338,25 +338,24 @@ class Reader:
                  models_str, params_str, len(expected_keys))
 
         async def _points():
-            sent: set[tuple[str, int, str, str]] = set()
+            sent: set[tuple[str, str, str, str]] = set()
             n_files = 0
             t0 = time.perf_counter()
             try:
                 while True:
-                    # Collect all available forecasts, sorted step-major
-                    pending: list[tuple[int, Run, str, ForecastFile]] = []
+                    pending: list[tuple[str, Run, str, ForecastFile]] = []
                     for run in runs:
                         for param in params:
                             for fc in self._store.get_forecasts(run, param):
-                                key = (run.model, fc.step, fc.member_type.value, param)
+                                key = (run.model, fc.valid_time, fc.member_type.value, param)
                                 if key in sent or key not in expected_keys:
                                     continue
-                                pending.append((fc.step, run, param, fc))
+                                pending.append((fc.valid_time, run, param, fc))
                     pending.sort(key=lambda t: t[0])
 
                     found_new = False
                     for _, run, param, fc in pending:
-                        key = (run.model, fc.step, fc.member_type.value, param)
+                        key = (run.model, fc.valid_time, fc.member_type.value, param)
                         if not fc.file_path.exists():
                             log.warning("[stream] %s %s: missing %s, skipping",
                                         run.model, run.init_time.strftime("%Hz"),
@@ -375,7 +374,7 @@ class Reader:
                         values = [None if math.isnan(float(v)) else float(v) for v in data]
                         yield StepResult(
                             model=run.model,
-                            step=fc.step,
+                            valid_time=fc.valid_time,
                             member_type=fc.member_type.value,
                             param=param,
                             values=values,

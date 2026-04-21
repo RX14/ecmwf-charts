@@ -17,6 +17,7 @@ import queue
 import re
 import threading
 import time
+from datetime import timedelta
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -320,8 +321,9 @@ class Ingester:
             target.unlink()
 
         if param_files:
+            valid_time = (job.run.init_time + timedelta(hours=job.file.step)).isoformat()
             self.store.register_forecasts(
-                job.run, job.file.step, MemberType(job.file.member_type),
+                job.run, valid_time, MemberType(job.file.member_type),
                 job.file.url, param_files,
             )
             log.info("[%s] Ingested %s (%d om files)", job.run.model, job.file.relative_path, len(param_files))

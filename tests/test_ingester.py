@@ -288,7 +288,7 @@ class TestIngester:
         forecasts_2d = store.get_forecasts(run, "2d")
         assert len(forecasts_2t) == 1
         assert len(forecasts_2d) == 1
-        assert forecasts_2t[0].step == 24
+        assert forecasts_2t[0].valid_time == "2026-04-11T12:00:00"  # init 12z + 24h
         assert forecasts_2t[0].member_type == MemberType.CF
         assert forecasts_2t[0].file_path.exists()
 
@@ -316,7 +316,7 @@ class TestIngester:
         # Pre-register with the same URL the job will use
         url = "http://fake/cf_024.grib2"
         store.register_forecasts(
-            run, 24, MemberType.CF, url,
+            run, "2026-04-11T12:00:00", MemberType.CF, url,
             [("2t", Path("2t_024_cf.om"))],
         )
 

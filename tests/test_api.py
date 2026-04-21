@@ -3,7 +3,7 @@
 Uses OM fixtures through the full stack: API → Reader → OmFileReader.
 """
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -14,22 +14,23 @@ from ecmwf_charts.store import MemberType, Run, Store
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
-RUN = Run(model="aifs", init_time=datetime(2026, 4, 10, 12))
+INIT_TIME = datetime(2026, 4, 10, 12)
+RUN = Run(model="aifs", init_time=INIT_TIME)
 STEPS = [0, 6, 12]
+VALID_TIMES = [(INIT_TIME + timedelta(hours=s)).isoformat() for s in STEPS]
 
 
 @pytest.fixture
 def store(tmp_path):
     s = Store(tmp_path / "test.db", tmp_path / "gribs")
     s.create_run(RUN)
-    for step in STEPS:
+    for step, vt in zip(STEPS, VALID_TIMES):
         for mt in [MemberType.CF, MemberType.PF, MemberType.FC]:
             for param in ["2d", "2t"]:
-                # FC reuses CF fixture files (same single-member shape)
                 fixture_mt = "cf" if mt == MemberType.FC else mt.value
                 om_path = OM_FIXTURE_DIR / f"{fixture_mt}_{param}_{step:03d}.om"
                 s.register_forecasts(
-                    RUN, step, mt, f"https://test/{mt.value}_{step:03d}",
+                    RUN, vt, mt, f"https://test/{mt.value}_{step:03d}",
                     [(param, om_path)],
                 )
     yield s
@@ -73,7 +74,7 @@ class TestGetTraces:
         assert len(data["traces"]) == 5
         # Each trace should have 3 steps
         for trace in data["traces"]:
-            assert trace["steps"] == [0, 6, 12]
+            assert trace["valid_times"] == VALID_TIMES
             assert len(trace["values"]) == 3
 
     def test_missing_required_param_returns_400(self, client):
@@ -151,11 +152,11 @@ class TestStream:
         assert names[0] == "init"
         assert names[-1] == "done"
         step_events = [e[1] for e in events if e[0] == "step"]
-        assert len(step_events) == 6  # 2 steps × 3 member_types (cf, fc, pf)
-        assert all(e["step"] in (0, 6) for e in step_events)
+        assert len(step_events) == 6  # 2 valid_times × 3 member_types (cf, fc, pf)
+        assert all(e["valid_time"] in VALID_TIMES[:2] for e in step_events)
 
-    def test_stream_init_event_has_filtered_steps(self, client):
-        """The init event reflects the filtered step list."""
+    def test_stream_init_event_has_filtered_valid_times(self, client):
+        """The init event reflects the filtered valid_time list."""
         with client.stream("GET", "/api/stream", params={
             "model": "aifs",
             "init_time": "2026-04-10T12:00:00",
@@ -169,4 +170,4 @@ class TestStream:
 
         events = _parse_sse(body)
         init = events[0][1]
-        assert init["models"]["aifs"]["steps"] == [6, 12]
+        assert init["models"]["aifs"]["valid_times"] == VALID_TIMES[1:]

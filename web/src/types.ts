@@ -8,7 +8,7 @@ export interface Trace {
   init_time: string
   member_type: string
   member: number
-  steps: number[]
+  times: number[]   // epoch ms, parsed from valid_time ISO strings
   values: number[]
 }
 

@@ -285,9 +285,9 @@ function App() {
     streamUrl.searchParams.set('lat', String(state.lat))
     streamUrl.searchParams.set('lon', String(state.lon))
 
-    const accum = new Map<string, Map<string, { steps: number[]; values: number[] }>>()
+    const accum = new Map<string, Map<string, { times: number[]; values: number[] }>>()
     const units = new Map<string, string>()
-    const modelMeta = new Map<string, { init_time: string; steps: number[] }>()
+    const modelMeta = new Map<string, { init_time: string; times: number[] }>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
 
@@ -300,16 +300,16 @@ function App() {
       for (const [param, traces] of accum) {
         const traceList: Trace[] = [...traces.entries()].map(([k, tv]) => {
           const [m, member_type, member] = k.split(':')
-          const idx = tv.steps.map((_, i) => i).sort((a, b) => tv.steps[a] - tv.steps[b])
+          const idx = tv.times.map((_, i) => i).sort((a, b) => tv.times[a] - tv.times[b])
           return {
             model: m, init_time: initTime, member_type, member: parseInt(member),
-            steps: idx.map(i => tv.steps[i]), values: idx.map(i => tv.values[i]),
+            times: idx.map(i => tv.times[i]), values: idx.map(i => tv.values[i]),
           }
         })
         for (const [m, meta] of modelMeta) {
           traceList.push({
             model: m, init_time: meta.init_time, member_type: '_anchor', member: 0,
-            steps: [meta.steps[0] ?? 0, meta.steps[meta.steps.length - 1] ?? 0],
+            times: [meta.times[0] ?? 0, meta.times[meta.times.length - 1] ?? 0],
             values: [0, 0],
           })
         }
@@ -327,24 +327,25 @@ function App() {
         units.set(p, info.unit)
         if (!accum.has(p)) accum.set(p, new Map())
       }
-      for (const [m, info] of Object.entries(payload.models as Record<string, { init_time: string; steps: number[] }>)) {
-        modelMeta.set(m, info)
+      for (const [m, info] of Object.entries(payload.models as Record<string, { init_time: string; valid_times: string[] }>)) {
+        modelMeta.set(m, { init_time: info.init_time, times: info.valid_times.map(vt => new Date(vt + 'Z').getTime()) })
       }
       flush(false)
     })
 
     es.addEventListener('step', (e) => {
-      const { model: m, step, member_type, param, values: vals } = JSON.parse(e.data) as {
-        model: string; step: number; member_type: string; param: string; values: (number | null)[]
+      const { model: m, valid_time, member_type, param, values: vals } = JSON.parse(e.data) as {
+        model: string; valid_time: string; member_type: string; param: string; values: (number | null)[]
       }
+      const timeMs = new Date(valid_time + 'Z').getTime()
       if (!accum.has(param)) accum.set(param, new Map())
       const traces = accum.get(param)!
       for (let i = 0; i < vals.length; i++) {
         if (vals[i] === null) continue
         const traceKey = `${m}:${member_type}:${i}`
-        if (!traces.has(traceKey)) traces.set(traceKey, { steps: [], values: [] })
+        if (!traces.has(traceKey)) traces.set(traceKey, { times: [], values: [] })
         const tv = traces.get(traceKey)!
-        tv.steps.push(step)
+        tv.times.push(timeMs)
         tv.values.push(vals[i]!)
       }
 

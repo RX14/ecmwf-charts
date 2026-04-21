@@ -196,7 +196,7 @@ async def test_backburner_picks_up_initially_unavailable_file(tmp_path):
     run = Run(model="test-model", init_time=init_time)
     forecasts = store.get_forecasts(run, "2t")
     assert len(forecasts) == 1
-    assert forecasts[0].step == 0
+    assert forecasts[0].valid_time == init_time.isoformat()
     assert forecasts[0].member_type == MemberType.CF
 
     store.close()
@@ -287,7 +287,7 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
     run = Run(model="icon-d2", init_time=init_time)
     forecasts = store.get_forecasts(run, "2t")
     assert len(forecasts) == 1
-    assert forecasts[0].step == 0
+    assert forecasts[0].valid_time == init_time.isoformat()
     assert forecasts[0].member_type == MemberType.FC
     assert forecasts[0].file_path == (
         store.data_dir / "icon-d2" / "2026-04-13-00z" / "2t_000_fc.om"
@@ -300,7 +300,7 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
     assert len(result.traces) == 1
     trace = result.traces[0]
     assert trace.member_type == "fc"
-    assert trace.steps == [0]
+    assert trace.valid_times == [init_time.isoformat()]
     # Surface temp in °C should be plausibly in a normal terrestrial range —
     # any out-of-range value would indicate a broken KDTree or wrong cell.
     assert -40 < trace.values[0] < 50

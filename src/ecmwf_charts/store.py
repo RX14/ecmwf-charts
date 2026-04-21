@@ -48,7 +48,7 @@ class Run:
 @dataclass
 class ForecastFile:
     run: Run
-    step: int
+    valid_time: str
     member_type: MemberType
     param: str
     file_path: Path
@@ -94,15 +94,42 @@ class Store:
             CREATE TABLE IF NOT EXISTS forecasts (
                 model       TEXT NOT NULL,
                 init_time   TEXT NOT NULL,
-                step        INTEGER NOT NULL,
+                valid_time  TEXT NOT NULL,
                 member_type TEXT NOT NULL,
                 param       TEXT NOT NULL,
                 file_path   TEXT NOT NULL,
                 source_url  TEXT NOT NULL,
                 created_at  TEXT NOT NULL,
-                PRIMARY KEY (model, init_time, step, member_type, param)
+                PRIMARY KEY (model, init_time, valid_time, member_type, param)
             )
         """)
+
+        # Migrate step → valid_time (can't ALTER a PK column, rebuild the table)
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(forecasts)").fetchall()}
+        if "step" in cols:
+            self._conn.execute("""
+                CREATE TABLE forecasts_new (
+                    model       TEXT NOT NULL,
+                    init_time   TEXT NOT NULL,
+                    valid_time  TEXT NOT NULL,
+                    member_type TEXT NOT NULL,
+                    param       TEXT NOT NULL,
+                    file_path   TEXT NOT NULL,
+                    source_url  TEXT NOT NULL,
+                    created_at  TEXT NOT NULL,
+                    PRIMARY KEY (model, init_time, valid_time, member_type, param)
+                )
+            """)
+            self._conn.execute("""
+                INSERT INTO forecasts_new
+                SELECT model, init_time,
+                       replace(datetime(init_time, '+' || (step * 3600) || ' seconds'), ' ', 'T'),
+                       member_type, param, file_path, source_url, created_at
+                FROM forecasts
+            """)
+            self._conn.execute("DROP TABLE forecasts")
+            self._conn.execute("ALTER TABLE forecasts_new RENAME TO forecasts")
+            log.info("[migration] Migrated forecasts step → valid_time")
 
         # Migrate old aifs-ens / aifs-single model names → unified "aifs"
         self._conn.execute(
@@ -130,17 +157,17 @@ class Store:
     def register_forecasts(
         self,
         run: Run,
-        step: int,
+        valid_time: str,
         member_type: MemberType,
         source_url: str,
         param_files: list[tuple[str, Path]],
     ):
         """Register OM files from a single download. Atomic — all or nothing."""
         now = datetime.now(tz=timezone.utc).isoformat()
-        key = (*run._key, step, member_type.value)
+        key = (*run._key, valid_time, member_type.value)
         self._conn.executemany(
             """INSERT OR REPLACE INTO forecasts
-               (model, init_time, step, member_type, param, file_path, source_url, created_at)
+               (model, init_time, valid_time, member_type, param, file_path, source_url, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             [(*key, param, str(path), source_url, now) for param, path in param_files],
         )
@@ -216,25 +243,18 @@ class Store:
             init_time=datetime.fromisoformat(row["init_time"]),
         )
 
-    def get_available_steps(self, run: Run) -> list[int]:
-        rows = self._conn.execute(
-            "SELECT DISTINCT step FROM forecasts WHERE model = ? AND init_time = ? ORDER BY step",
-            run._key,
-        ).fetchall()
-        return [r["step"] for r in rows]
-
     def get_forecasts(self, run: Run, param: str) -> list[ForecastFile]:
-        """Get all OM forecast files for a run+param, ordered by step."""
+        """Get all OM forecast files for a run+param, ordered by valid_time."""
         rows = self._conn.execute(
-            """SELECT step, member_type, param, file_path FROM forecasts
+            """SELECT valid_time, member_type, param, file_path FROM forecasts
                WHERE model = ? AND init_time = ? AND param = ?
-               ORDER BY step, member_type""",
+               ORDER BY valid_time, member_type""",
             (*run._key, param),
         ).fetchall()
         return [
             ForecastFile(
                 run=run,
-                step=r["step"],
+                valid_time=r["valid_time"],
                 member_type=MemberType(r["member_type"]),
                 param=r["param"],
                 file_path=Path(r["file_path"]),
