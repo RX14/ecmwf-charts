@@ -14,6 +14,7 @@ and error handling, then runs the universal convert + register pipeline.
 
 import logging
 import queue
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -143,7 +144,8 @@ def _convert_to_om(
             chunks = [min(128, n_grid), n_members]
 
         om_path = out_dir / f"{param}_{step:03d}_{member_type}.om"
-        writer = OmFileWriter(str(om_path))
+        om_tmp = om_path.with_suffix(f".{threading.get_ident()}.tmp")
+        writer = OmFileWriter(str(om_tmp))
         data_var = writer.write_array(
             arr, chunks=chunks,
             scale_factor=sf, add_offset=0.0,
@@ -154,9 +156,50 @@ def _convert_to_om(
         unit_var = writer.write_scalar(display_unit, name="unit")
         root = writer.write_group("root", children=[data_var, grid_var, unit_var])
         writer.close(root)
+        om_tmp.rename(om_path)
         result.append((param, om_path))
 
     return result
+
+
+def _convert_ensemble_member(
+    member_grib: Path, file: RemoteFile,
+) -> list[tuple[str, Path]]:
+    """After downloading one ensemble member GRIB, read ALL available member
+    GRIBs for this (step, member_type) and rebuild the OM file.
+
+    Globs for sibling files matching ``{mt}_*_{step}_m*.grib2`` in the
+    same directory. Each reconversion overwrites the previous OM with a more
+    complete ensemble. The last member to arrive produces the final file and
+    cleans up the member GRIBs.
+    """
+    run_dir = member_grib.parent
+
+    # Find all member GRIBs for this (member_type, param, step)
+    # Wildcard just the member suffix of the downloaded file's name
+    pattern = re.sub(r"_m\d+\.grib2$", "_m*.grib2", member_grib.name)
+    member_gribs = sorted(run_dir.glob(pattern))
+
+    if not member_gribs:
+        return []
+
+    # Concatenate into a temp file, then convert
+    concat_tmp = run_dir / f".concat_{file.member_type}_{file.step:03d}_{threading.get_ident()}.grib2"
+    try:
+        with open(concat_tmp, "wb") as f:
+            for mg in member_gribs:
+                f.write(mg.read_bytes())
+
+        param_files = _convert_to_om(concat_tmp, run_dir, file.member_type, file.step)
+    finally:
+        concat_tmp.unlink(missing_ok=True)
+
+    # Clean up member GRIBs once we have the full set
+    if file.n_members and len(member_gribs) >= file.n_members:
+        for mg in member_gribs:
+            mg.unlink(missing_ok=True)
+
+    return param_files
 
 
 def _identify_grid(msgid) -> str:
@@ -273,15 +316,21 @@ class Ingester:
                             job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
 
-        param_files = _convert_to_om(
-            target, target.parent, job.file.member_type, job.file.step,
-        )
-        self.store.register_forecasts(
-            job.run, job.file.step, MemberType(job.file.member_type),
-            job.file.url, param_files,
-        )
-        target.unlink()
-        log.info("[%s] Ingested %s (%d om files)", job.run.model, job.file.relative_path, len(param_files))
+        if job.file.n_members:
+            # Ensemble member — accumulate with siblings and reconvert
+            param_files = _convert_ensemble_member(target, job.file)
+        else:
+            param_files = _convert_to_om(
+                target, target.parent, job.file.member_type, job.file.step,
+            )
+            target.unlink()
+
+        if param_files:
+            self.store.register_forecasts(
+                job.run, job.file.step, MemberType(job.file.member_type),
+                job.file.url, param_files,
+            )
+            log.info("[%s] Ingested %s (%d om files)", job.run.model, job.file.relative_path, len(param_files))
 
 
 def _target_path(data_dir: Path, run: Run, file: RemoteFile) -> Path:

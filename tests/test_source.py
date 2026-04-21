@@ -654,104 +654,51 @@ class TestFetchPlain:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-class TestDwdV1EnsembleDownload:
-    """Member concatenation with retry and timeout."""
+class TestDwdV1EnsembleFiles:
+    """Per-member RemoteFile generation for ensemble products."""
 
-    def _make_source(self, n_members=3):
-        return DwdV1Source("test-eps", "pf", ["2t"], n_members=n_members)
+    def test_returns_per_member_files(self):
+        source = DwdV1Source("icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
+        assert len(files) == 3  # 1 param × 1 step × 3 members
+        assert [f.member for f in files] == [1, 2, 3]
+        assert all(f.n_members == 3 for f in files)
 
-    def test_concatenates_all_members(self, tmp_path):
-        """All members available immediately → concatenated in order."""
-        member_data = {f"/e/{m:02d}/": f"member{m}".encode() for m in range(1, 4)}
+    def test_member_urls_differ(self):
+        source = DwdV1Source("icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
+        urls = [f.url for f in files]
+        assert "/e/01/" in urls[0]
+        assert "/e/02/" in urls[1]
+        assert "/e/03/" in urls[2]
 
-        def handler(request):
-            for seg, data in member_data.items():
-                if seg in str(request.url):
-                    return httpx.Response(200, content=data)
-            return httpx.Response(404)
+    def test_member_relative_paths_differ(self):
+        source = DwdV1Source("icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
+        paths = [f.relative_path for f in files]
+        assert paths == ["pf_2t_000_m01.grib2", "pf_2t_000_m02.grib2", "pf_2t_000_m03.grib2"]
 
-        source = self._make_source(n_members=3)
+    def test_file_count_with_multiple_params_and_steps(self):
+        source = DwdV1Source("icon-d2-ruc-eps", "pf", ["2t", "2d"], n_members=3)
+        files = source.files_for_run(datetime(2026, 4, 21, 0), [0, 1])
+        # 2 steps × 2 params × 3 members = 12
+        assert len(files) == 12
+
+    def test_download_is_plain_get(self, tmp_path):
+        """Each member is a plain download, no concatenation."""
+        source = DwdV1Source("icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
         file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
-        target = tmp_path / "out.grib2"
+        target = tmp_path / file.relative_path
 
-        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-            source.download(http, file, target)
-
-        assert target.read_bytes() == b"member1member2member3"
-
-    def test_retries_missing_members(self, tmp_path):
-        """Member 3 returns 404 on first attempt, 200 on second."""
-        call_count = {}
-
-        def handler(request):
-            url = str(request.url)
-            for m in range(1, 4):
-                if f"/e/{m:02d}/" in url:
-                    call_count[m] = call_count.get(m, 0) + 1
-                    if m == 3 and call_count[m] == 1:
-                        return httpx.Response(404)
-                    return httpx.Response(200, content=f"m{m}".encode())
-            return httpx.Response(404)
-
-        source = self._make_source(n_members=3)
-        source._MEMBER_RETRY_INTERVAL = 0.01
-        file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
-        target = tmp_path / "out.grib2"
-
-        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-            source.download(http, file, target)
-
-        assert target.read_bytes() == b"m1m2m3"
-        assert call_count[3] == 2
-
-    def test_timeout_on_permanently_missing_member(self, tmp_path):
-        """Member 3 never appears → TimeoutError after deadline."""
-        def handler(request):
-            if "/e/03/" in str(request.url):
-                return httpx.Response(404)
-            for m in range(1, 4):
-                if f"/e/{m:02d}/" in str(request.url):
-                    return httpx.Response(200, content=f"m{m}".encode())
-            return httpx.Response(404)
-
-        source = self._make_source(n_members=3)
-        source._MEMBER_TIMEOUT = 0.1
-        source._MEMBER_RETRY_INTERVAL = 0.02
-        file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
-        target = tmp_path / "out.grib2"
-
-        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-            with pytest.raises(TimeoutError, match="members \\[3\\]"):
-                source.download(http, file, target)
-
-        assert not target.exists()
-
-    def test_http_error_propagates_immediately(self, tmp_path):
-        """A non-404 error (e.g. 500) on any member raises immediately."""
-        def handler(request):
-            if "/e/02/" in str(request.url):
-                return httpx.Response(500)
-            return httpx.Response(200, content=b"data")
-
-        source = self._make_source(n_members=3)
-        file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
-        target = tmp_path / "out.grib2"
-
-        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
-            with pytest.raises(httpx.HTTPStatusError):
-                source.download(http, file, target)
-
-        assert not target.exists()
-        assert not target.with_suffix(target.suffix + ".tmp").exists()
-
-    def test_deterministic_skips_member_logic(self, tmp_path):
-        """n_members=0 (deterministic) uses plain download, not member fetch."""
-        source = DwdV1Source("icon-d2-ruc", "fc", ["2t"], n_members=0)
-        file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
-        target = tmp_path / "out.grib2"
-
-        transport = httpx.MockTransport(lambda r: httpx.Response(200, content=b"det"))
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, content=b"member1"))
         with httpx.Client(transport=transport) as http:
             source.download(http, file, target)
 
-        assert target.read_bytes() == b"det"
+        assert target.read_bytes() == b"member1"
+
+    def test_deterministic_has_no_members(self):
+        source = DwdV1Source("icon-d2-ruc", "fc", ["2t"], n_members=0)
+        files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
+        assert len(files) == 1
+        assert files[0].member is None
+        assert files[0].n_members is None

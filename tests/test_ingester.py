@@ -180,6 +180,104 @@ class TestIdentifyGrid:
                 eccodes.codes_release(msgid)
 
 
+class TestConvertEnsembleMember:
+    """_convert_ensemble_member: accumulate per-member GRIBs → multi-member OM."""
+
+    def _setup_member_gribs(self, tmp_path, members, param="2t"):
+        """Create fake per-member GRIBs by extracting individual members from pf_000.
+
+        Each member GRIB contains one member's messages for all params.
+        """
+        import eccodes
+        from ecmwf_charts.source import RemoteFile
+        src = FIXTURES / "pf_000.grib2"
+        paths = []
+        for m in members:
+            dst = tmp_path / f"pf_{param}_{0:03d}_m{m:02d}.grib2"
+            # Extract just this member's messages from the PF fixture
+            with open(src, "rb") as fin, open(dst, "wb") as fout:
+                while (msgid := eccodes.codes_grib_new_from_file(fin)) is not None:
+                    try:
+                        msg_member = eccodes.codes_get(msgid, "number")
+                        if msg_member == m:
+                            eccodes.codes_write(msgid, fout)
+                    finally:
+                        eccodes.codes_release(msgid)
+            paths.append(dst)
+        # Return the last member's path and a matching RemoteFile
+        file = RemoteFile(
+            url=f"https://example.com/e/{members[-1]:02d}/s/PT000H00M.grib2",
+            relative_path=f"pf_{param}_{0:03d}_m{members[-1]:02d}.grib2",
+            step=0,
+            member_type="pf",
+            member=members[-1],
+            n_members=3,
+        )
+        return paths[-1], file
+
+    def test_builds_om_from_available_members(self, tmp_path):
+        from ecmwf_charts.ingester import _convert_ensemble_member
+        from omfiles import OmFileReader
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        result = _convert_ensemble_member(last_grib, file)
+        assert len(result) > 0
+        om_path = next(p for param, p in result if param == "2t")
+        reader = OmFileReader(str(om_path))
+        data = reader.get_child_by_name("data")
+        # 3 member GRIBs → each has 1 member → 3 total
+        assert data.shape[-1] == 3
+        reader.close()
+
+    def test_partial_set_still_converts(self, tmp_path):
+        """Only 2 of 3 expected members → OM with 2 members, GRIBs kept."""
+        from ecmwf_charts.ingester import _convert_ensemble_member
+        from omfiles import OmFileReader
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2])
+        result = _convert_ensemble_member(last_grib, file)
+        om_path = next(p for param, p in result if param == "2t")
+        reader = OmFileReader(str(om_path))
+        data = reader.get_child_by_name("data")
+        assert data.shape[-1] == 2
+        reader.close()
+        # Member GRIBs NOT cleaned up (incomplete set)
+        assert (tmp_path / "pf_2t_000_m01.grib2").exists()
+        assert (tmp_path / "pf_2t_000_m02.grib2").exists()
+
+    def test_complete_set_cleans_up_gribs(self, tmp_path):
+        """All 3 members present → OM written AND member GRIBs deleted."""
+        from ecmwf_charts.ingester import _convert_ensemble_member
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        _convert_ensemble_member(last_grib, file)
+        for m in [1, 2, 3]:
+            assert not (tmp_path / f"pf_2t_000_m{m:02d}.grib2").exists()
+
+    def test_glob_only_matches_same_param(self, tmp_path):
+        """pf_2t_000_m* must NOT match pf_2d_000_m* files."""
+        from ecmwf_charts.ingester import _convert_ensemble_member
+        from omfiles import OmFileReader
+        # Create members for both 2t and 2d
+        self._setup_member_gribs(tmp_path, [1, 2, 3], param="2d")
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2], param="2t")
+        result = _convert_ensemble_member(last_grib, file)
+        om_path = next(p for param, p in result if param == "2t")
+        reader = OmFileReader(str(om_path))
+        data = reader.get_child_by_name("data")
+        # Only 2t members (2), not 2d members
+        assert data.shape[-1] == 2
+        reader.close()
+
+    def test_om_written_atomically(self, tmp_path):
+        """The OM file should exist at the final path, no stale .tmp files."""
+        from ecmwf_charts.ingester import _convert_ensemble_member
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        result = _convert_ensemble_member(last_grib, file)
+        om_path = next(p for _, p in result)
+        assert om_path.exists()
+        # No tmp files left behind
+        tmps = list(tmp_path.glob("*.tmp"))
+        assert tmps == []
+
+
 class TestIngester:
     def test_downloads_and_registers(self, store, ingester):
         run = make_run()

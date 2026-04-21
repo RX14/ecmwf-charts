@@ -41,6 +41,8 @@ class RemoteFile:
     relative_path: str   # under {model}/{init_time:%Y-%m-%d-%Hz}/
     step: int
     member_type: str
+    member: int | None = None   # ensemble member number (1-based), None for det
+    n_members: int | None = None  # expected total members, None for det
 
 
 # -- ECMWF internals --
@@ -389,8 +391,10 @@ class DwdV1Source(_DwdSourceBase):
     """DWD v1 URL scheme — uncompressed GRIB2, ISO timestamps.
 
     Used by ICON-D2-RUC (deterministic) and ICON-D2-RUC-EPS (ensemble).
-    For ensemble products, ``n_members`` > 0 and download() fetches all
-    member files and concatenates them into a single multi-member GRIB.
+    For ensemble products, ``n_members`` > 0 and files_for_run returns
+    one RemoteFile per member. Each member is downloaded independently;
+    the ingester accumulates members on disk and reconverts the OM file
+    after each arrival.
     """
 
     def __init__(
@@ -403,72 +407,49 @@ class DwdV1Source(_DwdSourceBase):
         super().__init__(endpoint, member_type, params)
         self._n_members = n_members
 
-    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
-        if self._n_members == 0:
-            _fetch_plain(http, file.url, target)
-        else:
-            self._fetch_all_members(http, file, target)
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """All files for a run, ordered step-first then param-within-step.
 
-    _MEMBER_TIMEOUT = 205   # observed max spread ~199s across 24 runs
-    _MEMBER_RETRY_INTERVAL = 10
-
-    def _fetch_all_members(
-        self, http: httpx.Client, file: RemoteFile, target: Path,
-    ) -> None:
-        """Download all member GRIBs and concatenate into one file.
-
-        Members may appear up to ~150s after the first. Retries individual
-        members that 404 until all are fetched or the timeout expires.
-        Writes each member to disk as it arrives to avoid buffering in memory.
+        For ensemble products, each member is a separate RemoteFile.
         """
-        import time as _time
+        files = []
+        for step in steps:
+            for param in self._params:
+                if self._n_members == 0:
+                    files.append(RemoteFile(
+                        url=self._forecast_url(init_time, step, param),
+                        relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
+                        step=step,
+                        member_type=self.member_types[0],
+                    ))
+                else:
+                    for m in range(1, self._n_members + 1):
+                        files.append(RemoteFile(
+                            url=self._forecast_url(init_time, step, param, member=m),
+                            relative_path=f"{self.member_types[0]}_{param}_{step:03d}_m{m:02d}.grib2",
+                            step=step,
+                            member_type=self.member_types[0],
+                            member=m,
+                            n_members=self._n_members,
+                        ))
+        return files
 
-        member_urls = [
-            file.url.replace("/e/01/", f"/e/{m:02d}/")
-            for m in range(1, self._n_members + 1)
-        ]
-        fetched: set[int] = set()
-        tmp = target.with_suffix(target.suffix + ".tmp")
-        deadline = _time.monotonic() + self._MEMBER_TIMEOUT
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        _fetch_plain(http, file.url, target)
 
-        try:
-            with open(tmp, "wb") as f:
-                while len(fetched) < self._n_members:
-                    for i, url in enumerate(member_urls):
-                        if i in fetched:
-                            continue
-                        r = http.get(url)
-                        if r.status_code == 404:
-                            continue
-                        r.raise_for_status()
-                        f.write(r.content)
-                        fetched.add(i)
-
-                    if len(fetched) == self._n_members:
-                        break
-                    if _time.monotonic() > deadline:
-                        missing = sorted(m + 1 for m in range(self._n_members) if m not in fetched)
-                        raise TimeoutError(
-                            f"Timed out waiting for members {missing} "
-                            f"({len(fetched)}/{self._n_members} fetched)"
-                        )
-                    _time.sleep(self._MEMBER_RETRY_INTERVAL)
-
-            tmp.replace(target)
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-
-    def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
+    def _forecast_url(
+        self, init_time: datetime, step: int, param: str, *, member: int | None = None,
+    ) -> str:
         iso = init_time.strftime("%Y-%m-%dT%H:%M")
         dwd_param = _WMO_TO_DWD_PARAM[param].upper()
-        if self._n_members == 0:
+        if member is None:
             return (
                 f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
                 f"r/{iso}/s/PT{step:03d}H00M.grib2"
             )
-        # Ensemble: URL points to member 01 (used for HEAD detection)
         return (
             f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
-            f"r/{iso}/e/01/s/PT{step:03d}H00M.grib2"
+            f"r/{iso}/e/{member:02d}/s/PT{step:03d}H00M.grib2"
         )
