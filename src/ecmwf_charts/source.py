@@ -298,6 +298,21 @@ def _fetch_bz2(http: httpx.Client, url: str, target: Path) -> None:
         raise
 
 
+def _fetch_plain(http: httpx.Client, url: str, target: Path) -> None:
+    """Stream-download a URL to disk, write atomically."""
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        with http.stream("GET", url) as r:
+            r.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_bytes(1024 * 1024):
+                    f.write(chunk)
+        tmp.replace(target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 # WMO shortName → DWD URL-path param name. DWD publishes per-param files
 # under directories named after their local convention; the GRIB contents
 # themselves use WMO shortNames (what the Store stores).
@@ -311,23 +326,14 @@ _WMO_TO_DWD_PARAM = {
 }
 
 
-# -- DwdSource --
+# -- DWD Sources --
 
-class DwdSource:
-    """DWD ICON open data — bz2-compressed per-(step, param) GRIB files.
+class _DwdSourceBase:
+    """Base for DWD ICON open data sources.
 
-    ``endpoint`` is the upstream URL path segment — ``icon-d2`` for the
-    deterministic product, ``icon-d2-eps`` for the ensemble. The Store's
-    model identity is separate (both share ``model="icon-d2"``).
-
-    ``member_type`` labels every RemoteFile this source emits. DWD files
-    don't encode control vs perturbed at the distribution level; the Source
-    stamps ``"fc"`` for single products and ``"pf"`` for ensemble (all 20
-    members are equally perturbed — no control member in ICON-D2-EPS).
-
-    The unstructured grid description (clat/clon) is shipped in the repo
-    under ``grids/{model}/`` and read by the Reader directly — the Source
-    doesn't manage it.
+    Subclasses provide URL construction and download mechanics.
+    ``member_type`` labels every RemoteFile — ``"fc"`` for deterministic,
+    ``"pf"`` for ensemble (no control member in DWD ensembles).
     """
 
     def __init__(
@@ -343,12 +349,7 @@ class DwdSource:
     def files_for_run(
         self, init_time: datetime, steps: list[int],
     ) -> list[RemoteFile]:
-        """All files for a run, ordered step-first then param-within-step.
-
-        DWD publishes all params of a step together, so iterating step-major
-        keeps the scheduler's sequential cursor aligned with publication
-        order (minimises chase-phase polling).
-        """
+        """All files for a run, ordered step-first then param-within-step."""
         files = []
         for step in steps:
             for param in self._params:
@@ -360,17 +361,20 @@ class DwdSource:
                 ))
         return files
 
-    def download(
-        self, http: httpx.Client, file: RemoteFile, target: Path,
-    ) -> None:
+    def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
+        raise NotImplementedError
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        raise NotImplementedError
+
+
+class DwdSource(_DwdSourceBase):
+    """Legacy DWD URL scheme — bz2-compressed, flat directory per run hour."""
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
         _fetch_bz2(http, file.url, target)
 
     def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
-        """URL for one (step, WMO param) forecast file.
-
-        Translates WMO shortName → DWD URL-path param at the boundary.
-        The rest of the pipeline (store, reader, API) only sees WMO names.
-        """
         dt = init_time.strftime("%Y%m%d%H")
         hh = init_time.strftime("%H")
         dwd_param = _WMO_TO_DWD_PARAM[param]
@@ -378,4 +382,93 @@ class DwdSource:
             f"{DWD_BASE}/{self._endpoint}/grib/{hh}/{dwd_param}/"
             f"{self._endpoint}_germany_icosahedral_single-level_"
             f"{dt}_{step:03d}_2d_{dwd_param}.grib2.bz2"
+        )
+
+
+class DwdV1Source(_DwdSourceBase):
+    """DWD v1 URL scheme — uncompressed GRIB2, ISO timestamps.
+
+    Used by ICON-D2-RUC (deterministic) and ICON-D2-RUC-EPS (ensemble).
+    For ensemble products, ``n_members`` > 0 and download() fetches all
+    member files and concatenates them into a single multi-member GRIB.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        member_type: str,
+        params: list[str],
+        n_members: int = 0,
+    ):
+        super().__init__(endpoint, member_type, params)
+        self._n_members = n_members
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        if self._n_members == 0:
+            _fetch_plain(http, file.url, target)
+        else:
+            self._fetch_all_members(http, file, target)
+
+    _MEMBER_TIMEOUT = 205   # observed max spread ~199s across 24 runs
+    _MEMBER_RETRY_INTERVAL = 10
+
+    def _fetch_all_members(
+        self, http: httpx.Client, file: RemoteFile, target: Path,
+    ) -> None:
+        """Download all member GRIBs and concatenate into one file.
+
+        Members may appear up to ~150s after the first. Retries individual
+        members that 404 until all are fetched or the timeout expires.
+        Writes each member to disk as it arrives to avoid buffering in memory.
+        """
+        import time as _time
+
+        member_urls = [
+            file.url.replace("/e/01/", f"/e/{m:02d}/")
+            for m in range(1, self._n_members + 1)
+        ]
+        fetched: set[int] = set()
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        deadline = _time.monotonic() + self._MEMBER_TIMEOUT
+
+        try:
+            with open(tmp, "wb") as f:
+                while len(fetched) < self._n_members:
+                    for i, url in enumerate(member_urls):
+                        if i in fetched:
+                            continue
+                        r = http.get(url)
+                        if r.status_code == 404:
+                            continue
+                        r.raise_for_status()
+                        f.write(r.content)
+                        fetched.add(i)
+
+                    if len(fetched) == self._n_members:
+                        break
+                    if _time.monotonic() > deadline:
+                        missing = sorted(m + 1 for m in range(self._n_members) if m not in fetched)
+                        raise TimeoutError(
+                            f"Timed out waiting for members {missing} "
+                            f"({len(fetched)}/{self._n_members} fetched)"
+                        )
+                    _time.sleep(self._MEMBER_RETRY_INTERVAL)
+
+            tmp.replace(target)
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+
+    def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
+        iso = init_time.strftime("%Y-%m-%dT%H:%M")
+        dwd_param = _WMO_TO_DWD_PARAM[param].upper()
+        if self._n_members == 0:
+            return (
+                f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
+                f"r/{iso}/s/PT{step:03d}H00M.grib2"
+            )
+        # Ensemble: URL points to member 01 (used for HEAD detection)
+        return (
+            f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
+            f"r/{iso}/e/01/s/PT{step:03d}H00M.grib2"
         )

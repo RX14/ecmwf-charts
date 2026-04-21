@@ -71,6 +71,7 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "ifs": "ecmwf_0.25_180",
     "aifs": "ecmwf_0.25_180",
     "icon-d2": "c6b12daa91ad64045b26c1b6452a2a20",
+    "icon-d2-ruc": "c6b12daa91ad64045b26c1b6452a2a20",
 }
 
 

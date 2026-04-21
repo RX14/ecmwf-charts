@@ -39,7 +39,7 @@ class ProductConfig:
 
 # -- Source imports (needed to instantiate configs) --
 
-from ecmwf_charts.source import DwdSource, EcmwfSource
+from ecmwf_charts.source import DwdSource, DwdV1Source, EcmwfSource
 
 # -- Param and step constants --
 
@@ -144,7 +144,36 @@ ICON_D2_ENS = ProductConfig(
 )
 
 
-ALL_CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, ICON_D2_SINGLE, ICON_D2_ENS]
+ICON_D2_RUC = ProductConfig(
+    name="icon-d2-ruc",
+    model="icon-d2-ruc",
+    steps=list(range(0, 15)),             # hourly, 0-14h
+    run_hours=list(range(0, 24)),         # every hour
+    earliest_release_minutes=29,          # empirical: median 30m, min 30m
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=60,
+    chase_file_timeout_seconds=150,
+    source=DwdV1Source(
+        endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
+    ),
+)
+
+ICON_D2_RUC_EPS = ProductConfig(
+    name="icon-d2-ruc-eps",
+    model="icon-d2-ruc",
+    steps=list(range(0, 15)),             # hourly, 0-14h
+    run_hours=list(range(0, 24)),         # every hour
+    earliest_release_minutes=29,          # empirical: same as RUC det
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=60,
+    chase_file_timeout_seconds=150,
+    source=DwdV1Source(
+        endpoint="icon-d2-ruc-eps", member_type="pf", params=_ICON_D2_PARAMS,
+        n_members=20,
+    ),
+)
+
+ALL_CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC]
 
 
 # -- Helpers --
