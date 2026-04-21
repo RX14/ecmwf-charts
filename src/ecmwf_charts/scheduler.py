@@ -89,12 +89,15 @@ class Scheduler:
         if not files:
             return
 
-        log.info("[%s] Detecting %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
         self.store.create_run(run)
 
-        if await self._detect(files[0].url, dl, stop):
-            log.info("[%s] Chasing %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
-            await self._chase(run, files, dl, stop)
+        if not self.store.is_source_registered(files[0].url):
+            log.info("[%s] Detecting %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
+            if not await self._detect(files[0].url, dl, stop):
+                return
+
+        log.info("[%s] Chasing %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
+        await self._chase(run, files, dl, stop)
 
     # -- I/O helpers --
 
