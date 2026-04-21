@@ -203,7 +203,7 @@ class TestOmGridAndData:
 
 # -- Helpers --
 
-def _mock_expected(model, hour):
+def _mock_expected(model, init_time, since, until):
     """Return expected (steps, member_types) matching the test fixtures."""
     return STEPS, ["cf", "pf"]
 
@@ -556,7 +556,7 @@ class TestStream:
             [("2t", OM_FIXTURE_DIR / "cf_2t_006.om")],
         )
 
-        def mock_expected(model, hour):
+        def mock_expected(model, init_time, since, until):
             return [0, 6], ["cf"]
 
         reader = Reader(store)
@@ -582,7 +582,7 @@ class TestStream:
         )
 
         # Mock expected to only require steps [0, 6] with cf only
-        def mock_expected(model, hour):
+        def mock_expected(model, init_time, since, until):
             return [0, 6], ["cf"]
 
         reader = Reader(store)
@@ -619,7 +619,7 @@ class TestStream:
         )
 
         # Expect steps [0, 6] — step 6 will never arrive
-        def mock_expected(model, hour):
+        def mock_expected(model, init_time, since, until):
             return [0, 6], ["cf"]
 
         reader = Reader(store)
@@ -636,4 +636,30 @@ class TestStream:
         assert len(points) == 1
         assert points[0].step == 0
         store.close()
+
+    @pytest.mark.asyncio
+    async def test_since_filters_steps(self, stream_store):
+        """read(since=) excludes early steps from results."""
+        store, run = stream_store
+        reader = Reader(store)
+        # since = init_time + 12h → only step 12 valid (steps 0, 6 excluded)
+        since = datetime(2026, 4, 11, 0)
+        result = await reader.read("2t", LAT, LON, [run], since=since)
+        steps = {s for t in result.traces for s in t.steps}
+        assert 0 not in steps
+        assert 6 not in steps
+        assert 12 in steps
+
+    @pytest.mark.asyncio
+    async def test_until_filters_steps(self, stream_store):
+        """read(until=) excludes late steps from results."""
+        store, run = stream_store
+        reader = Reader(store)
+        # until = init_time + 6h → only steps 0, 6 valid (step 12 excluded)
+        until = datetime(2026, 4, 10, 18)
+        result = await reader.read("2t", LAT, LON, [run], until=until)
+        steps = {s for t in result.traces for s in t.steps}
+        assert 0 in steps
+        assert 6 in steps
+        assert 12 not in steps
 

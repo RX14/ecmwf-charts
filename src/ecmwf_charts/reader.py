@@ -14,6 +14,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import eccodes
@@ -244,12 +245,15 @@ class Reader:
             )
         return self._grids[grid_id]
 
-    async def read(self, param: str, lat: float, lon: float, runs: list[Run] | None = None) -> ParamData:
+    async def read(
+        self, param: str, lat: float, lon: float, runs: list[Run] | None = None,
+        *, since: datetime | None = None, until: datetime | None = None,
+    ) -> ParamData:
         """Read all traces for a param at a location across the given runs."""
         if runs is None:
             runs = self._store.list_runs()
 
-        result = await self.stream([param], lat, lon, runs)
+        result = await self.stream([param], lat, lon, runs, since=since, until=until)
         result.stop()  # read what's on disk now, don't poll
 
         # Collect step results and reshape into per-member traces
@@ -290,6 +294,9 @@ class Reader:
         lat: float,
         lon: float,
         runs: list[Run],
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
     ) -> StreamResult:
         """Stream point data incrementally, polling for new steps until done."""
         # Precompute expected set and default grid for initial metadata
@@ -305,7 +312,10 @@ class Reader:
                 default_grid = _MODEL_DEFAULT_GRID[run.model]
                 nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
                 _, actual_lat, actual_lon = nearest_cache[default_grid]
-                steps, member_types = expected_for_model(run.model, run.init_time.hour)
+                run_since = since or run.init_time
+                steps, member_types = expected_for_model(
+                    run.model, run.init_time, since=run_since, until=until,
+                )
                 expected[run.model] = ModelExpected(steps=steps, member_types=member_types)
 
         # Filter runs to only those with known grids
@@ -339,8 +349,9 @@ class Reader:
                         for param in params:
                             for fc in self._store.get_forecasts(run, param):
                                 key = (run.model, fc.step, fc.member_type.value, param)
-                                if key not in sent:
-                                    pending.append((fc.step, run, param, fc))
+                                if key in sent or key not in expected_keys:
+                                    continue
+                                pending.append((fc.step, run, param, fc))
                     pending.sort(key=lambda t: t[0])
 
                     found_new = False

@@ -23,9 +23,11 @@ def store(tmp_path):
     s = Store(tmp_path / "test.db", tmp_path / "gribs")
     s.create_run(RUN)
     for step in STEPS:
-        for mt in [MemberType.CF, MemberType.PF]:
+        for mt in [MemberType.CF, MemberType.PF, MemberType.FC]:
             for param in ["2d", "2t"]:
-                om_path = OM_FIXTURE_DIR / f"{mt.value}_{param}_{step:03d}.om"
+                # FC reuses CF fixture files (same single-member shape)
+                fixture_mt = "cf" if mt == MemberType.FC else mt.value
+                om_path = OM_FIXTURE_DIR / f"{fixture_mt}_{param}_{step:03d}.om"
                 s.register_forecasts(
                     RUN, step, mt, f"https://test/{mt.value}_{step:03d}",
                     [(param, om_path)],
@@ -67,8 +69,8 @@ class TestGetTraces:
         data = resp.json()
         assert data["param"] == "2d"
         assert data["unit"] == "°C"
-        # cf has 1 member (member 0), pf has 3 members (1, 2, 3)
-        assert len(data["traces"]) == 4
+        # cf has 1 member, pf has 3 members, fc has 1 member
+        assert len(data["traces"]) == 5
         # Each trace should have 3 steps
         for trace in data["traces"]:
             assert trace["steps"] == [0, 6, 12]
@@ -100,7 +102,7 @@ class TestGetTraces:
         assert resp.status_code == 200
         data = resp.json()
         # Should still return aifs traces, ignore nonexistent
-        assert len(data["traces"]) == 4
+        assert len(data["traces"]) == 5
         assert all(t["model"] == "aifs" for t in data["traces"])
 
     def test_bad_lat_returns_400(self, client):
@@ -112,3 +114,59 @@ class TestGetTraces:
             "lon": "13.5",
         })
         assert resp.status_code == 400
+
+
+def _parse_sse(text: str) -> list[tuple[str, dict]]:
+    """Parse SSE text into [(event_name, data_dict), ...]."""
+    import json
+    events = []
+    event_name = ""
+    for line in text.splitlines():
+        if line.startswith("event: "):
+            event_name = line[7:]
+        elif line.startswith("data: "):
+            events.append((event_name, json.loads(line[6:])))
+    return events
+
+
+class TestStream:
+    """SSE stream endpoint — uses until= to match fixture data so it completes."""
+
+    def test_stream_completes_with_until(self, client):
+        """until narrows expected set to fixture steps [0, 6],
+        so the stream fires done without mocking."""
+        with client.stream("GET", "/api/stream", params={
+            "model": "aifs",
+            "init_time": "2026-04-10T12:00:00",
+            "param": "2t",
+            "lat": "52.5",
+            "lon": "13.5",
+            "until": "2026-04-10T21:00:00",  # step 12 (valid 00:00) excluded
+        }) as resp:
+            assert resp.status_code == 200
+            body = resp.read().decode()
+
+        events = _parse_sse(body)
+        names = [e[0] for e in events]
+        assert names[0] == "init"
+        assert names[-1] == "done"
+        step_events = [e[1] for e in events if e[0] == "step"]
+        assert len(step_events) == 6  # 2 steps × 3 member_types (cf, fc, pf)
+        assert all(e["step"] in (0, 6) for e in step_events)
+
+    def test_stream_init_event_has_filtered_steps(self, client):
+        """The init event reflects the filtered step list."""
+        with client.stream("GET", "/api/stream", params={
+            "model": "aifs",
+            "init_time": "2026-04-10T12:00:00",
+            "param": "2t",
+            "lat": "52.5",
+            "lon": "13.5",
+            "since": "2026-04-10T18:00:00",  # step 6 onward
+            "until": "2026-04-11T00:00:00",  # through step 12
+        }) as resp:
+            body = resp.read().decode()
+
+        events = _parse_sse(body)
+        init = events[0][1]
+        assert init["models"]["aifs"]["steps"] == [6, 12]

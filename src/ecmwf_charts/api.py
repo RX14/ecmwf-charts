@@ -98,11 +98,15 @@ def make_app(store: Store) -> Starlette:
             init_time = datetime.fromisoformat(request.query_params["init_time"])
             lat = float(request.query_params["lat"])
             lon = float(request.query_params["lon"])
+            since_raw = request.query_params.get("since")
+            until_raw = request.query_params.get("until")
+            since = datetime.fromisoformat(since_raw) if since_raw else None
+            until = datetime.fromisoformat(until_raw) if until_raw else None
         except (KeyError, ValueError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
         runs = [Run(model=m, init_time=init_time) for m in models]
-        result = await reader.stream(params, lat, lon, runs)
+        result = await reader.stream(params, lat, lon, runs, since=since, until=until)
 
         async def generate():
             try:
