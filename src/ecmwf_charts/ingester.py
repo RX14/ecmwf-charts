@@ -165,25 +165,21 @@ def _convert_to_om(
 def _convert_ensemble_member(
     member_grib: Path, file: RemoteFile,
 ) -> list[tuple[str, Path]]:
-    """After downloading one ensemble member GRIB, read ALL available member
-    GRIBs for this (step, member_type) and rebuild the OM file.
-
-    Globs for sibling files matching ``{mt}_*_{step}_m*.grib2`` in the
-    same directory. Each reconversion overwrites the previous OM with a more
-    complete ensemble. The last member to arrive produces the final file and
-    cleans up the member GRIBs.
+    """After downloading one ensemble member GRIB, check if all members
+    for this (step, member_type, param) are present. If so, concatenate
+    them, convert to OM, register, and clean up. If not, return empty —
+    the OM is only written once the full set is available.
     """
     run_dir = member_grib.parent
 
     # Find all member GRIBs for this (member_type, param, step)
-    # Wildcard just the member suffix of the downloaded file's name
     pattern = re.sub(r"_m\d+\.grib2$", "_m*.grib2", member_grib.name)
     member_gribs = sorted(run_dir.glob(pattern))
 
-    if not member_gribs:
+    if not file.n_members or len(member_gribs) < file.n_members:
         return []
 
-    # Concatenate into a temp file, then convert
+    # All members present — concatenate and convert
     concat_tmp = run_dir / f".concat_{file.member_type}_{file.step:03d}_{threading.get_ident()}.grib2"
     try:
         with open(concat_tmp, "wb") as f:
@@ -194,10 +190,8 @@ def _convert_ensemble_member(
     finally:
         concat_tmp.unlink(missing_ok=True)
 
-    # Clean up member GRIBs once we have the full set
-    if file.n_members and len(member_gribs) >= file.n_members:
-        for mg in member_gribs:
-            mg.unlink(missing_ok=True)
+    for mg in member_gribs:
+        mg.unlink(missing_ok=True)
 
     return param_files
 

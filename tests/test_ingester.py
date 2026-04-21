@@ -228,18 +228,15 @@ class TestConvertEnsembleMember:
         assert data.shape[-1] == 3
         reader.close()
 
-    def test_partial_set_still_converts(self, tmp_path):
-        """Only 2 of 3 expected members → OM with 2 members, GRIBs kept."""
+    def test_partial_set_skips_conversion(self, tmp_path):
+        """Only 2 of 3 expected members → no OM written, GRIBs kept."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        from omfiles import OmFileReader
         last_grib, file = self._setup_member_gribs(tmp_path, [1, 2])
         result = _convert_ensemble_member(last_grib, file)
-        om_path = next(p for param, p in result if param == "2t")
-        reader = OmFileReader(str(om_path))
-        data = reader.get_child_by_name("data")
-        assert data.shape[-1] == 2
-        reader.close()
-        # Member GRIBs NOT cleaned up (incomplete set)
+        assert result == []
+        # No OM file written
+        assert list(tmp_path.glob("*.om")) == []
+        # Member GRIBs kept for future arrivals
         assert (tmp_path / "pf_2t_000_m01.grib2").exists()
         assert (tmp_path / "pf_2t_000_m02.grib2").exists()
 
@@ -255,15 +252,15 @@ class TestConvertEnsembleMember:
         """pf_2t_000_m* must NOT match pf_2d_000_m* files."""
         from ecmwf_charts.ingester import _convert_ensemble_member
         from omfiles import OmFileReader
-        # Create members for both 2t and 2d
+        # Create members for both 2t and 2d (all 3 members each)
         self._setup_member_gribs(tmp_path, [1, 2, 3], param="2d")
-        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2], param="2t")
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3], param="2t")
         result = _convert_ensemble_member(last_grib, file)
         om_path = next(p for param, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
-        # Only 2t members (2), not 2d members
-        assert data.shape[-1] == 2
+        # Only 2t members (3), not 2d members mixed in
+        assert data.shape[-1] == 3
         reader.close()
 
     def test_om_written_atomically(self, tmp_path):
