@@ -381,6 +381,7 @@ class Reader:
                         )
                         sent.add(key)
                         found_new = True
+                        await asyncio.sleep(0)  # yield to event loop between reads
                     if sent == expected_keys or stop_event.is_set():
                         break
                     if not found_new:
