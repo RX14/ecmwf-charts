@@ -14,6 +14,7 @@ from ecmwf_charts.reader import Reader, Trace, ParamData, StepResult, StreamResu
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 OM_FIXTURE_DIR = FIXTURE_DIR / "om"
 INIT_TIME = datetime(2026, 4, 10, 12)
+RUN_ID = "aifs_2026-04-10-12z"
 STEPS = [0, 6, 12]
 VALID_TIMES = [(INIT_TIME + timedelta(hours=s)).isoformat() for s in STEPS]
 N_PF_MEMBERS = 3
@@ -76,8 +77,7 @@ class TestReaderUnstructuredDispatch:
         """Build a store with an ICON-D2 OM file converted from the GRIB fixture."""
         from ecmwf_charts.ingester import _convert_to_om
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("icon-d2", datetime(2026, 4, 13, 0))
-        store.create_run(run)
+        run = store.create_run("icon-d2", datetime(2026, 4, 13, 0))
         grib = ICON_D2_FIXTURE_DIR / "fc_2t_000.grib2"
         om_dir = tmp_path / "om"
         om_dir.mkdir()
@@ -205,7 +205,7 @@ class TestOmGridAndData:
 
 # -- Helpers --
 
-def _mock_expected(model, init_time, since, until):
+def _mock_expected(run, since, until):
     """Return expected (valid_times, member_types) matching the test fixtures."""
     return VALID_TIMES, ["cf", "pf"]
 
@@ -227,8 +227,7 @@ class TestOmReaderPath:
     def om_store(self, tmp_path):
         """Store with OM-only data registered from on-disk fixtures."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
-        store.create_run(run)
+        run = store.create_run("aifs", INIT_TIME)
 
         for step, vt in zip(STEPS, VALID_TIMES):
             for mt in [MemberType.CF, MemberType.PF]:
@@ -322,8 +321,9 @@ class TestOmReaderPath:
         reader = Reader(store)
         result = await reader.read("2d", LAT, LON, runs=[run])
         cf = result.traces[0]
+        assert cf.run_id == RUN_ID
         assert cf.model == "aifs"
-        assert cf.init_time == "2026-04-10T12:00:00"
+        assert cf.init_time == INIT_TIME
 
     @pytest.mark.asyncio
     async def test_values_length_matches_steps(self, om_store):
@@ -347,8 +347,7 @@ class TestOmReaderPath:
         skip it and still return the real members."""
         from omfiles import OmFileWriter
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", datetime(2026, 4, 10, 12))
-        store.create_run(run)
+        run = store.create_run("aifs", datetime(2026, 4, 10, 12))
 
         # Build an old-layout OM file: shape [nj, ni, 4] with index 0 = NaN
         NJ, NI = 721, 1440
@@ -379,8 +378,7 @@ class TestOmFcMemberType:
     @pytest.mark.asyncio
     async def test_fc_traces_returned(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
-        store.create_run(run)
+        run = store.create_run("aifs", INIT_TIME)
         for step, vt in zip(STEPS, VALID_TIMES):
             for param in ["2d", "2t"]:
                 om_path = OM_FIXTURE_DIR / f"cf_{param}_{step:03d}.om"
@@ -400,10 +398,8 @@ class TestOmMultipleRuns:
     @pytest.mark.asyncio
     async def test_multiple_runs_produce_separate_traces(self, tmp_path):
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run1 = Run("aifs", INIT_TIME)
-        run2 = Run("ifs", INIT_TIME)
-        store.create_run(run1)
-        store.create_run(run2)
+        run1 = store.create_run("aifs", INIT_TIME)
+        run2 = store.create_run("ifs", INIT_TIME)
         for run, mt in [(run1, MemberType.CF), (run2, MemberType.FC)]:
             for step, vt in zip(STEPS, VALID_TIMES):
                 for param in ["2d", "2t"]:
@@ -422,8 +418,7 @@ class TestOmMultipleRuns:
     async def test_reads_incomplete_runs(self, tmp_path):
         """A run with only step 0 registered still returns that data."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
-        store.create_run(run)
+        run = store.create_run("aifs", INIT_TIME)
         for param in ["2d", "2t"]:
             om_path = OM_FIXTURE_DIR / f"cf_{param}_000.om"
             store.register_forecasts(
@@ -446,8 +441,7 @@ async def _collect(async_iter):
 def stream_store(tmp_path):
     """Store with CF+PF OM fixtures for 2t and 2d, valid_times from STEPS [0, 6, 12]."""
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    run = Run("aifs", INIT_TIME)
-    store.create_run(run)
+    run = store.create_run("aifs", INIT_TIME)
     for step, vt in zip(STEPS, VALID_TIMES):
         for mt in [MemberType.CF, MemberType.PF]:
             for param in ["2d", "2t"]:
@@ -464,7 +458,7 @@ class TestStream:
     """Reader.stream() — async iterator yielding StepResult per OM file."""
 
     @pytest.mark.asyncio
-    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_metadata(self, _mock, stream_store):
         """StreamResult carries snapped lat/lon, units, and expected model info."""
         store, run = stream_store
@@ -474,12 +468,12 @@ class TestStream:
         assert abs(result.lat - LAT) < 0.25
         assert abs(result.lon - LON) < 0.25
         assert result.units["2t"] == "°C"
-        assert "aifs" in result.expected
-        assert result.expected["aifs"].valid_times == VALID_TIMES
-        assert result.expected["aifs"].member_types == ["cf", "pf"]
+        assert RUN_ID in result.expected
+        assert result.expected[RUN_ID].valid_times == VALID_TIMES
+        assert result.expected[RUN_ID].member_types == ["cf", "pf"]
 
     @pytest.mark.asyncio
-    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_yields_all_existing_data(self, _mock, stream_store):
         """All registered forecasts are yielded as StepResult objects."""
         store, run = stream_store
@@ -491,20 +485,22 @@ class TestStream:
         assert all(isinstance(p, StepResult) for p in points)
 
     @pytest.mark.asyncio
-    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_step_result_fields(self, _mock, stream_store):
         """Each StepResult has the correct model, step, member_type, param."""
         store, run = stream_store
         reader = Reader(store)
         result = await reader.stream(["2t"], LAT, LON, [run])
         points = await _collect(result.points)
-        keys = {(p.model, p.valid_time, p.member_type, p.param) for p in points}
+        # Every StepResult carries the run_id
+        assert all(p.run_id == RUN_ID for p in points)
+        keys = {(p.run_id, p.valid_time, p.member_type, p.param) for p in points}
         for vt in VALID_TIMES:
             for mt in ["cf", "pf"]:
-                assert (run.model, vt, mt, "2t") in keys
+                assert (RUN_ID, vt, mt, "2t") in keys
 
     @pytest.mark.asyncio
-    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_multiple_params(self, _mock, stream_store):
         """Requesting multiple params yields data for all of them."""
         store, run = stream_store
@@ -517,7 +513,7 @@ class TestStream:
         assert params == {"2t", "2d"}
 
     @pytest.mark.asyncio
-    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_values_are_floats_or_none(self, _mock, stream_store):
         """Values are list of float|None, not numpy types."""
         store, run = stream_store
@@ -530,7 +526,7 @@ class TestStream:
                 assert v is None or isinstance(v, float)
 
     @pytest.mark.asyncio
-    @patch("ecmwf_charts.reader.expected_for_model", side_effect=_mock_expected)
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_terminates_when_complete(self, _mock, stream_store):
         """Iterator stops naturally when all expected data has been yielded."""
         store, run = stream_store
@@ -544,8 +540,7 @@ class TestStream:
     async def test_skips_missing_files(self, tmp_path):
         """Missing OM files are skipped, not crashes."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
-        store.create_run(run)
+        run = store.create_run("aifs", INIT_TIME)
         vt0, vt6 = VALID_TIMES[0], VALID_TIMES[1]
         # Register a file that doesn't exist on disk
         store.register_forecasts(
@@ -558,11 +553,11 @@ class TestStream:
             [("2t", OM_FIXTURE_DIR / "cf_2t_006.om")],
         )
 
-        def mock_expected(model, init_time, since, until):
+        def mock_expected(run, since, until):
             return [vt0, vt6], ["cf"]
 
         reader = Reader(store)
-        with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
+        with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
             result = await reader.stream(["2t"], LAT, LON, [run])
             points = await _collect(result.points)
         # Missing file is skipped but counted as sent; only existing file yields
@@ -574,8 +569,7 @@ class TestStream:
     async def test_polls_for_new_data(self, tmp_path):
         """Data registered after stream starts is picked up on next poll."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
-        store.create_run(run)
+        run = store.create_run("aifs", INIT_TIME)
         vt0, vt6 = VALID_TIMES[0], VALID_TIMES[1]
 
         # Start with only step 0
@@ -584,11 +578,11 @@ class TestStream:
             [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
         )
 
-        def mock_expected(model, init_time, since, until):
+        def mock_expected(run, since, until):
             return [vt0, vt6], ["cf"]
 
         reader = Reader(store)
-        with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
+        with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
             result = await reader.stream(["2t"], LAT, LON, [run])
 
             points = []
@@ -613,8 +607,7 @@ class TestStream:
     async def test_stop_terminates_poll_loop(self, tmp_path):
         """Calling result.stop() breaks out of the poll loop promptly."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
-        store.create_run(run)
+        run = store.create_run("aifs", INIT_TIME)
         vt0, vt6 = VALID_TIMES[0], VALID_TIMES[1]
         store.register_forecasts(
             run, vt0, MemberType.CF, "https://test/cf_000",
@@ -622,11 +615,11 @@ class TestStream:
         )
 
         # vt6 will never arrive
-        def mock_expected(model, init_time, since, until):
+        def mock_expected(run, since, until):
             return [vt0, vt6], ["cf"]
 
         reader = Reader(store)
-        with patch("ecmwf_charts.reader.expected_for_model", side_effect=mock_expected):
+        with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
             result = await reader.stream(["2t"], LAT, LON, [run])
 
             points = []
@@ -659,7 +652,7 @@ class TestStream:
         conn.close()
 
         store = Store(db_path, tmp_path / "gribs")
-        run = Run("aifs", INIT_TIME)
+        run = store.list_runs(model="aifs")[0]
         reader = Reader(store)
         result = await reader.read("2t", LAT, LON, [run])
         store.close()

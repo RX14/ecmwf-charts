@@ -17,7 +17,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Receive, Scope, Send
@@ -62,8 +62,14 @@ class _AccessLogMiddleware:
         _log.info("%s %s %d %.3fs", method, url, status, elapsed)
 
 
+def _json_default(obj):
+    if isinstance(obj, datetime):
+        return obj.isoformat()
+    raise TypeError(f"Not JSON serializable: {type(obj)}")
+
+
 def _sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+    return f"event: {event}\ndata: {json.dumps(data, default=_json_default)}\n\n"
 
 
 def make_app(store: Store) -> Starlette:
@@ -73,29 +79,31 @@ def make_app(store: Store) -> Starlette:
         model = request.query_params.get("model")
         runs = store.list_runs(model=model, has_data=True)
         return JSONResponse([
-            {"model": r.model, "init_time": r.init_time.isoformat()}
+            {"run_id": r.id, "model": r.model,
+             "init_time": r.init_time.isoformat() if r.init_time else None}
             for r in runs
         ])
 
     async def get_traces(request: Request) -> JSONResponse:
         try:
-            model = request.query_params["model"]
-            init_time = datetime.fromisoformat(request.query_params["init_time"])
+            run_ids = request.query_params.getlist("run")
             param = request.query_params["param"]
             lat = float(request.query_params["lat"])
             lon = float(request.query_params["lon"])
         except (KeyError, ValueError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
-        runs = [Run(model=m.strip(), init_time=init_time) for m in model.split(",")]
+        runs = store.get_runs_by_id(run_ids)
         data = await reader.read(param, lat, lon, runs=runs)
-        return JSONResponse(asdict(data))
+        return Response(
+            json.dumps(asdict(data), default=_json_default),
+            media_type="application/json",
+        )
 
     async def stream(request: Request) -> StreamingResponse:
         try:
-            models = request.query_params.getlist("model")
+            run_ids = request.query_params.getlist("run")
             params = request.query_params.getlist("param")
-            init_time = datetime.fromisoformat(request.query_params["init_time"])
             lat = float(request.query_params["lat"])
             lon = float(request.query_params["lon"])
             since_raw = request.query_params.get("since")
@@ -105,7 +113,7 @@ def make_app(store: Store) -> Starlette:
         except (KeyError, ValueError) as e:
             return JSONResponse({"error": str(e)}, status_code=400)
 
-        runs = [Run(model=m, init_time=init_time) for m in models]
+        runs = store.get_runs_by_id(run_ids)
         result = await reader.stream(params, lat, lon, runs, since=since, until=until)
 
         async def generate():
@@ -114,13 +122,14 @@ def make_app(store: Store) -> Starlette:
                     "lat": result.lat,
                     "lon": result.lon,
                     "params": {p: {"unit": u} for p, u in result.units.items()},
-                    "models": {
-                        model: {
-                            "init_time": init_time.isoformat(),
-                            "valid_times": me.valid_times,
-                            "member_types": me.member_types,
+                    "runs": {
+                        run_id: {
+                            "model": re.model,
+                            "init_time": re.init_time,
+                            "valid_times": re.valid_times,
+                            "member_types": re.member_types,
                         }
-                        for model, me in result.expected.items()
+                        for run_id, re in result.expected.items()
                     },
                 })
                 async for step in result.points:

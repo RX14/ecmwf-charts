@@ -49,7 +49,6 @@ def _seed_om_run(store, model="aifs", init_time=datetime(2026, 4, 10, 12)):
             for param in ["2t", "2d"]:
                 path = run_dir / f"{param}_{step:03d}_{mt}.om"
                 _write_om(path, (721, 1440, n_members))
-    return Run(model=model, init_time=init_time)
 
 
 def _seed_om_icon_d2(store, init_time=datetime(2026, 4, 13, 0)):
@@ -59,20 +58,20 @@ def _seed_om_icon_d2(store, init_time=datetime(2026, 4, 13, 0)):
     for step in [0, 1]:
         path = run_dir / f"2t_{step:03d}_fc.om"
         _write_om(path, (542040, 1))
-    return Run(model="icon-d2", init_time=init_time)
 
 
 class TestRebuild:
     def test_registers_om_files(self, store):
-        run = _seed_om_run(store)
+        _seed_om_run(store)
         rebuild(store)
-        # 2 steps × 2 member_types = 4 entries per param
+        run = store.list_runs(model="aifs")[0]
         assert len(store.get_forecasts(run, "2t")) == 4
         assert len(store.get_forecasts(run, "2d")) == 4
 
     def test_extracts_valid_time_and_member_type(self, store):
-        run = _seed_om_run(store)
+        _seed_om_run(store)
         rebuild(store)
+        run = store.list_runs(model="aifs")[0]
         forecasts = store.get_forecasts(run, "2t")
         init = run.init_time
         vts = sorted(set(f.valid_time for f in forecasts))
@@ -81,8 +80,9 @@ class TestRebuild:
         assert mts == [MemberType.CF, MemberType.PF]
 
     def test_icon_d2_style_filenames(self, store):
-        run = _seed_om_icon_d2(store)
+        _seed_om_icon_d2(store)
         rebuild(store)
+        run = store.list_runs(model="icon-d2")[0]
         forecasts = store.get_forecasts(run, "2t")
         assert len(forecasts) == 2
         assert all(f.member_type == MemberType.FC for f in forecasts)
@@ -93,20 +93,22 @@ class TestRebuild:
 
     def test_both_styles_coexist(self, store):
         """A data_dir with both ECMWF and ICON-D2 directories indexes both."""
-        ecmwf_run = _seed_om_run(store)
-        dwd_run = _seed_om_icon_d2(store)
+        _seed_om_run(store)
+        _seed_om_icon_d2(store)
         rebuild(store)
+        ecmwf_run = store.list_runs(model="aifs")[0]
+        dwd_run = store.list_runs(model="icon-d2")[0]
         assert len(store.get_forecasts(ecmwf_run, "2t")) == 4
         assert len(store.get_forecasts(dwd_run, "2t")) == 2
 
     def test_skips_unrecognised_files(self, store):
-        run = _seed_om_run(store)
+        _seed_om_run(store)
         # Add some junk
         run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "README.txt").write_text("not om")
         (run_dir / "weird.om").write_text("bad name")
         rebuild(store)
-        # Only valid OM files registered
+        run = store.list_runs(model="aifs")[0]
         assert len(store.get_forecasts(run, "2t")) == 4
 
 
@@ -156,8 +158,9 @@ class TestValidate:
 
     def test_fix_deletes_stale_rows(self, store):
         """validate(fix=True) removes forecasts rows whose files are missing."""
-        run = _seed_om_run(store)
+        _seed_om_run(store)
         rebuild(store)
+        run = store.list_runs(model="aifs")[0]
         run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
         (run_dir / "2t_006_cf.om").unlink()
 

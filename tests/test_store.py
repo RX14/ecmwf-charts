@@ -2,11 +2,11 @@ import pytest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ecmwf_charts.store import ForecastFile, Store, MemberType, Run
+from ecmwf_charts.store import ForecastFile, Store, MemberType
 
 
-def make_run(model="aifs", hour=12):
-    return Run(model=model, init_time=datetime(2026, 4, 10, hour))
+def make_run(store, model="aifs", hour=12):
+    return store.create_run(model, datetime(2026, 4, 10, hour))
 
 
 def _vt(init_hour: int, step: int) -> str:
@@ -21,47 +21,56 @@ def store(tmp_path):
     s.close()
 
 
+class TestRunId:
+    def test_forecast_run_id_format(self, store):
+        run = make_run(store, model="ifs", hour=6)
+        assert run.id == "ifs_2026-04-10-06z"
+
+    def test_analysis_run_id(self):
+        from ecmwf_charts.store import Run
+        run = Run(model="ifs", init_time=None)
+        assert run.id == "ifs_analysis"
+
+
 class TestCreateRun:
     def test_creates(self, store):
-        store.create_run(make_run())
+        make_run(store)
         assert len(store.list_runs()) == 1
 
     def test_duplicate_is_noop(self, store):
-        store.create_run(make_run())
-        store.create_run(make_run())
+        make_run(store)
+        make_run(store)
         assert len(store.list_runs()) == 1
 
     def test_different_models(self, store):
-        store.create_run(make_run(model="aifs"))
-        store.create_run(make_run(model="ifs"))
+        make_run(store, model="aifs")
+        make_run(store, model="ifs")
         assert len(store.list_runs()) == 2
 
 
 class TestListRuns:
     def test_lists_all(self, store):
-        store.create_run(make_run(hour=0))
-        store.create_run(make_run(hour=12))
-        store.create_run(make_run(model="ifs"))
+        make_run(store, hour=0)
+        make_run(store, hour=12)
+        make_run(store, model="ifs")
         assert len(store.list_runs()) == 3
 
     def test_filter_by_model(self, store):
-        store.create_run(make_run())
-        store.create_run(make_run(model="ifs"))
+        make_run(store)
+        make_run(store, model="ifs")
         runs = store.list_runs(model="ifs")
         assert len(runs) == 1
         assert runs[0].model == "ifs"
 
     def test_ordered_newest_first(self, store):
-        store.create_run(make_run(hour=0))
-        store.create_run(make_run(hour=12))
+        make_run(store, hour=0)
+        make_run(store, hour=12)
         runs = store.list_runs()
         assert runs[0].init_time > runs[1].init_time
 
     def test_has_data_excludes_empty_runs(self, store):
-        empty = make_run(hour=0)
-        with_data = make_run(hour=12)
-        store.create_run(empty)
-        store.create_run(with_data)
+        empty = make_run(store, hour=0)
+        with_data = make_run(store, hour=12)
         store.register_forecasts(
             with_data, _vt(12, 0), MemberType.CF, "https://test/cf_000",
             [("2t", Path("2t_000_cf.om"))],
@@ -73,8 +82,8 @@ class TestListRuns:
 
 class TestGetLatestRun:
     def test_returns_most_recent(self, store):
-        store.create_run(make_run(hour=0))
-        store.create_run(make_run(hour=12))
+        make_run(store, hour=0)
+        make_run(store, hour=12)
         run = store.get_latest_run("aifs")
         assert run.init_time == datetime(2026, 4, 10, 12)
 
@@ -84,8 +93,7 @@ class TestGetLatestRun:
 
 class TestRetention:
     def test_deletes_old_runs(self, store):
-        run = Run(model="aifs", init_time=datetime(2026, 4, 8, 0))
-        store.create_run(run)
+        run = store.create_run("aifs", datetime(2026, 4, 8, 0))
         run_dir = store.data_dir / "aifs" / "2026-04-08-00z"
         run_dir.mkdir(parents=True)
         om_path = run_dir / "2t_000_cf.om"
@@ -104,8 +112,7 @@ class TestRetention:
     def test_cleans_up_old_model_directories(self, store):
         """After AIFS migration, file_path still points to old aifs-ens/ dir.
         Retention should clean up based on actual file paths, not model name."""
-        run = Run(model="aifs", init_time=datetime(2026, 4, 8, 0))
-        store.create_run(run)
+        run = store.create_run("aifs", datetime(2026, 4, 8, 0))
         # File lives under old directory name
         old_run_dir = store.data_dir / "aifs-ens" / "2026-04-08-00z"
         old_run_dir.mkdir(parents=True)
@@ -122,7 +129,7 @@ class TestRetention:
         assert not old_run_dir.exists()
 
     def test_keeps_recent_runs(self, store):
-        store.create_run(make_run())
+        make_run(store)
         store.delete_runs_before(datetime(2026, 4, 9, 0))
         assert len(store.list_runs()) == 1
 
@@ -143,8 +150,7 @@ class TestFreshSchema:
 
 class TestRegisterForecasts:
     def test_registers_and_retrieves(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         store.register_forecasts(
             run, _vt(12, 0), MemberType.EF, "https://example.com/ef_000.grib2",
             [("2t", Path("ef_2t_000.om")), ("2d", Path("ef_2d_000.om"))],
@@ -156,8 +162,7 @@ class TestRegisterForecasts:
         assert forecasts[0].file_path == Path("ef_2t_000.om")
 
     def test_multiple_valid_times(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         for step in [0, 6, 12]:
             store.register_forecasts(
                 run, _vt(12, step), MemberType.CF, f"https://example.com/cf_{step:03d}",
@@ -168,8 +173,7 @@ class TestRegisterForecasts:
         assert [f.valid_time for f in forecasts] == [_vt(12, 0), _vt(12, 6), _vt(12, 12)]
 
     def test_replace_on_duplicate(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         vt = _vt(12, 0)
         store.register_forecasts(
             run, vt, MemberType.CF, "https://old",
@@ -184,14 +188,12 @@ class TestRegisterForecasts:
         assert forecasts[0].file_path == Path("new.om")
 
     def test_no_match_returns_empty(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         assert store.get_forecasts(run, "msl") == []
 
     def test_filters_by_param(self, store):
         """get_forecasts returns only the requested param, not all."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         store.register_forecasts(
             run, _vt(12, 0), MemberType.CF, "https://test/cf_000",
             [("2t", Path("2t_000_cf.om")), ("2d", Path("2d_000_cf.om"))],
@@ -201,8 +203,7 @@ class TestRegisterForecasts:
         assert len(store.get_forecasts(run, "tp")) == 0
 
     def test_returns_all_member_types(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         vt = _vt(12, 0)
         store.register_forecasts(
             run, vt, MemberType.CF, "https://test/cf_000",
@@ -218,8 +219,7 @@ class TestRegisterForecasts:
         assert mts == {MemberType.CF, MemberType.PF}
 
     def test_ordered_by_valid_time(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         for step in [12, 0, 6]:
             store.register_forecasts(
                 run, _vt(12, step), MemberType.CF, f"https://test/cf_{step:03d}",
@@ -266,7 +266,9 @@ class TestAifsMigration:
         conn.close()
 
         store = Store(db_path, tmp_path / "gribs")
-        run = Run(model="aifs", init_time=datetime(2026, 4, 10, 12))
+        runs = store.list_runs(model="aifs")
+        assert len(runs) == 1
+        run = runs[0]
         forecasts = store.get_forecasts(run, "2t")
         mts = {f.member_type for f in forecasts}
         assert mts == {MemberType.CF, MemberType.FC}
@@ -304,8 +306,7 @@ class TestIsSourceRegistered:
         assert store.is_source_registered("https://example.com/ef_000") is False
 
     def test_true_after_registration(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         store.register_forecasts(
             run, _vt(12, 0), MemberType.EF, "https://example.com/ef_000",
             [("2t", Path("ef_2t_000.om"))],
@@ -313,8 +314,7 @@ class TestIsSourceRegistered:
         assert store.is_source_registered("https://example.com/ef_000") is True
 
     def test_false_for_different_url(self, store):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
         store.register_forecasts(
             run, _vt(12, 0), MemberType.EF, "https://example.com/ef_000",
             [("2t", Path("ef_2t_000.om"))],

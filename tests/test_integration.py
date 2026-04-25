@@ -129,7 +129,7 @@ async def test_full_pipeline_happy_path(tmp_path):
     assert all(r.method == "HEAD" for r in http_requests)
 
     # -- Store state --
-    run = Run(model="test-model", init_time=init_time)
+    run = store.list_runs(model="test-model", init_time=init_time)[0]
     # 2 steps × 2 member_types = 4 forecast entries per param
     forecasts_2t = store.get_forecasts(run, "2t")
     forecasts_2d = store.get_forecasts(run, "2d")
@@ -193,7 +193,7 @@ async def test_backburner_picks_up_initially_unavailable_file(tmp_path):
     # The first HEAD (detect) + first chase HEAD (404) + backburner HEAD (200)
     assert state["cf_000_calls"] >= 3
 
-    run = Run(model="test-model", init_time=init_time)
+    run = store.list_runs(model="test-model", init_time=init_time)[0]
     forecasts = store.get_forecasts(run, "2t")
     assert len(forecasts) == 1
     assert forecasts[0].valid_time == init_time.isoformat()
@@ -284,7 +284,7 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
     assert get_url.endswith("_2d_t_2m.grib2.bz2")
 
     # -- Store state: one OM file for 2t, GRIB deleted --
-    run = Run(model="icon-d2", init_time=init_time)
+    run = store.list_runs(model="icon-d2", init_time=init_time)[0]
     forecasts = store.get_forecasts(run, "2t")
     assert len(forecasts) == 1
     assert forecasts[0].valid_time == init_time.isoformat()

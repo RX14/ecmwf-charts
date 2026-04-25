@@ -76,7 +76,6 @@ class Scheduler:
             init_time = next_scheduled(init_time, self.config.run_hours)
 
     async def _process_run(self, init_time: datetime, stop: asyncio.Event):
-        run = Run(model=self.config.model, init_time=init_time)
         dl = deadline_for(init_time, self.config)
         earliest = init_time + timedelta(minutes=self.config.release_minutes_for(init_time.hour))
 
@@ -89,7 +88,7 @@ class Scheduler:
         if not files:
             return
 
-        self.store.create_run(run)
+        run = self.store.create_run(self.config.model, init_time)
 
         if not self.store.is_source_registered(files[0].url):
             log.info("[%s] Detecting %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
@@ -210,7 +209,7 @@ class Scheduler:
 
         await self._sweep_backburner(run, backburner, dl, stop)
 
-        log.info("[%s] Run %s: chase complete", self.config.name, run.init_time)
+        log.info("[%s] Run %s: chase complete", self.config.name, run.id)
 
     async def _sweep_backburner(
         self, run: Run, backburner: list[RemoteFile], dl: datetime, stop: asyncio.Event,

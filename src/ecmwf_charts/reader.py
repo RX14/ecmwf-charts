@@ -22,7 +22,7 @@ import numpy as np
 from omfiles import OmFileReader
 from scipy.spatial import cKDTree
 
-from ecmwf_charts.products import expected_for_model
+from ecmwf_charts.products import expected_for_run
 from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
@@ -155,9 +155,10 @@ def _read_grid_values(grib_path: Path) -> tuple[np.ndarray, str]:
 
 @dataclass
 class Trace:
+    run_id: str
     model: str
-    init_time: str  # ISO format
-    member_type: str  # "cf" or "pf"
+    init_time: datetime | None  # None for analysis
+    member_type: str
     member: int
     valid_times: list[str]
     values: list[float]
@@ -174,6 +175,7 @@ class ParamData:
 
 @dataclass
 class StepResult:
+    run_id: str
     model: str
     valid_time: str
     member_type: str
@@ -182,7 +184,9 @@ class StepResult:
 
 
 @dataclass
-class ModelExpected:
+class RunExpected:
+    model: str
+    init_time: str | None
     valid_times: list[str]
     member_types: list[str]
 
@@ -257,23 +261,25 @@ class Reader:
         result.stop()  # read what's on disk now, don't poll
 
         # Collect step results and reshape into per-member traces
-        member_data: dict[tuple[str, int, str], dict[str, float]] = {}  # (model, member, mt) → {valid_time: val}
+        run_by_id = {r.id: r for r in runs}
+        member_data: dict[tuple[str, int, str], dict[str, float]] = {}  # (run_id, member, mt) → {valid_time: val}
         async for sr in result.points:
             for m, val in enumerate(sr.values):
                 if val is None:
                     continue
-                key = (sr.model, m, sr.member_type)
+                key = (sr.run_id, m, sr.member_type)
                 if key not in member_data:
                     member_data[key] = {}
                 member_data[key][sr.valid_time] = val
 
         all_traces = []
-        for (model, member_num, mt), time_vals in sorted(member_data.items()):
+        for (run_id, member_num, mt), time_vals in sorted(member_data.items()):
             sorted_times = sorted(time_vals.keys())
-            run = next(r for r in runs if r.model == model)
+            run = run_by_id[run_id]
             all_traces.append(Trace(
-                model=model,
-                init_time=run.init_time.isoformat(),
+                run_id=run_id,
+                model=run.model,
+                init_time=run.init_time,
                 member_type=mt,
                 member=member_num,
                 valid_times=sorted_times,
@@ -299,43 +305,47 @@ class Reader:
         until: datetime | None = None,
     ) -> StreamResult:
         """Stream point data incrementally, polling for new steps until done."""
-        # Precompute expected set and default grid for initial metadata
+        # Precompute expected set and grid for initial metadata
         nearest_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
         actual_lat, actual_lon = lat, lon
-        expected: dict[str, ModelExpected] = {}
+        expected: dict[str, RunExpected] = {}
 
         for run in runs:
-            if run.model not in expected:
-                if run.model not in _MODEL_DEFAULT_GRID:
-                    log.warning("[stream] Unknown grid for model %s, skipping", run.model)
-                    continue
-                default_grid = _MODEL_DEFAULT_GRID[run.model]
+            if run.model not in _MODEL_DEFAULT_GRID:
+                log.warning("[stream] Unknown grid for model %s, skipping", run.model)
+                continue
+            default_grid = _MODEL_DEFAULT_GRID[run.model]
+            if default_grid not in nearest_cache:
                 nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
-                _, actual_lat, actual_lon = nearest_cache[default_grid]
-                run_since = since or run.init_time
-                valid_times, member_types = expected_for_model(
-                    run.model, run.init_time, since=run_since, until=until,
-                )
-                expected[run.model] = ModelExpected(valid_times=valid_times, member_types=member_types)
+            _, actual_lat, actual_lon = nearest_cache[default_grid]
+            run_since = since or run.init_time
+            valid_times, member_types = expected_for_run(
+                run, since=run_since, until=until,
+            )
+            expected[run.id] = RunExpected(
+                model=run.model,
+                init_time=run.init_time.isoformat() if run.init_time else None,
+                valid_times=valid_times, member_types=member_types,
+            )
 
         # Filter runs to only those with known grids
-        runs = [r for r in runs if r.model in expected]
+        runs = [r for r in runs if r.id in expected]
 
         units = {p: PARAM_UNITS.get(p, "") for p in params}
         expected_keys = {
-            (run.model, vt, mt, param)
+            (run.id, vt, mt, param)
             for run in runs
-            for vt in expected[run.model].valid_times
-            for mt in expected[run.model].member_types
+            for vt in expected[run.id].valid_times
+            for mt in expected[run.id].member_types
             for param in params
         }
 
         stop_event = asyncio.Event()
 
-        models_str = ",".join(r.model for r in runs)
+        runs_str = ",".join(r.id for r in runs)
         params_str = ",".join(params)
         log.info("[stream] started %s params=%s — %d expected",
-                 models_str, params_str, len(expected_keys))
+                 runs_str, params_str, len(expected_keys))
 
         async def _points():
             sent: set[tuple[str, str, str, str]] = set()
@@ -347,7 +357,7 @@ class Reader:
                     for run in runs:
                         for param in params:
                             for fc in self._store.get_forecasts(run, param):
-                                key = (run.model, fc.valid_time, fc.member_type.value, param)
+                                key = (run.id, fc.valid_time, fc.member_type.value, param)
                                 if key in sent or key not in expected_keys:
                                     continue
                                 pending.append((fc.valid_time, run, param, fc))
@@ -355,11 +365,10 @@ class Reader:
 
                     found_new = False
                     for _, run, param, fc in pending:
-                        key = (run.model, fc.valid_time, fc.member_type.value, param)
+                        key = (run.id, fc.valid_time, fc.member_type.value, param)
                         if not fc.file_path.exists():
-                            log.warning("[stream] %s %s: missing %s, skipping",
-                                        run.model, run.init_time.strftime("%Hz"),
-                                        fc.file_path.name)
+                            log.warning("[stream] %s: missing %s, skipping",
+                                        run.id, fc.file_path.name)
                             sent.add(key)
                             found_new = True
                             continue
@@ -373,6 +382,7 @@ class Reader:
                         n_files += 1
                         values = [None if math.isnan(float(v)) else float(v) for v in data]
                         yield StepResult(
+                            run_id=run.id,
                             model=run.model,
                             valid_time=fc.valid_time,
                             member_type=fc.member_type.value,
@@ -390,7 +400,7 @@ class Reader:
                 elapsed = time.perf_counter() - t0
                 status = "done" if sent == expected_keys else "stopped"
                 log.info("[stream] %s params=%s: %s in %.3fs (%d/%d files)",
-                         models_str, params_str, status, elapsed,
+                         runs_str, params_str, status, elapsed,
                          n_files, len(expected_keys))
 
         return StreamResult(

@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from ecmwf_charts.store import Run
+
 
 @dataclass
 class ProductConfig:
@@ -183,25 +185,24 @@ def configs_for_model(model: str) -> list[ProductConfig]:
     return [c for c in ALL_CONFIGS if c.model == model]
 
 
-def expected_for_model(
-    model: str,
-    init_time: datetime,
+def expected_for_run(
+    run: Run,
     since: datetime,
     until: datetime | None,
 ) -> tuple[list[str], list[str]]:
-    """Union of (valid_times, member_types) across all configs for a model.
+    """Union of (valid_times, member_types) across all configs for a run.
 
     Only valid times within [since, until] are included.
     If until is None, no upper bound.
     """
-    configs = configs_for_model(model)
-    hour = init_time.hour
+    configs = configs_for_model(run.model)
+    hour = run.init_time.hour
     all_steps = sorted({s for c in configs for s in c.steps_for(hour)})
     valid_times = [
-        (init_time + timedelta(hours=s)).isoformat()
+        (run.init_time + timedelta(hours=s)).isoformat()
         for s in all_steps
-        if init_time + timedelta(hours=s) >= since
-        and (until is None or init_time + timedelta(hours=s) <= until)
+        if run.init_time + timedelta(hours=s) >= since
+        and (until is None or run.init_time + timedelta(hours=s) <= until)
     ]
     member_types = sorted({mt for c in configs for mt in c.source.member_types})
     return valid_times, member_types

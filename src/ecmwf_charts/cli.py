@@ -8,7 +8,7 @@ from pathlib import Path
 from omfiles import OmFileReader
 
 from ecmwf_charts.products import ALL_CONFIGS
-from ecmwf_charts.store import MemberType, Run, Store
+from ecmwf_charts.store import MemberType, Store
 
 log = logging.getLogger(__name__)
 
@@ -71,8 +71,7 @@ def rebuild(store: Store):
     """
     count = 0
     for model, run_dir, init_time in _scan_runs(store.data_dir):
-        run = Run(model=model, init_time=init_time)
-        store.create_run(run)
+        run = store.create_run(model, init_time)
 
         # Collect steps for URL reconstruction
         om_files = []
@@ -125,7 +124,7 @@ def validate(store: Store, fix: bool = False) -> list[str]:
     errors = []
     stale_paths = []
     for run in store.list_runs():
-        run_label = f"{run.model} {run.init_time:%Y-%m-%d %Hz}"
+        run_label = run.id
 
         # Collect shapes by (param, member_type)
         by_group: dict[tuple[str, str], dict[str, tuple]] = {}

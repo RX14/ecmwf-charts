@@ -15,7 +15,7 @@ from ecmwf_charts.products import (
     ProductConfig,
     configs_for_model,
     deadline_for,
-    expected_for_model,
+    expected_for_run,
     next_scheduled,
     startup_init_time,
 )
@@ -299,7 +299,7 @@ class TestExpectedForModel:
     def test_aifs_unions_both_configs(self):
         """AIFS has aifs-ens (cf, pf) and aifs-single (fc) — both model='aifs'."""
         init = datetime(2026, 4, 10, 12)
-        vts, mts = expected_for_model("aifs", init, since=init, until=None)
+        vts, mts = expected_for_run(Run("aifs", init), since=init, until=None)
         assert len(vts) == len(range(0, 366, 6))
         assert vts[0] == "2026-04-10T12:00:00"
         assert vts[-1] == (init + timedelta(hours=360)).isoformat()
@@ -308,7 +308,7 @@ class TestExpectedForModel:
     def test_multi_config_model_unions_member_types(self):
         """IFS has ifs-ens (ef) and ifs-single (fc) — both model='ifs'."""
         init = datetime(2026, 4, 10, 12)
-        _, mts = expected_for_model("ifs", init, since=init, until=None)
+        _, mts = expected_for_run(Run("ifs", init), since=init, until=None)
         assert "ef" in mts
         assert "fc" in mts
 
@@ -316,7 +316,7 @@ class TestExpectedForModel:
         """ICON-D2 single and ens share the same steps, but the union
         should still work if they ever diverge."""
         init = datetime(2026, 4, 10, 12)
-        vts, mts = expected_for_model("icon-d2", init, since=init, until=None)
+        vts, mts = expected_for_run(Run("icon-d2", init), since=init, until=None)
         assert len(vts) == 49  # hourly 0-48
         assert vts[0] == init.isoformat()
         assert sorted(mts) == ["fc", "pf"]
@@ -325,15 +325,15 @@ class TestExpectedForModel:
         """IFS 06z has shorter step list than 00z."""
         init_00 = datetime(2026, 4, 10, 0)
         init_06 = datetime(2026, 4, 10, 6)
-        vts_00, _ = expected_for_model("ifs", init_00, since=init_00, until=None)
-        vts_06, _ = expected_for_model("ifs", init_06, since=init_06, until=None)
+        vts_00, _ = expected_for_run(Run("ifs", init_00), since=init_00, until=None)
+        vts_06, _ = expected_for_run(Run("ifs", init_06), since=init_06, until=None)
         assert len(vts_00) > len(vts_06)
 
     def test_since_filters_early_valid_times(self):
         """Valid times before `since` are excluded."""
         init = datetime(2026, 4, 10, 12)
         since = datetime(2026, 4, 11, 12)  # 24h after init
-        vts, _ = expected_for_model("aifs", init, since=since, until=None)
+        vts, _ = expected_for_run(Run("aifs", init), since=since, until=None)
         assert init.isoformat() not in vts
         assert (init + timedelta(hours=18)).isoformat() not in vts
         assert since.isoformat() in vts  # exactly at since boundary (>=)
@@ -342,7 +342,7 @@ class TestExpectedForModel:
         """Valid times after `until` are excluded."""
         init = datetime(2026, 4, 10, 12)
         until = datetime(2026, 4, 12, 12)  # 48h after init
-        vts, _ = expected_for_model("aifs", init, since=init, until=until)
+        vts, _ = expected_for_run(Run("aifs", init), since=init, until=until)
         assert until.isoformat() in vts  # exactly at until boundary (<=)
         assert (until + timedelta(hours=6)).isoformat() not in vts
 
@@ -351,14 +351,14 @@ class TestExpectedForModel:
         init = datetime(2026, 4, 10, 12)
         since = datetime(2026, 4, 11, 0)   # 12h after init
         until = datetime(2026, 4, 12, 0)   # 36h after init
-        vts, _ = expected_for_model("aifs", init, since=since, until=until)
+        vts, _ = expected_for_run(Run("aifs", init), since=since, until=until)
         expected = [(init + timedelta(hours=s)).isoformat() for s in [12, 18, 24, 30, 36]]
         assert vts == expected
 
     def test_since_equals_init_time_includes_first(self):
         """since=init_time includes the init_time itself (step 0)."""
         init = datetime(2026, 4, 10, 12)
-        vts, _ = expected_for_model("aifs", init, since=init, until=None)
+        vts, _ = expected_for_run(Run("aifs", init), since=init, until=None)
         assert vts[0] == init.isoformat()
 
     def test_configs_for_model(self):

@@ -38,10 +38,18 @@ class MemberType(enum.Enum):
 @dataclass(frozen=True)
 class Run:
     model: str
-    init_time: datetime
+    init_time: datetime | None  # None = analysis
+
+    @property
+    def id(self) -> str:
+        if self.init_time is None:
+            return f"{self.model}_analysis"
+        return f"{self.model}_{self.init_time:%Y-%m-%d-%Hz}"
 
     @property
     def _key(self):
+        if self.init_time is None:
+            return (self.model, "analysis")
         return (self.model, self.init_time.isoformat())
 
 
@@ -147,12 +155,14 @@ class Store:
 
     # -- Write side (ingester) --
 
-    def create_run(self, run: Run):
+    def create_run(self, model: str, init_time: datetime) -> Run:
+        run = Run(model=model, init_time=init_time)
         self._conn.execute(
             "INSERT OR IGNORE INTO runs (model, init_time) VALUES (?, ?)",
             run._key,
         )
         self._conn.commit()
+        return run
 
     def register_forecasts(
         self,
@@ -207,7 +217,9 @@ class Store:
 
     # -- Read side (renderer) --
 
-    def list_runs(self, model: str | None = None, has_data: bool = False) -> list[Run]:
+    def list_runs(
+        self, model: str | None = None, init_time: datetime | None = None, has_data: bool = False,
+    ) -> list[Run]:
         sql = "SELECT * FROM runs r"
         params: list[str] = []
         clauses: list[str] = []
@@ -219,6 +231,9 @@ class Store:
         if model:
             clauses.append("r.model = ?")
             params.append(model)
+        if init_time is not None:
+            clauses.append("r.init_time = ?")
+            params.append(init_time.isoformat())
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
         sql += " ORDER BY r.init_time DESC"
@@ -226,10 +241,15 @@ class Store:
         return [
             Run(
                 model=r["model"],
-                init_time=datetime.fromisoformat(r["init_time"]),
+                init_time=None if r["init_time"] == "analysis" else datetime.fromisoformat(r["init_time"]),
             )
             for r in rows
         ]
+
+    def get_runs_by_id(self, run_ids: list[str]) -> list[Run]:
+        """Look up runs by their run_id. Unknown ids are silently skipped."""
+        all_runs = {r.id: r for r in self.list_runs()}
+        return [all_runs[rid] for rid in run_ids if rid in all_runs]
 
     def get_latest_run(self, model: str) -> Run | None:
         row = self._conn.execute(
@@ -240,7 +260,7 @@ class Store:
             return None
         return Run(
             model=row["model"],
-            init_time=datetime.fromisoformat(row["init_time"]),
+            init_time=None if row["init_time"] == "analysis" else datetime.fromisoformat(row["init_time"]),
         )
 
     def get_forecasts(self, run: Run, param: str) -> list[ForecastFile]:

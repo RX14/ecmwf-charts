@@ -19,8 +19,8 @@ from ecmwf_charts.store import MemberType, Run, Store
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
-def make_run(model="aifs", hour=12):
-    return Run(model=model, init_time=datetime(2026, 4, 10, hour))
+def make_run(store, model="aifs", hour=12):
+    return store.create_run(model, datetime(2026, 4, 10, hour))
 
 
 def make_file(step=24, member_type="cf"):
@@ -277,8 +277,7 @@ class TestConvertEnsembleMember:
 
 class TestIngester:
     def test_downloads_and_registers(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         ingester.submit(make_job(run, step=24))
         _drain(ingester)
@@ -297,8 +296,7 @@ class TestIngester:
         assert not grib_target.exists()
 
     def test_file_path_convention(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         ingester.submit(make_job(run, step=6, member_type="pf"))
         _drain(ingester)
@@ -310,8 +308,7 @@ class TestIngester:
     def test_skips_already_registered_url(self, store, ingester):
         """If the source URL is already registered, the ingester must NOT
         call source.download. Dedup is by URL, not file path."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         # Pre-register with the same URL the job will use
         url = "http://fake/cf_024.grib2"
@@ -328,8 +325,7 @@ class TestIngester:
 
     def test_unregistered_url_proceeds_normally(self, store, ingester):
         """Sanity: when the URL isn't registered, the ingester proceeds."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         source = fake_source()
         ingester.submit(make_job(run, step=24, source=source))
@@ -339,8 +335,7 @@ class TestIngester:
         assert len(store.get_forecasts(run, "2t")) == 1
 
     def test_source_called_with_correct_target(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         source = fake_source()
         ingester.submit(make_job(run, step=24, source=source))
@@ -354,8 +349,7 @@ class TestIngester:
         assert target_arg == expected
 
     def test_multiple_jobs_processed(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         for step in [0, 6, 12]:
             for mt in ["cf", "pf"]:
@@ -366,8 +360,7 @@ class TestIngester:
         assert len(store.get_forecasts(run, "2t")) == 6
 
     def test_failure_does_not_crash_worker(self, store, ingester):
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         fail_source = MagicMock()
         fail_source.download.side_effect = ConnectionError("down")
@@ -386,8 +379,7 @@ class TestIngester:
 
     def test_retries_mid_stream_failure(self, store, ingester):
         """Mid-stream errors (ReadError) are retried, not passed to httpx-retries."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         call_count = 0
         def fail_then_succeed(http, file, target):
@@ -410,8 +402,7 @@ class TestIngester:
 
     def test_no_retry_on_connect_error(self, store, ingester):
         """ConnectError (already retried by httpx-retries) is not retried again."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         call_count = 0
         def always_fail(http, file, target):
@@ -430,8 +421,7 @@ class TestIngester:
 
     def test_no_retry_on_http_status_error(self, store, ingester):
         """HTTPStatusError in forcelist (already retried by httpx-retries) is not retried again."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         call_count = 0
         def always_fail(http, file, target):
@@ -452,8 +442,7 @@ class TestIngester:
 
     def test_retries_non_forcelist_http_error(self, store, ingester):
         """404 is not in the transport forcelist, so ingester retries it."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         call_count = 0
         def fail_then_succeed(http, file, target):
@@ -477,8 +466,7 @@ class TestIngester:
 
     def test_retry_exhaustion_raises(self, store, ingester):
         """After MAX_RETRIES mid-stream failures, the error propagates."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         call_count = 0
         def always_fail(http, file, target):
@@ -499,8 +487,7 @@ class TestIngester:
     def test_overwrites_partial_file_from_crashed_run(self, store, ingester):
         """Simulate a crash: partial .grib2 on disk, no store record.
         Re-submitting the job should overwrite, convert, and register."""
-        run = make_run()
-        store.create_run(run)
+        run = make_run(store)
 
         target = store.data_dir / "aifs" / "2026-04-10-12z" / "cf_000.grib2"
         target.parent.mkdir(parents=True, exist_ok=True)

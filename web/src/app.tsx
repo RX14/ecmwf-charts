@@ -25,8 +25,15 @@ function groupForLabel(label: string) {
 
 function initTimesForGroup(runs: RunInfo[], label: string): string[] {
   const models = new Set(groupForLabel(label).apiModels)
-  const times = runs.filter(r => models.has(r.model)).map(r => r.init_time)
+  const times = runs.filter(r => models.has(r.model) && r.init_time !== null).map(r => r.init_time!)
   return [...new Set(times)].sort().reverse()
+}
+
+function runIdsForSelection(runs: RunInfo[], label: string, initTime: string): string[] {
+  const models = new Set(groupForLabel(label).apiModels)
+  return runs
+    .filter(r => models.has(r.model) && r.init_time === initTime)
+    .map(r => r.run_id)
 }
 
 // --- State: pure user intent, no data ---
@@ -275,19 +282,18 @@ function App() {
   }, [state.model, state.initTime, state.param, state.lat, state.lon])
 
   function startStream(key: string, model: string, initTime: string) {
-    const group = groupForLabel(model)
+    const rids = runIdsForSelection(state.runs, model, initTime)
     const params = paramsToFetch(state.param)
 
     const streamUrl = new URL(`${API}/stream`, location.origin)
-    for (const m of group.apiModels) streamUrl.searchParams.append('model', m)
+    for (const rid of rids) streamUrl.searchParams.append('run', rid)
     for (const p of params) streamUrl.searchParams.append('param', p)
-    streamUrl.searchParams.set('init_time', initTime)
     streamUrl.searchParams.set('lat', String(state.lat))
     streamUrl.searchParams.set('lon', String(state.lon))
 
     const accum = new Map<string, Map<string, { times: number[]; values: number[] }>>()
     const units = new Map<string, string>()
-    const modelMeta = new Map<string, { init_time: string; times: number[] }>()
+    const runMeta = new Map<string, { model: string; init_time: string | null; times: number[] }>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
 
@@ -299,16 +305,20 @@ function App() {
       const data: Record<string, ParamData> = {}
       for (const [param, traces] of accum) {
         const traceList: Trace[] = [...traces.entries()].map(([k, tv]) => {
-          const [m, member_type, member] = k.split(':')
+          const [run_id, member_type, member] = k.split(':')
+          const meta = runMeta.get(run_id)
+          if (!meta) console.warn(`Stream step for unknown run_id: ${run_id}`)
           const idx = tv.times.map((_, i) => i).sort((a, b) => tv.times[a] - tv.times[b])
           return {
-            model: m, init_time: initTime, member_type, member: parseInt(member),
+            run_id, model: meta?.model ?? '', init_time: meta?.init_time ?? null,
+            member_type, member: parseInt(member),
             times: idx.map(i => tv.times[i]), values: idx.map(i => tv.values[i]),
           }
         })
-        for (const [m, meta] of modelMeta) {
+        for (const [run_id, meta] of runMeta) {
           traceList.push({
-            model: m, init_time: meta.init_time, member_type: '_anchor', member: 0,
+            run_id, model: meta.model, init_time: meta.init_time,
+            member_type: '_anchor', member: 0,
             times: [meta.times[0] ?? 0, meta.times[meta.times.length - 1] ?? 0],
             values: [0, 0],
           })
@@ -327,22 +337,22 @@ function App() {
         units.set(p, info.unit)
         if (!accum.has(p)) accum.set(p, new Map())
       }
-      for (const [m, info] of Object.entries(payload.models as Record<string, { init_time: string; valid_times: string[] }>)) {
-        modelMeta.set(m, { init_time: info.init_time, times: info.valid_times.map(vt => new Date(vt + 'Z').getTime()) })
+      for (const [run_id, info] of Object.entries(payload.runs as Record<string, { model: string; init_time: string | null; valid_times: string[] }>)) {
+        runMeta.set(run_id, { model: info.model, init_time: info.init_time, times: info.valid_times.map(vt => new Date(vt + 'Z').getTime()) })
       }
       flush(false)
     })
 
     es.addEventListener('step', (e) => {
-      const { model: m, valid_time, member_type, param, values: vals } = JSON.parse(e.data) as {
-        model: string; valid_time: string; member_type: string; param: string; values: (number | null)[]
+      const { run_id, valid_time, member_type, param, values: vals } = JSON.parse(e.data) as {
+        run_id: string; valid_time: string; member_type: string; param: string; values: (number | null)[]
       }
       const timeMs = new Date(valid_time + 'Z').getTime()
       if (!accum.has(param)) accum.set(param, new Map())
       const traces = accum.get(param)!
       for (let i = 0; i < vals.length; i++) {
         if (vals[i] === null) continue
-        const traceKey = `${m}:${member_type}:${i}`
+        const traceKey = `${run_id}:${member_type}:${i}`
         if (!traces.has(traceKey)) traces.set(traceKey, { times: [], values: [] })
         const tv = traces.get(traceKey)!
         tv.times.push(timeMs)

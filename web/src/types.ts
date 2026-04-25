@@ -1,11 +1,13 @@
 export interface RunInfo {
+  run_id: string
   model: string
-  init_time: string
+  init_time: string | null
 }
 
 export interface Trace {
+  run_id: string
   model: string
-  init_time: string
+  init_time: string | null
   member_type: string
   member: number
   times: number[]   // epoch ms, parsed from valid_time ISO strings

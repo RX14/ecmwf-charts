@@ -655,16 +655,16 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const dewData = allData['2d']
   if (!tempData || !dewData) return
 
-  // Match traces by (model, member_type, member)
+  // Match traces by (run_id, member_type, member)
   const dewMap = new Map<string, Trace>()
   for (const t of dewData.traces) {
-    dewMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
+    dewMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
   }
 
   const pairs: { temp: Trace; dew: Trace; weight: number }[] = []
   for (const t of tempData.traces) {
     if (t.member_type === '_anchor') continue
-    const key = `${t.model}:${t.member_type}:${t.member}`
+    const key = `${t.run_id}:${t.member_type}:${t.member}`
     const d = dewMap.get(key)
     if (!d) continue
     const isCF = t.member_type === 'cf'
@@ -974,16 +974,16 @@ function deriveWindSpeed(allData: Record<string, ParamData>, windUnit: WindUnit)
 
   const vMap = new Map<string, Trace>()
   for (const t of vData.traces) {
-    vMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
+    vMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
   }
 
   const traces: Trace[] = []
   for (const ut of uData.traces) {
-    const vt = vMap.get(`${ut.model}:${ut.member_type}:${ut.member}`)
+    const vt = vMap.get(`${ut.run_id}:${ut.member_type}:${ut.member}`)
     if (!vt) continue
     const len = Math.min(ut.times.length, vt.times.length)
     traces.push({
-      model: ut.model, init_time: ut.init_time,
+      run_id: ut.run_id, model: ut.model, init_time: ut.init_time,
       member_type: ut.member_type, member: ut.member,
       times: ut.times.slice(0, len),
       values: ut.values.slice(0, len).map((u, i) => Math.sqrt(u * u + vt.values[i] * vt.values[i]) * factor),
@@ -1003,10 +1003,10 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   const byTime = new Map<number, { u: number; v: number }[]>()
 
   const vMap = new Map<string, Trace>()
-  for (const t of pfV) vMap.set(`${t.model}:${t.member_type}:${t.member}`, t)
+  for (const t of pfV) vMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
 
   for (const ut of pfU) {
-    const vt = vMap.get(`${ut.model}:${ut.member_type}:${ut.member}`)
+    const vt = vMap.get(`${ut.run_id}:${ut.member_type}:${ut.member}`)
     if (!vt) continue
     const len = Math.min(ut.times.length, vt.times.length)
     for (let i = 0; i < len; i++) {
