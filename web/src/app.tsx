@@ -64,7 +64,8 @@ type Action =
   | { type: 'SELECT_PRECIP_MODE'; precipMode: PrecipMode }
   | { type: 'SELECT_LOCATION'; lat: number; lon: number }
   | { type: 'TOGGLE_PREV' }
-  | { type: 'CLEAR_PREV' }
+  | { type: 'PIN' }
+  | { type: 'UNPIN' }
   | { type: 'ERROR'; error: string }
 
 function reducer(state: State, action: Action): State {
@@ -80,10 +81,10 @@ function reducer(state: State, action: Action): State {
       const times = initTimesForGroup(state.runs, action.model)
       const initTime = times.includes(state.initTime) ? state.initTime
         : closestTime(times, state.initTime)
-      return { ...state, prev: { model: state.model, initTime: state.initTime }, model: action.model, initTime }
+      return { ...state, model: action.model, initTime }
     }
     case 'SELECT_INIT_TIME':
-      return { ...state, prev: { model: state.model, initTime: state.initTime }, initTime: action.initTime }
+      return { ...state, initTime: action.initTime }
     case 'SELECT_PARAM':
       return { ...state, param: action.param, prev: null }
     case 'SELECT_LOCATION':
@@ -93,7 +94,9 @@ function reducer(state: State, action: Action): State {
       return { ...state, model: state.prev.model, initTime: state.prev.initTime,
                prev: { model: state.model, initTime: state.initTime } }
     }
-    case 'CLEAR_PREV':
+    case 'PIN':
+      return { ...state, prev: { model: state.model, initTime: state.initTime } }
+    case 'UNPIN':
       return { ...state, prev: null }
     case 'SELECT_SHADING': return { ...state, shading: action.shading }
     case 'SELECT_WIND_UNIT': return { ...state, windUnit: action.windUnit }
@@ -490,22 +493,28 @@ function App() {
           >
             {initTimes.map(t => <option key={t} value={t}>{formatTime(t)}</option>)}
           </select>
-          <button className="label-btn" onClick={refreshRuns} title="Refresh run list">↻</button>
+          <button className="label-btn" onClick={refreshRuns} title="Refresh run list">
+            <span className="material-symbols-outlined" style={{ fontSize: 18 }}>refresh</span>
+          </button>
           <span className="sep">·</span>
           <button
             className="label-btn"
             onClick={() => dispatch({ type: 'TOGGLE_PREV' })}
             disabled={!showToggle}
-            title="Swap with previous run"
+            title="Swap with pinned run"
           >
-            {showToggle ? `↔ ${state.prev!.model} ${formatTime(state.prev!.initTime)}` : '↔ No compare'}
+            <span className="material-symbols-outlined" style={{ fontSize: 18 }}>swap_horiz</span>
+            {showToggle ? ` ${state.prev!.model} ${formatTime(state.prev!.initTime)}` : ''}
           </button>
-          <button
-            className="label-btn"
-            onClick={() => dispatch({ type: 'CLEAR_PREV' })}
-            disabled={!showToggle}
-            title="Clear compare"
-          >×</button>
+          {state.prev ? (
+            <button className="label-btn" onClick={() => dispatch({ type: 'UNPIN' })} title="Unpin compare">
+              <span className="material-symbols-outlined" style={{ fontSize: 18 }}>close</span>
+            </button>
+          ) : (
+            <button className="label-btn" onClick={() => dispatch({ type: 'PIN' })} title="Pin current run for compare">
+              <span className="material-symbols-outlined" style={{ fontSize: 18 }}>push_pin</span>
+            </button>
+          )}
         </div>
         <select
           className="label-select"
