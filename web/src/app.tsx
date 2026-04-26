@@ -290,10 +290,11 @@ function App() {
     if (!cache.current.has(currentKey)) {
       startStream(currentKey, state.model, state.initTime)
     }
-  }, [state.model, state.initTime, state.param, state.lat, state.lon])
+  }, [state.runs, state.model, state.initTime, state.param, state.lat, state.lon])
 
   function startStream(key: string, model: string, initTime: string) {
     const rids = runIdsForSelection(state.runs, model, initTime)
+    if (!rids.length) return
     const params = paramsToFetch(state.param)
 
     const streamUrl = new URL(`${API}/stream`, location.origin)
