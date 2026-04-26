@@ -96,12 +96,14 @@ def _convert_to_om(
     The member_type may differ from the input if remapped (e.g. ef → pf).
     """
     # EF → PF: strip control member, treat rest as perturbed forecasts
+    original_mt = member_type
     skip_member_0 = member_type == "ef"
     if member_type == "ef":
         member_type = "pf"
 
     # {param: (scale_factor, display_unit, {member: converted_values})}
     param_members: dict[str, tuple[float, str, dict[int, np.ndarray]]] = {}
+    all_members: set[int] = set()
     grid_id: str | None = None
 
     with open(grib_path, "rb") as f:
@@ -120,6 +122,7 @@ def _convert_to_om(
                     member = eccodes.codes_get(msgid, "number")
                 except eccodes.KeyValueNotFoundError:
                     member = 0
+                all_members.add(member)
                 if skip_member_0 and member == 0:
                     continue
                 add, mul = _UNIT_CONVERSIONS[units]
@@ -131,6 +134,15 @@ def _convert_to_om(
                 param_members[param][2][member] = vals
             finally:
                 eccodes.codes_release(msgid)
+
+    # Verify GRIB member structure matches declared member_type
+    if original_mt in ("fc", "cf") and len(all_members) != 1:
+        log.warning("Expected single member for %s, got %d in %s",
+                    original_mt, len(all_members), grib_path.name)
+    elif original_mt == "ef" and 0 not in all_members:
+        log.warning("Expected member 0 (control) in ef file %s", grib_path.name)
+    elif original_mt == "pf" and 0 in all_members:
+        log.warning("Unexpected member 0 (control) in pf file %s", grib_path.name)
 
     result = []
     for param, (sf, display_unit, members) in param_members.items():
@@ -328,6 +340,17 @@ class Ingester:
             target.unlink()
 
         if param_files:
+            got_params = {p for p, _ in param_files}
+            expected_params = set(getattr(job.source, 'params', []) or [])
+            if expected_params and got_params != expected_params:
+                log.warning("[%s] Param mismatch in %s: expected %s, got %s",
+                            job.run.model, job.file.relative_path,
+                            sorted(expected_params), sorted(got_params))
+            if actual_mt != job.file.member_type and not (job.file.member_type == "ef" and actual_mt == "pf"):
+                log.warning("[%s] Member type mismatch in %s: expected %s, got %s",
+                            job.run.model, job.file.relative_path,
+                            job.file.member_type, actual_mt)
+
             valid_time = (job.run.init_time + timedelta(hours=job.file.step)).isoformat()
             mt = MemberType(actual_mt)
 

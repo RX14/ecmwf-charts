@@ -147,6 +147,59 @@ class TestConvertToOm:
         reader.close()
 
 
+class TestGribVerification:
+    """Structural checks on GRIB member content."""
+
+    def test_warns_on_multiple_members_for_fc(self, tmp_path, caplog):
+        """FC should have exactly one member — warn if GRIB has multiple."""
+        from ecmwf_charts.ingester import _convert_to_om
+        # PF fixture has 3 members — passing it as "fc" should warn
+        _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "fc", 0)
+        assert any("Expected single member for fc" in m for m in caplog.messages)
+
+    def test_warns_on_multiple_members_for_cf(self, tmp_path, caplog):
+        from ecmwf_charts.ingester import _convert_to_om
+        _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "cf", 0)
+        assert any("Expected single member for cf" in m for m in caplog.messages)
+
+    def test_no_warning_for_correct_fc(self, tmp_path, caplog):
+        from ecmwf_charts.ingester import _convert_to_om
+        _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "fc", 0)
+        assert not any("Expected single member" in m for m in caplog.messages)
+
+    def test_no_warning_for_correct_ef(self, tmp_path, caplog):
+        from ecmwf_charts.ingester import _convert_to_om
+        _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", 0)
+        assert not any("Expected member 0" in m for m in caplog.messages)
+
+
+class TestParamVerification:
+    """Param mismatch detection in _download."""
+
+    def test_warns_on_param_mismatch(self, store, ingester, caplog):
+        """If GRIB contains different params than the source expected, warn."""
+        import shutil
+        run = make_run(store)
+        # Source expects ["2t", "2d", "nonexistent"] but GRIB only has 2t, 2d
+        source = MagicMock()
+        source.params = ["2t", "2d", "nonexistent"]
+        source.download.side_effect = lambda http, file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
+        ingester.submit(make_job(run, step=0, source=source))
+        _drain(ingester)
+        assert any("Param mismatch" in m for m in caplog.messages)
+
+    def test_no_warning_on_matching_params(self, store, ingester, caplog):
+        """No warning when GRIB params match source expectation."""
+        run = make_run(store)
+        # Default fake_source copies cf_000.grib2 which has 2t, 2d
+        source = MagicMock()
+        source.params = ["2t", "2d"]
+        source.download.side_effect = lambda http, file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
+        ingester.submit(make_job(run, step=0, source=source))
+        _drain(ingester)
+        assert not any("Param mismatch" in m for m in caplog.messages)
+
+
 class TestIdentifyGrid:
     """_identify_grid returns a grid ID for known grids, raises on unknown."""
 
