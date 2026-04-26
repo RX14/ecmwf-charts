@@ -1,10 +1,23 @@
 {
   "private": true,
+  "scripts": {
+    "build": "esbuild src/app.tsx --bundle --outdir=dist --format=esm --jsx=automatic --sourcemap --public-path=/dist/ --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.png=file",
+    "watch": "esbuild src/app.tsx --bundle --outdir=dist --format=esm --jsx=automatic --sourcemap --public-path=/dist/ --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.png=file --watch",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "echarts": "^5",
+    "leaflet": "^1",
+    "material-symbols": "^0",
+    "react": "^19",
+    "react-dom": "^19",
+    "suncalc3": "^2.0.5"
+  },
   "devDependencies": {
+    "@types/leaflet": "^1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "echarts": "^5",
-    "suncalc3": "^2.0.5",
+    "esbuild": "^0",
     "typescript": "^5"
   }
 }

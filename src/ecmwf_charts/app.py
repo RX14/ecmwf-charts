@@ -92,7 +92,7 @@ def _build_frontend():
         return
     log.info("Building frontend...")
     subprocess.run(["npm", "install"], cwd=web_dir, check=True)
-    subprocess.run(["npx", "tsc"], cwd=web_dir, check=True)
+    subprocess.run(["npm", "run", "build"], cwd=web_dir, check=True)
     log.info("Frontend built")
 
 
