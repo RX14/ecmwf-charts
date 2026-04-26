@@ -89,11 +89,17 @@ _DISPLAY_UNIT: dict[str, str] = {
 
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str, step: int,
-) -> list[tuple[str, Path]]:
+) -> tuple[str, list[tuple[str, Path]]]:
     """Read a GRIB file, convert each param to an OM file in display units.
 
-    Returns [(param, om_path), ...] for registration.
+    Returns (actual_member_type, [(param, om_path), ...]).
+    The member_type may differ from the input if remapped (e.g. ef → pf).
     """
+    # EF → PF: strip control member, treat rest as perturbed forecasts
+    skip_member_0 = member_type == "ef"
+    if member_type == "ef":
+        member_type = "pf"
+
     # {param: (scale_factor, display_unit, {member: converted_values})}
     param_members: dict[str, tuple[float, str, dict[int, np.ndarray]]] = {}
     grid_id: str | None = None
@@ -114,8 +120,8 @@ def _convert_to_om(
                     member = eccodes.codes_get(msgid, "number")
                 except eccodes.KeyValueNotFoundError:
                     member = 0
-                if member_type == "ef" and member == 0:
-                    continue  # EF member 0 = control, duplicate of FC
+                if skip_member_0 and member == 0:
+                    continue
                 add, mul = _UNIT_CONVERSIONS[units]
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
                 vals[vals == 9999.0] = np.nan
@@ -161,12 +167,12 @@ def _convert_to_om(
         om_tmp.rename(om_path)
         result.append((param, om_path))
 
-    return result
+    return member_type, result
 
 
 def _convert_ensemble_member(
     member_grib: Path, file: RemoteFile,
-) -> list[tuple[str, Path]]:
+) -> tuple[str, list[tuple[str, Path]]]:
     """After downloading one ensemble member GRIB, check if all members
     for this (step, member_type, param) are present. If so, concatenate
     them, convert to OM, register, and clean up. If not, return empty —
@@ -179,7 +185,7 @@ def _convert_ensemble_member(
     member_gribs = sorted(run_dir.glob(pattern))
 
     if not file.n_members or len(member_gribs) < file.n_members:
-        return []
+        return file.member_type, []
 
     # All members present — concatenate and convert
     concat_tmp = run_dir / f".concat_{file.member_type}_{file.step:03d}_{threading.get_ident()}.grib2"
@@ -188,14 +194,14 @@ def _convert_ensemble_member(
             for mg in member_gribs:
                 f.write(mg.read_bytes())
 
-        param_files = _convert_to_om(concat_tmp, run_dir, file.member_type, file.step)
+        actual_mt, param_files = _convert_to_om(concat_tmp, run_dir, file.member_type, file.step)
     finally:
         concat_tmp.unlink(missing_ok=True)
 
     for mg in member_gribs:
         mg.unlink(missing_ok=True)
 
-    return param_files
+    return actual_mt, param_files
 
 
 def _identify_grid(msgid) -> str:
@@ -314,15 +320,16 @@ class Ingester:
 
         if job.file.n_members:
             # Ensemble member — accumulate with siblings and reconvert
-            param_files = _convert_ensemble_member(target, job.file)
+            actual_mt, param_files = _convert_ensemble_member(target, job.file)
         else:
-            param_files = _convert_to_om(
+            actual_mt, param_files = _convert_to_om(
                 target, target.parent, job.file.member_type, job.file.step,
             )
             target.unlink()
 
         if param_files:
             valid_time = (job.run.init_time + timedelta(hours=job.file.step)).isoformat()
+            mt = MemberType(actual_mt)
 
             # Copy to analysis dir before any DB registration (crash safety)
             analysis_param_files = []
@@ -335,7 +342,7 @@ class Ingester:
                     analysis_param_files.append((param, analysis_path))
 
             self.store.register_forecasts(
-                job.run, valid_time, MemberType(job.file.member_type),
+                job.run, valid_time, mt,
                 job.file.url, param_files,
             )
             if analysis_param_files:

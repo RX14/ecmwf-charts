@@ -250,6 +250,10 @@ class EcmwfSource:
         self.member_types = member_types
         self.params = params
 
+    @property
+    def stored_member_types(self) -> list[str]:
+        return ["pf" if mt == "ef" else mt for mt in self.member_types]
+
     def _stream_for(self, hour: int) -> str:
         if isinstance(self.stream, dict):
             return self.stream[hour]
@@ -348,6 +352,10 @@ class _DwdSourceBase:
         self._endpoint = endpoint
         self.member_types = [member_type]
         self._params = params
+
+    @property
+    def stored_member_types(self) -> list[str]:
+        return self.member_types
 
     def files_for_run(
         self, init_time: datetime, steps: list[int],

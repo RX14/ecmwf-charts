@@ -157,6 +157,11 @@ class Store:
             "UPDATE forecasts SET member_type = 'an' WHERE init_time = 'analysis'"
         )
 
+        # Normalize ef → pf (IFS ensemble control already excluded at ingest)
+        self._conn.execute(
+            "UPDATE forecasts SET member_type = 'pf' WHERE member_type = 'ef'"
+        )
+
         self._conn.commit()
 
     # -- Write side (ingester) --

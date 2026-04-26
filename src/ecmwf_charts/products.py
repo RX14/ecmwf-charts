@@ -231,7 +231,7 @@ def expected_for_run(
         if run.init_time + timedelta(hours=s) >= since
         and (until is None or run.init_time + timedelta(hours=s) <= until)
     ]
-    member_types = sorted({mt for c in configs for mt in c.source.member_types})
+    member_types = sorted({mt for c in configs for mt in c.source.stored_member_types})
     return valid_times, member_types
 
 

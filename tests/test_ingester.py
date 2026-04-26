@@ -76,14 +76,14 @@ class TestConvertToOm:
 
     def test_produces_one_om_per_param(self, tmp_path):
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
         params = sorted(p for p, _ in result)
         assert params == ["2d", "2t"]
         assert all(path.exists() for _, path in result)
 
     def test_om_file_naming(self, tmp_path):
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", 6)
+        _, result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", 6)
         paths = {p: path.name for p, path in result}
         assert paths["2t"] == "2t_006_pf.om"
         assert paths["2d"] == "2d_006_pf.om"
@@ -92,7 +92,7 @@ class TestConvertToOm:
         """Regular-grid OM files should be [ny, nx, n_members]."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", 0)
+        _, result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -104,7 +104,7 @@ class TestConvertToOm:
         """OM files should contain grid ID and display unit as scalars."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("grid").read_scalar() == "ecmwf_0.25_180"
@@ -116,7 +116,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
         om_path = next(path for p, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -127,7 +127,7 @@ class TestConvertToOm:
     def test_ingests_all_params_with_known_units(self, tmp_path):
         """All params whose GRIB unit is known get ingested."""
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
+        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", 0)
         params = sorted(p for p, _ in result)
         assert params == ["2d", "2t"]
 
@@ -137,8 +137,10 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         # EF fixture has members {0, 1, 2, 3} — member 0 should be excluded
-        result = _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", 0)
+        actual_mt, result = _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", 0)
+        assert actual_mt == "pf"  # ef remapped to pf
         om_path = next(path for p, path in result if p == "2t")
+        assert "_pf.om" in om_path.name  # filename uses remapped type
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
         assert data.shape == (721, 1440, 3)  # 4 members - 1 control = 3
@@ -220,7 +222,7 @@ class TestConvertEnsembleMember:
         from ecmwf_charts.ingester import _convert_ensemble_member
         from omfiles import OmFileReader
         last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        result = _convert_ensemble_member(last_grib, file)
+        _, result = _convert_ensemble_member(last_grib, file)
         assert len(result) > 0
         om_path = next(p for param, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
@@ -233,7 +235,7 @@ class TestConvertEnsembleMember:
         """Only 2 of 3 expected members → no OM written, GRIBs kept."""
         from ecmwf_charts.ingester import _convert_ensemble_member
         last_grib, file = self._setup_member_gribs(tmp_path, [1, 2])
-        result = _convert_ensemble_member(last_grib, file)
+        _, result = _convert_ensemble_member(last_grib, file)
         assert result == []
         # No OM file written
         assert list(tmp_path.glob("*.om")) == []
@@ -256,7 +258,7 @@ class TestConvertEnsembleMember:
         # Create members for both 2t and 2d (all 3 members each)
         self._setup_member_gribs(tmp_path, [1, 2, 3], param="2d")
         last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3], param="2t")
-        result = _convert_ensemble_member(last_grib, file)
+        _, result = _convert_ensemble_member(last_grib, file)
         om_path = next(p for param, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -268,7 +270,7 @@ class TestConvertEnsembleMember:
         """The OM file should exist at the final path, no stale .tmp files."""
         from ecmwf_charts.ingester import _convert_ensemble_member
         last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        result = _convert_ensemble_member(last_grib, file)
+        _, result = _convert_ensemble_member(last_grib, file)
         om_path = next(p for _, p in result)
         assert om_path.exists()
         # No tmp files left behind

@@ -309,7 +309,7 @@ class TestExpectedForModel:
         """IFS has ifs-ens (ef) and ifs-single (fc) — both model='ifs'."""
         init = datetime(2026, 4, 10, 12)
         _, mts = expected_for_run(Run("ifs", init), since=init, until=None)
-        assert "ef" in mts
+        assert "pf" in mts
         assert "fc" in mts
 
     def test_multi_config_model_unions_valid_times(self):
