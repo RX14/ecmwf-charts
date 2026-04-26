@@ -26,7 +26,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
-ReadWritePaths=/data/services/ecmwf-charts/data /data/services/ecmwf-charts/web
+ReadWritePaths=/data/services/ecmwf-charts
 
 [Install]
 WantedBy=multi-user.target
