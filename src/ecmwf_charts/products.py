@@ -131,7 +131,7 @@ ICON_D2_SINGLE = ProductConfig(
     source=DwdSource(
         endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
     ),
-    analysis_steps=[0, 1],
+    analysis_steps=[0, 1, 2],
 )
 
 ICON_D2_ENS = ProductConfig(
