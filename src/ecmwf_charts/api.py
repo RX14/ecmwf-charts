@@ -8,6 +8,7 @@ Endpoints:
 
 import json
 import logging
+import re
 import time
 from dataclasses import asdict
 from datetime import datetime
@@ -16,6 +17,7 @@ from pathlib import Path
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route
@@ -26,6 +28,43 @@ from ecmwf_charts.reader import Reader
 from ecmwf_charts.store import Run, Store
 
 _log = logging.getLogger(__name__)
+
+
+_HASHED_ASSET = re.compile(r"-[A-Z0-9]{8}\.")
+"""esbuild content-hashed filenames like material-symbols-outlined-BJ4VKRK3.woff2."""
+
+
+class _CacheMiddleware:
+    """Set Cache-Control based on whether the asset has a content hash."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        path = scope["path"]
+
+        async def send_with_cache(message):
+            if message["type"] == "http.response.start":
+                headers = dict(message.get("headers", []))
+                if _HASHED_ASSET.search(path):
+                    cc = b"public, max-age=31536000, immutable"
+                elif path.startswith("/dist/"):
+                    cc = b"no-cache"
+                elif path == "/" or path.endswith(".html"):
+                    cc = b"no-cache"
+                else:
+                    cc = None
+                if cc:
+                    raw_headers = list(message.get("headers", []))
+                    raw_headers = [(k, v) for k, v in raw_headers if k != b"cache-control"]
+                    raw_headers.append((b"cache-control", cc))
+                    message = {**message, "headers": raw_headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_cache)
 
 
 class _AccessLogMiddleware:
@@ -150,7 +189,9 @@ def make_app(store: Store) -> Starlette:
             Mount("/", StaticFiles(directory=web_dir, html=True)),
         ],
         middleware=[
+            Middleware(GZipMiddleware, minimum_size=500),
             Middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"]),
             Middleware(_AccessLogMiddleware),
+            Middleware(_CacheMiddleware),
         ],
     )
