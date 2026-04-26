@@ -522,6 +522,7 @@ class TestIngester:
         analysis_forecasts = store.get_forecasts(analysis_run, "2t")
         assert len(analysis_forecasts) == 1
         assert analysis_forecasts[0].valid_time == "2026-04-10T12:00:00"
+        assert analysis_forecasts[0].member_type == MemberType.AN
         assert analysis_forecasts[0].file_path.exists()
         assert "analysis" in str(analysis_forecasts[0].file_path)
 

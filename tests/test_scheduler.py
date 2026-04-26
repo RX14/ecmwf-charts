@@ -375,8 +375,7 @@ class TestExpectedForModel:
         assert "2026-04-10T06:00:00" in vts
         assert "2026-04-10T09:00:00" in vts
         assert "2026-04-10T12:00:00" in vts
-        # Only fc member_type (from IFS_SINGLE which has analysis_steps)
-        assert "fc" in mts
+        assert mts == ["an"]
 
     def test_analysis_run_excludes_ensemble_member_types(self):
         """Analysis expected set only includes member types from configs with analysis_steps."""

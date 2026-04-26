@@ -341,7 +341,7 @@ class Ingester:
             if analysis_param_files:
                 analysis_run = self.store.analysis_run(job.run.model)
                 self.store.register_forecasts(
-                    analysis_run, valid_time, MemberType(job.file.member_type),
+                    analysis_run, valid_time, MemberType.AN,
                     job.file.url, analysis_param_files,
                 )
             log.info("[%s] Ingested %s (%d om files%s)", job.run.model, job.file.relative_path,

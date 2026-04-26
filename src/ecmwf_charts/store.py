@@ -33,6 +33,7 @@ class MemberType(enum.Enum):
     PF = "pf"
     EF = "ef"
     FC = "fc"
+    AN = "an"
 
 
 @dataclass(frozen=True)
@@ -149,6 +150,11 @@ class Store:
         )
         self._conn.execute(
             "DELETE FROM runs WHERE model IN ('aifs-ens', 'aifs-single')"
+        )
+
+        # Migrate analysis rows from fc → an member_type
+        self._conn.execute(
+            "UPDATE forecasts SET member_type = 'an' WHERE init_time = 'analysis'"
         )
 
         self._conn.commit()

@@ -220,8 +220,7 @@ def expected_for_run(
             vt.isoformat() for vt in all_vts
             if vt >= since and (until is None or vt <= until)
         )
-        member_types = sorted({mt for c in configs for mt in c.source.member_types if c.analysis_steps})
-        return valid_times, member_types
+        return valid_times, ["an"]
 
     # Forecast: existing logic
     hour = run.init_time.hour
