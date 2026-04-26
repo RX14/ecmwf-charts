@@ -44,6 +44,14 @@ function runIdsForSelection(runs: RunInfo[], label: string, initTime: string): s
     .map(r => r.run_id)
 }
 
+function analysisRunId(runs: RunInfo[], label: string): string | null {
+  const models = groupForLabel(label).apiModels
+  const own = runs.find(r => models.includes(r.model) && r.init_time === null)
+  if (own) return own.run_id
+  // Fall back to IFS analysis (e.g. AIFS has no own analysis)
+  return runs.find(r => r.model === 'ifs' && r.init_time === null)?.run_id ?? null
+}
+
 // --- State: pure user intent, no data ---
 
 type Shading = 'off' | 'contour' | 'kde' | 'adaptive'
@@ -297,8 +305,14 @@ function App() {
     if (!rids.length) return
     const params = paramsToFetch(state.param)
 
+    const analysisRid = analysisRunId(state.runs, model)
+
     const streamUrl = new URL(`${API}/stream`, location.origin)
     for (const rid of rids) streamUrl.searchParams.append('run', rid)
+    if (analysisRid) {
+      streamUrl.searchParams.append('run', analysisRid)
+      streamUrl.searchParams.set('since', initTime)
+    }
     for (const p of params) streamUrl.searchParams.append('param', p)
     streamUrl.searchParams.set('lat', String(state.lat))
     streamUrl.searchParams.set('lon', String(state.lon))

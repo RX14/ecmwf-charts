@@ -141,7 +141,7 @@ function precipRate(values: number[], times: number[]): number[] {
 }
 
 function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): echarts.SeriesOption[] {
-  return data.traces.map(t => {
+  return data.traces.filter(t => t.member_type !== 'an').map(t => {
     const vals = transform ? transform(t) : t.values
     return {
       type: 'line' as const,
@@ -205,6 +205,7 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
   const series: echarts.SeriesOption[] = []
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   const boldTraces = data.traces.filter(t => t.member_type === 'cf' || t.member_type === 'fc')
+  const analysisTraces = data.traces.filter(t => t.member_type === 'an')
 
   if (pfTraces.length > 1) {
     const byTime = new Map<number, number[]>()
@@ -227,6 +228,17 @@ function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
         showSymbol: false, symbol: 'none', silent: true, z: 3,
       })
     }
+  }
+
+  // Analysis line
+  for (const trace of analysisTraces) {
+    series.push({
+      type: 'line',
+      data: trace.times.map((ms, i) => [ms, trace.values[i]]),
+      lineStyle: { width: 2, color: 'rgba(0, 0, 0, 0.7)' },
+      itemStyle: { color: 'transparent' },
+      showSymbol: false, silent: true, z: 4,
+    })
   }
 
   // CF / FC lines
@@ -663,7 +675,7 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
 
   const pairs: { temp: Trace; dew: Trace; weight: number }[] = []
   for (const t of tempData.traces) {
-    if (t.member_type === '_anchor') continue
+    if (t.member_type === '_anchor' || t.member_type === 'an') continue
     const key = `${t.run_id}:${t.member_type}:${t.member}`
     const d = dewMap.get(key)
     if (!d) continue
@@ -754,15 +766,32 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
 
   ctx.putImageData(img, dataLeft, gridY)
 
-  // Draw FC as two black lines (2t and 2d) on top of density
+  const toY = (v: number) => gridY + (yMax - v) / (yMax - yMin) * gridH
+
+  // Draw FC as two thin lines (2t and 2d) on top of density
   const fcPairs = pairs.filter(p => p.temp.member_type === 'fc')
   for (const { temp, dew } of fcPairs) {
-    const toY = (v: number) => gridY + (yMax - v) / (yMax - yMin) * gridH
-
-    for (const { trace } of [{ trace: temp }, { trace: dew }]) {
+    for (const trace of [temp, dew]) {
       ctx.beginPath()
       ctx.strokeStyle = 'rgba(0, 0, 0, 0.2)'
       ctx.lineWidth = 0.5
+      let started = false
+      for (let i = 0; i < trace.times.length; i++) {
+        const x = chart.convertToPixel('grid', [trace.times[i], 0])[0]
+        const y = toY(trace.values[i])
+        if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
+      }
+      ctx.stroke()
+    }
+  }
+
+  // Draw analysis as bold black lines (2t and 2d)
+  for (const src of [tempData, dewData]) {
+    const anTraces = src.traces.filter(t => t.member_type === 'an')
+    for (const trace of anTraces) {
+      ctx.beginPath()
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)'
+      ctx.lineWidth = 2
       let started = false
       for (let i = 0; i < trace.times.length; i++) {
         const x = chart.convertToPixel('grid', [trace.times[i], 0])[0]
@@ -777,12 +806,35 @@ function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allD
   console.log(`Meteogram: ${(t1 - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
+
+/** Merge analysis into a member trace. Analysis values replace member values
+ *  where analysis has coverage. Member values kept outside analysis range. */
+function mergeAnalysis(member: Trace, analysis: Trace): Trace {
+  const anStart = analysis.times[0], anEnd = analysis.times[analysis.times.length - 1]
+  const times: number[] = []
+  const values: number[] = []
+
+  for (let i = 0; i < analysis.times.length; i++) {
+    times.push(analysis.times[i])
+    values.push(analysis.values[i])
+  }
+  for (let i = 0; i < member.times.length; i++) {
+    if (member.times[i] >= anStart && member.times[i] <= anEnd) continue
+    times.push(member.times[i])
+    values.push(member.values[i])
+  }
+
+  const idx = times.map((_, i) => i).sort((a, b) => times[a] - times[b])
+  return { ...member, times: idx.map(i => times[i]), values: idx.map(i => values[i]) }
+}
+
 function renderMemberStrip(
   canvas: HTMLCanvasElement, chart: echarts.ECharts,
   traces: Trace[],
   xMinData: number, xMaxData: number, dataLeft: number, dataW: number,
   scale: [number, number, number, number][],
   stepwise = false,
+  analysisTrace?: Trace,
 ) {
   if (!traces.length) return
 
@@ -791,7 +843,7 @@ function renderMemberStrip(
 
   // Separate FC (top, 4px) from ensemble members (1px each)
   const fcTraces = traces.filter(t => t.member_type === 'fc')
-  const ensTraces = traces.filter(t => t.member_type !== 'fc')
+  const ensTraces = traces.filter(t => t.member_type !== 'fc' && t.member_type !== 'an')
 
   const FC_CSS_PX = 4
   const ENS_CSS_PX = ensTraces.length < 25 ? 2 : 1
@@ -843,7 +895,8 @@ function renderMemberStrip(
   const ordered: { trace: Trace; yStart: number; rows: number }[] = []
   let yOff = 0
   for (const { trace, rows } of allSorted) {
-    ordered.push({ trace, yStart: yOff, rows })
+    const merged = analysisTrace ? mergeAnalysis(trace, analysisTrace) : trace
+    ordered.push({ trace: merged, yStart: yOff, rows })
     yOff += rows
   }
 
@@ -1186,7 +1239,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     let windStripH = 0, precipStripH = 0, cloudStripH = 0
     if (isMeteogram) {
       const stripH = (traces: Trace[]) => {
-        const real = traces.filter(t => t.member_type !== '_anchor')
+        const real = traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
         const fcN = real.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
         const ensN = real.filter(t => t.member_type !== 'fc' && t.member_type !== 'cf').length
         return (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
@@ -1343,27 +1396,32 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         if (windStripRef.current && windRect && allData['10u'] && allData['10v']) {
           windStripRef.current.style.top = `${windRect.y}px`
           const windSpeed = deriveWindSpeed(allData, 'km/h')
+          const windAn = windSpeed.traces.find(t => t.member_type === 'an')
           renderMemberStrip(windStripRef.current, chartRef.current,
-            windSpeed.traces.filter(t => t.member_type !== '_anchor'), mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE)
+            windSpeed.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an'), mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE, false, windAn)
         }
 
         // Precip strip — positioned at grid 2
         const precipRect = getGridRect(2)
         if (precipStripRef.current && precipRect && allData['tp']) {
           precipStripRef.current.style.top = `${precipRect.y}px`
-          const precipTraces = allData['tp'].traces
-            .filter(t => t.member_type !== '_anchor')
+          const tpTraces = allData['tp'].traces
+          const precipAn = tpTraces.find(t => t.member_type === 'an')
+          const precipAnRate = precipAn ? { ...precipAn, values: precipRate(precipAn.values, precipAn.times) } : undefined
+          const precipTraces = tpTraces
+            .filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
             .map(t => ({ ...t, values: precipRate(t.values, t.times) }))
           renderMemberStrip(precipStripRef.current, chartRef.current,
-            precipTraces, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true)
+            precipTraces, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true, precipAnRate)
         }
 
         // Cloud cover strip — positioned at grid 3
         const cloudRect = getGridRect(3)
         if (cloudStripRef.current && cloudRect && allData['tcc']) {
           cloudStripRef.current.style.top = `${cloudRect.y}px`
+          const tccAn = allData['tcc'].traces.find(t => t.member_type === 'an')
           renderMemberStrip(cloudStripRef.current, chartRef.current,
-            allData['tcc'].traces.filter(t => t.member_type !== '_anchor'), mXMin, mXMax, mDataLeft, mDataW, CLOUD_SCALE)
+            allData['tcc'].traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an'), mXMin, mXMax, mDataLeft, mDataW, CLOUD_SCALE, false, tccAn)
         }
       }
     } else {
