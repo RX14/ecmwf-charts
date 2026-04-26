@@ -15,6 +15,7 @@ and error handling, then runs the universal convert + register pipeline.
 import logging
 import queue
 import re
+import shutil
 import threading
 import time
 from datetime import timedelta
@@ -322,11 +323,29 @@ class Ingester:
 
         if param_files:
             valid_time = (job.run.init_time + timedelta(hours=job.file.step)).isoformat()
+
+            # Copy to analysis dir before any DB registration (crash safety)
+            analysis_param_files = []
+            if job.file.analysis:
+                analysis_dir = self.store.data_dir / job.run.model / "analysis"
+                analysis_dir.mkdir(parents=True, exist_ok=True)
+                for param, om_path in param_files:
+                    analysis_path = analysis_dir / f"{valid_time}_{param}.om"
+                    shutil.copyfile(om_path, analysis_path)
+                    analysis_param_files.append((param, analysis_path))
+
             self.store.register_forecasts(
                 job.run, valid_time, MemberType(job.file.member_type),
                 job.file.url, param_files,
             )
-            log.info("[%s] Ingested %s (%d om files)", job.run.model, job.file.relative_path, len(param_files))
+            if analysis_param_files:
+                analysis_run = self.store.analysis_run(job.run.model)
+                self.store.register_forecasts(
+                    analysis_run, valid_time, MemberType(job.file.member_type),
+                    job.file.url, analysis_param_files,
+                )
+            log.info("[%s] Ingested %s (%d om files%s)", job.run.model, job.file.relative_path,
+                     len(param_files), " +analysis" if analysis_param_files else "")
 
 
 def _target_path(data_dir: Path, run: Run, file: RemoteFile) -> Path:

@@ -23,12 +23,13 @@ def make_run(store, model="aifs", hour=12):
     return store.create_run(model, datetime(2026, 4, 10, hour))
 
 
-def make_file(step=24, member_type="cf"):
+def make_file(step=24, member_type="cf", analysis=False):
     return RemoteFile(
         url=f"http://fake/{member_type}_{step:03d}.grib2",
         relative_path=f"{member_type}_{step:03d}.grib2",
         step=step,
         member_type=member_type,
+        analysis=analysis,
     )
 
 
@@ -42,10 +43,10 @@ def fake_source(side_effect=None):
     return source
 
 
-def make_job(run, step=24, member_type="cf", source=None):
+def make_job(run, step=24, member_type="cf", source=None, analysis=False):
     return DownloadJob(
         run=run,
-        file=make_file(step, member_type),
+        file=make_file(step, member_type, analysis=analysis),
         source=source or fake_source(),
     )
 
@@ -503,3 +504,33 @@ class TestIngester:
         forecasts = store.get_forecasts(run, "2t")
         assert len(forecasts) == 1
         assert forecasts[0].file_path.exists()
+
+    def test_analysis_flag_copies_to_analysis_dir(self, store, ingester):
+        """When analysis=True, OM files are copied to the analysis dir
+        and registered under the analysis run."""
+        run = make_run(store)
+
+        ingester.submit(make_job(run, step=0, analysis=True))
+        _drain(ingester)
+
+        # Forecast row registered as normal
+        forecasts = store.get_forecasts(run, "2t")
+        assert len(forecasts) == 1
+
+        # Analysis row also registered
+        analysis_run = store.analysis_run("aifs")
+        analysis_forecasts = store.get_forecasts(analysis_run, "2t")
+        assert len(analysis_forecasts) == 1
+        assert analysis_forecasts[0].valid_time == "2026-04-10T12:00:00"
+        assert analysis_forecasts[0].file_path.exists()
+        assert "analysis" in str(analysis_forecasts[0].file_path)
+
+    def test_analysis_false_does_not_copy(self, store, ingester):
+        """When analysis=False (default), no analysis row is created."""
+        run = make_run(store)
+
+        ingester.submit(make_job(run, step=0, analysis=False))
+        _drain(ingester)
+
+        analysis_run = store.analysis_run("aifs")
+        assert store.get_forecasts(analysis_run, "2t") == []

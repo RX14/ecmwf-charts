@@ -43,6 +43,7 @@ class RemoteFile:
     member_type: str
     member: int | None = None   # ensemble member number (1-based), None for det
     n_members: int | None = None  # expected total members, None for det
+    analysis: bool = False        # copy to analysis dir on ingest
 
 
 # -- ECMWF internals --

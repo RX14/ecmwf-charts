@@ -27,6 +27,7 @@ class ProductConfig:
     detect_interval_seconds: int          # max polling interval during detect phase
     chase_file_timeout_seconds: int       # per-file polling budget in _chase before backburning
     source: Any   # has .files_for_run(init_time, steps) and .download(http, file, target)
+    analysis_steps: list[int] = ()  # steps to store as analysis (empty = no analysis)
 
     def steps_for(self, hour: int) -> list[int]:
         if isinstance(self.steps, dict):
@@ -95,6 +96,7 @@ IFS_SINGLE = ProductConfig(
         model="ifs", stream={0: "oper", 6: "scda", 12: "oper", 18: "scda"},
         member_types=["fc"], params=_ECMWF_PARAMS,
     ),
+    analysis_steps=[0, 3],
 )
 
 AIFS_SINGLE = ProductConfig(
@@ -129,6 +131,7 @@ ICON_D2_SINGLE = ProductConfig(
     source=DwdSource(
         endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
     ),
+    analysis_steps=[0, 1],
 )
 
 ICON_D2_ENS = ProductConfig(
@@ -158,6 +161,7 @@ ICON_D2_RUC = ProductConfig(
     source=DwdV1Source(
         endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
     ),
+    analysis_steps=[0],
 )
 
 ICON_D2_RUC_EPS = ProductConfig(
@@ -192,10 +196,34 @@ def expected_for_run(
 ) -> tuple[list[str], list[str]]:
     """Union of (valid_times, member_types) across all configs for a run.
 
+    For forecast runs: valid_times from init_time + config steps.
+    For analysis runs (init_time=None): valid_times from all run_hours × analysis_steps.
     Only valid times within [since, until] are included.
-    If until is None, no upper bound.
     """
     configs = configs_for_model(run.model)
+
+    if run.init_time is None:
+        # Analysis: enumerate all run_hour × analysis_step combinations
+        all_vts: set[datetime] = set()
+        for c in configs:
+            if not c.analysis_steps:
+                continue
+            day = since.replace(hour=0, minute=0, second=0, microsecond=0)
+            end = until or datetime.now()
+            while day <= end:
+                for h in c.run_hours:
+                    init = day.replace(hour=h)
+                    for s in c.analysis_steps:
+                        all_vts.add(init + timedelta(hours=s))
+                day += timedelta(days=1)
+        valid_times = sorted(
+            vt.isoformat() for vt in all_vts
+            if vt >= since and (until is None or vt <= until)
+        )
+        member_types = sorted({mt for c in configs for mt in c.source.member_types if c.analysis_steps})
+        return valid_times, member_types
+
+    # Forecast: existing logic
     hour = run.init_time.hour
     all_steps = sorted({s for c in configs for s in c.steps_for(hour)})
     valid_times = [

@@ -361,6 +361,33 @@ class TestExpectedForModel:
         vts, _ = expected_for_run(Run("aifs", init), since=init, until=None)
         assert vts[0] == init.isoformat()
 
+    def test_analysis_run_enumerates_run_hours(self):
+        """Analysis run produces valid_times from run_hours × analysis_steps."""
+        since = datetime(2026, 4, 10, 0)
+        until = datetime(2026, 4, 10, 12)
+        vts, mts = expected_for_run(Run("ifs", None), since=since, until=until)
+        # IFS_SINGLE has analysis_steps=[0, 3], run_hours=[0, 6, 12, 18]
+        # In [00:00, 12:00]: init 00z steps 0,3 → 00:00, 03:00
+        #                    init 06z steps 0,3 → 06:00, 09:00
+        #                    init 12z step 0    → 12:00
+        assert "2026-04-10T00:00:00" in vts
+        assert "2026-04-10T03:00:00" in vts
+        assert "2026-04-10T06:00:00" in vts
+        assert "2026-04-10T09:00:00" in vts
+        assert "2026-04-10T12:00:00" in vts
+        # Only fc member_type (from IFS_SINGLE which has analysis_steps)
+        assert "fc" in mts
+
+    def test_analysis_run_excludes_ensemble_member_types(self):
+        """Analysis expected set only includes member types from configs with analysis_steps."""
+        vts, mts = expected_for_run(
+            Run("ifs", None),
+            since=datetime(2026, 4, 10, 0),
+            until=datetime(2026, 4, 10, 1),
+        )
+        # IFS_ENS has no analysis_steps, so ef should not appear
+        assert "ef" not in mts
+
     def test_configs_for_model(self):
         assert len(configs_for_model("ifs")) == 2
         assert len(configs_for_model("aifs")) == 2

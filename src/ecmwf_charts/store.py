@@ -164,6 +164,16 @@ class Store:
         self._conn.commit()
         return run
 
+    def analysis_run(self, model: str) -> Run:
+        """Get or create the analysis run for a model."""
+        run = Run(model=model, init_time=None)
+        self._conn.execute(
+            "INSERT OR IGNORE INTO runs (model, init_time) VALUES (?, ?)",
+            run._key,
+        )
+        self._conn.commit()
+        return run
+
     def register_forecasts(
         self,
         run: Run,
@@ -185,7 +195,7 @@ class Store:
 
     def delete_runs_before(self, cutoff: datetime):
         rows = self._conn.execute(
-            "SELECT model, init_time FROM runs WHERE init_time < ?",
+            "SELECT model, init_time FROM runs WHERE init_time != 'analysis' AND init_time < ?",
             (cutoff.isoformat(),),
         ).fetchall()
         for row in rows:

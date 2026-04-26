@@ -128,6 +128,23 @@ class TestRetention:
         assert not om_path.exists()
         assert not old_run_dir.exists()
 
+    def test_preserves_analysis_runs(self, store):
+        """Analysis rows must never be deleted by retention."""
+        analysis_run = store.analysis_run("aifs")
+        analysis_dir = store.data_dir / "aifs" / "analysis"
+        analysis_dir.mkdir(parents=True)
+        om_path = analysis_dir / "2026-04-08T00:00:00_2t.om"
+        om_path.write_bytes(b"fake om")
+        store.register_forecasts(
+            analysis_run, "2026-04-08T00:00:00", MemberType.FC, "https://test/fc_000",
+            [("2t", om_path)],
+        )
+
+        store.delete_runs_before(datetime(2026, 4, 30, 0))
+
+        assert om_path.exists()
+        assert len(store.get_forecasts(analysis_run, "2t")) == 1
+
     def test_keeps_recent_runs(self, store):
         make_run(store)
         store.delete_runs_before(datetime(2026, 4, 9, 0))

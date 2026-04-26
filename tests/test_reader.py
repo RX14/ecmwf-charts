@@ -685,3 +685,13 @@ class TestStream:
         assert VALID_TIMES[1] in vts
         assert VALID_TIMES[2] not in vts
 
+    @pytest.mark.asyncio
+    async def test_analysis_run_without_since_raises(self, tmp_path):
+        """Analysis runs require a since parameter — without it, ValueError."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        analysis_run = store.analysis_run("aifs")
+        reader = Reader(store)
+        with pytest.raises(ValueError, match="requires since"):
+            await reader.stream(["2t"], LAT, LON, [analysis_run])
+        store.close()
+

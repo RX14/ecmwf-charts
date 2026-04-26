@@ -318,6 +318,8 @@ class Reader:
             if default_grid not in nearest_cache:
                 nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
             _, actual_lat, actual_lon = nearest_cache[default_grid]
+            if run.init_time is None and since is None:
+                raise ValueError(f"Analysis run {run.id} requires since parameter")
             run_since = since or run.init_time
             valid_times, member_types = expected_for_run(
                 run, since=run_since, until=until,
