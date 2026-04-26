@@ -6,6 +6,7 @@
     "check": "tsc --noEmit"
   },
   "dependencies": {
+    "downshift": "^9.3.2",
     "echarts": "^5",
     "leaflet": "^1",
     "material-symbols": "^0",

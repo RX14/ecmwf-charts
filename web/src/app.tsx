@@ -8,6 +8,7 @@ import markerShadow from 'leaflet/dist/images/marker-shadow.png'
 
 L.Icon.Default.mergeOptions({ iconUrl: markerIcon, iconRetinaUrl: markerIcon2x, shadowUrl: markerShadow })
 import 'material-symbols/outlined.css'
+import { Dropdown } from './dropdown.js'
 import { Chart, DensityScale } from './chart.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS } from './types.js'
 import type { WindUnit, PrecipMode } from './types.js'
@@ -453,14 +454,14 @@ function App() {
         ) : <span />}
 
         <div className="header-title">
-          <select
-            className="label-select"
+          <Dropdown
             value={state.model}
-            style={{ color: MODEL_COLORS[state.model] ?? '#222', fontWeight: 700 }}
-            onChange={e => dispatch({ type: 'SELECT_MODEL', model: e.target.value })}
-          >
-            {MODELS.map(g => <option key={g.label} value={g.label}>{g.label}</option>)}
-          </select>
+            options={MODELS.map(g => ({ value: g.label, label: g.label, color: MODEL_COLORS[g.label] }))}
+            onSelect={(model, ctrl) => {
+              if (ctrl) dispatch({ type: 'PIN' })
+              dispatch({ type: 'SELECT_MODEL', model })
+            }}
+          />
           <span className="sep">·</span>
           <LocationPicker
             lat={state.lat} lon={state.lon}
@@ -493,13 +494,15 @@ function App() {
           <DensityScale />
         ) : <span />}
         <div className="footer-center">
-          <select
-            className="label-select"
+          <Dropdown
             value={state.initTime}
-            onChange={e => dispatch({ type: 'SELECT_INIT_TIME', initTime: e.target.value })}
-          >
-            {initTimes.map(t => <option key={t} value={t}>{formatTime(t)}</option>)}
-          </select>
+            options={initTimes.map(t => ({ value: t, label: formatTime(t) }))}
+            onSelect={(initTime, ctrl) => {
+              if (ctrl) dispatch({ type: 'PIN' })
+              dispatch({ type: 'SELECT_INIT_TIME', initTime })
+            }}
+            dropUp
+          />
           <button className="label-btn" onClick={refreshRuns} title="Refresh run list">
             <span className="material-symbols-outlined" style={{ fontSize: 18 }}>refresh</span>
           </button>
