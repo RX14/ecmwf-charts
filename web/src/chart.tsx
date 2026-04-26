@@ -1,6 +1,16 @@
 import { useRef, useEffect, useState } from 'react'
-import * as echarts from 'echarts'
+import { init, use } from 'echarts/core'
+import type { ComposeOption, ECharts } from 'echarts/core'
+import { LineChart } from 'echarts/charts'
+import type { LineSeriesOption } from 'echarts/charts'
+import { GridComponent, TooltipComponent, MarkAreaComponent } from 'echarts/components'
+import type { GridComponentOption, TooltipComponentOption, MarkAreaComponentOption } from 'echarts/components'
+import { CanvasRenderer } from 'echarts/renderers'
 import SunCalc from 'suncalc3'
+
+use([LineChart, GridComponent, TooltipComponent, MarkAreaComponent, CanvasRenderer])
+
+type ECOption = ComposeOption<LineSeriesOption | GridComponentOption | TooltipComponentOption | MarkAreaComponentOption>
 import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode } from './types.js'
 import { WIND_UNITS } from './types.js'
 
@@ -140,7 +150,7 @@ function precipRate(values: number[], times: number[]): number[] {
   })
 }
 
-function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): echarts.SeriesOption[] {
+function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): LineSeriesOption[] {
   return data.traces.filter(t => t.member_type !== 'an').map(t => {
     const vals = transform ? transform(t) : t.values
     return {
@@ -201,8 +211,8 @@ function ensembleStats(traces: Trace[], axisTime: number): { p10: number; p50: n
   return { p10, p50, p90 }
 }
 
-function buildPlumeSeries(data: ParamData): echarts.SeriesOption[] {
-  const series: echarts.SeriesOption[] = []
+function buildPlumeSeries(data: ParamData): LineSeriesOption[] {
+  const series: LineSeriesOption[] = []
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   const boldTraces = data.traces.filter(t => t.member_type === 'cf' || t.member_type === 'fc')
   const analysisTraces = data.traces.filter(t => t.member_type === 'an')
@@ -322,7 +332,7 @@ function normalCDF(x: number): number {
   return x > 0 ? 1 - p : p
 }
 
-function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData) {
   const t0 = performance.now()
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
@@ -416,7 +426,7 @@ function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: echarts.ECharts
   console.log(`Adaptive contour: ${(performance.now() - t0).toFixed(0)}ms (${nX} steps)`)
 }
 
-function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+function renderDensity(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData) {
   const t0 = performance.now()
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
@@ -552,7 +562,7 @@ function renderDensity(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
   console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nTimes} steps → ${nXPixels}x${nYBins} pixels)`)
 }
 
-function renderContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData) {
+function renderContour(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData) {
   const t0 = performance.now()
   const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
   if (pfTraces.length < 2) return
@@ -652,7 +662,7 @@ function renderContour(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: 
 function buildMeteogramSeries(
   allData: Record<string, ParamData>,
   compareAllData: Record<string, ParamData> | null,
-): echarts.SeriesOption[] {
+): LineSeriesOption[] {
   const datasets: ParamData[] = []
   for (const key of ['2t', '2d']) {
     if (allData[key]) datasets.push(allData[key])
@@ -661,7 +671,7 @@ function buildMeteogramSeries(
   return datasets.flatMap(d => invisibleSeries(d))
 }
 
-function renderMeteogram(canvas: HTMLCanvasElement, chart: echarts.ECharts, allData: Record<string, ParamData>) {
+function renderMeteogram(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>) {
   const t0 = performance.now()
   const tempData = allData['2t']
   const dewData = allData['2d']
@@ -829,7 +839,7 @@ function mergeAnalysis(member: Trace, analysis: Trace): Trace {
 }
 
 function renderMemberStrip(
-  canvas: HTMLCanvasElement, chart: echarts.ECharts,
+  canvas: HTMLCanvasElement, chart: ECharts,
   traces: Trace[],
   xMinData: number, xMaxData: number, dataLeft: number, dataW: number,
   scale: [number, number, number, number][],
@@ -929,7 +939,7 @@ function renderMemberStrip(
   ctx.putImageData(img, Math.round(dataLeft * dpr), 0)
 }
 
-function renderPrecip(canvas: HTMLCanvasElement, chart: echarts.ECharts, data: ParamData, mode: PrecipMode) {
+function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData, mode: PrecipMode) {
   const t0 = performance.now()
   if (!data.traces.length) return
 
@@ -1045,7 +1055,7 @@ function deriveWindSpeed(allData: Record<string, ParamData>, windUnit: WindUnit)
   return { param: 'wind_speed', unit: windUnit, lat: uData.lat, lon: uData.lon, traces }
 }
 
-function renderWindRoses(canvas: HTMLCanvasElement, chart: echarts.ECharts, allData: Record<string, ParamData>) {
+function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>) {
   const uData = allData['10u'], vData = allData['10v']
   if (!uData || !vData) return
 
@@ -1156,12 +1166,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
   const windStripRef = useRef<HTMLCanvasElement>(null)
   const precipStripRef = useRef<HTMLCanvasElement>(null)
   const cloudStripRef = useRef<HTMLCanvasElement>(null)
-  const chartRef = useRef<echarts.ECharts | null>(null)
+  const chartRef = useRef<ECharts | null>(null)
   const [resizeKey, setResizeKey] = useState(0)
 
   useEffect(() => {
     if (!containerRef.current) return
-    const chart = echarts.init(containerRef.current)
+    const chart = init(containerRef.current)
     chart.group = 'ecmwf'
     chartRef.current = chart
 
@@ -1203,7 +1213,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     }
     const nights = nightBands(xMin, xMax)
 
-    const series: echarts.SeriesOption[] = isMeteogram
+    const series: LineSeriesOption[] = isMeteogram
       ? buildMeteogramSeries(allData, compareAllData)
       : isPrecip
       ? invisibleSeries(chartData, precipTransform)
@@ -1227,11 +1237,11 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         itemStyle: { color: 'rgba(0, 0, 50, 0.05)' },
         data: nights.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
       }
-      series.push({ type: 'line', data: [], markArea: nightMarkArea } as echarts.SeriesOption)
+      series.push({ type: 'line', data: [], markArea: nightMarkArea } as LineSeriesOption)
       if (isMeteogram) {
-        series.push({ type: 'line', data: [], xAxisIndex: 1, yAxisIndex: 1, markArea: nightMarkArea } as echarts.SeriesOption)
-        series.push({ type: 'line', data: [], xAxisIndex: 2, yAxisIndex: 2, markArea: nightMarkArea } as echarts.SeriesOption)
-        series.push({ type: 'line', data: [], xAxisIndex: 3, yAxisIndex: 3, markArea: nightMarkArea } as echarts.SeriesOption)
+        series.push({ type: 'line', data: [], xAxisIndex: 1, yAxisIndex: 1, markArea: nightMarkArea } as LineSeriesOption)
+        series.push({ type: 'line', data: [], xAxisIndex: 2, yAxisIndex: 2, markArea: nightMarkArea } as LineSeriesOption)
+        series.push({ type: 'line', data: [], xAxisIndex: 3, yAxisIndex: 3, markArea: nightMarkArea } as LineSeriesOption)
       }
     }
 

@@ -1,7 +1,7 @@
 {
   "private": true,
   "scripts": {
-    "build": "esbuild src/app.tsx --bundle --outdir=dist --format=esm --jsx=automatic --sourcemap --public-path=/dist/ --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.png=file",
+    "build": "esbuild src/app.tsx --bundle --outdir=dist --format=esm --jsx=automatic --sourcemap --public-path=/dist/ --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.png=file --define:process.env.NODE_ENV=\\\"production\\\" --minify",
     "watch": "esbuild src/app.tsx --bundle --outdir=dist --format=esm --jsx=automatic --sourcemap --public-path=/dist/ --loader:.woff2=file --loader:.woff=file --loader:.ttf=file --loader:.png=file --watch",
     "check": "tsc --noEmit"
   },
