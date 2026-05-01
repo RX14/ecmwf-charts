@@ -82,7 +82,9 @@ _UNSTRUCTURED_GRIDS: dict[str, str] = {
     "c6b12daa91ad64045b26c1b6452a2a20": "icon-d2",
 }
 
-# Fallback for old OM files without a grid scalar
+# Initial grid for nearest() lookup before any OM file is opened — the
+# stream needs to know which grid each model uses to bounds-check the query
+# point ahead of data arrival.
 _MODEL_DEFAULT_GRID: dict[str, str] = {
     "ifs":          "ecmwf_0.25_180",
     "aifs":         "ecmwf_0.25_180",
@@ -243,26 +245,15 @@ class StreamResult:
         self._stop_event.set()
 
 
-def _om_grid_and_data(reader: OmFileReader, model: str, param: str) -> tuple[str, OmFileReader]:
+def _om_grid_and_data(reader: OmFileReader, param: str) -> tuple[str, OmFileReader]:
     """Extract grid ID and data variable from an OM file.
 
-    New files have a root group with 'grid' scalar and 'data' array children.
-    Old files have the data array as root — fall back to model default grid.
-
-    For new-format files the param's display unit must be in PARAM_UNITS and
-    must match the file's unit scalar, or this raises. Strict-by-design so
-    that ingester/reader unit drift is loud rather than silent.
+    OM files have a root group with 'grid' and 'unit' scalars and a 'data'
+    array child. The param's display unit must be in PARAM_UNITS and must
+    match the file's unit scalar — strict-by-design so that ingester/reader
+    unit drift is loud rather than silent.
     """
-    try:
-        grid_var = reader.get_child_by_name("grid")
-    except ValueError:
-        # Old format: no grid metadata. Fall back to model default; values
-        # are taken from the root array. No unit validation possible.
-        if model not in _MODEL_DEFAULT_GRID:
-            raise ValueError(f"No grid metadata and no default for model {model}")
-        return _MODEL_DEFAULT_GRID[model], reader
-
-    grid_id = grid_var.read_scalar()
+    grid_id = reader.get_child_by_name("grid").read_scalar()
     data_var = reader.get_child_by_name("data")
     om_unit = reader.get_child_by_name("unit").read_scalar()
     if param not in PARAM_UNITS:
@@ -430,7 +421,7 @@ class Reader:
                             found_new = True
                             continue
                         reader = OmFileReader(str(fc.file_path))
-                        grid_id, data_var = _om_grid_and_data(reader, run.model, param)
+                        grid_id, data_var = _om_grid_and_data(reader, param)
                         if grid_id not in nearest_cache:
                             nearest_cache[grid_id] = self._resolve_grid(grid_id).nearest(lat, lon)
                         point_slices = nearest_cache[grid_id][0]

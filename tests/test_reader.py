@@ -221,16 +221,17 @@ class TestOmGridAndData:
     def test_reads_grid_from_new_format(self):
         from ecmwf_charts.reader import _om_grid_and_data
         reader = OmFileReader(str(OM_FIXTURE_DIR / "cf_2t_000.om"))
-        grid_id, data_var = _om_grid_and_data(reader, "aifs", param="2t")
+        grid_id, data_var = _om_grid_and_data(reader, param="2t")
         assert grid_id == "ecmwf_0.25_180"
         assert data_var.shape == (721, 1440, 1)
         reader.close()
 
-    def test_falls_back_on_old_format(self, tmp_path):
-        """Old OM files without grid scalar fall back to model default."""
+    def test_old_format_raises(self, tmp_path):
+        """OM files without grid+unit scalars are no longer accepted — the
+        current ingester always writes the new group format, so a missing
+        scalar means corruption rather than a legacy file to fall back on."""
         from ecmwf_charts.reader import _om_grid_and_data
         from omfiles import OmFileWriter
-        # Write old-style OM file (bare array, no group)
         arr = np.zeros((3, 3, 1), dtype=np.float32)
         om_path = tmp_path / "old.om"
         writer = OmFileWriter(str(om_path))
@@ -239,9 +240,8 @@ class TestOmGridAndData:
         writer.close(child)
 
         reader = OmFileReader(str(om_path))
-        grid_id, data_var = _om_grid_and_data(reader, "aifs", param="2t")
-        assert grid_id == "ecmwf_0.25_180"  # model default
-        assert data_var.shape == (3, 3, 1)  # root is the data
+        with pytest.raises(ValueError):
+            _om_grid_and_data(reader, param="2t")
         reader.close()
 
     def test_unknown_param_raises_in_strict_validation(self):
@@ -251,7 +251,7 @@ class TestOmGridAndData:
         from ecmwf_charts.reader import _om_grid_and_data
         reader = OmFileReader(str(OM_FIXTURE_DIR / "cf_2t_000.om"))
         with pytest.raises(ValueError, match="PARAM_UNITS"):
-            _om_grid_and_data(reader, "aifs", param="newparam")
+            _om_grid_and_data(reader, param="newparam")
         reader.close()
 
     def test_unit_mismatch_raises_for_arome_native_param(self, tmp_path):
@@ -273,7 +273,7 @@ class TestOmGridAndData:
 
         reader = OmFileReader(str(om_path))
         with pytest.raises(ValueError, match="[Uu]nit"):
-            _om_grid_and_data(reader, "arome-france", param="sp")
+            _om_grid_and_data(reader, param="sp")
         reader.close()
 
 
@@ -416,24 +416,27 @@ class TestOmReaderPath:
         assert abs(result.lon - 13.5) < 0.25
 
     @pytest.mark.asyncio
-    async def test_reads_old_sparse_member_layout(self, tmp_path):
-        """Old PF files have a phantom NaN at member index 0. Reader must
-        skip it and still return the real members."""
+    async def test_reads_sparse_member_layout(self, tmp_path):
+        """PF files have a phantom NaN at member index 0 (the control member
+        was stripped at ingest from the ef→pf remap). Reader must skip the
+        NaN slot and still return the real members."""
         from omfiles import OmFileWriter
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = store.create_run("aifs", datetime(2026, 4, 10, 12))
 
-        # Build an old-layout OM file: shape [nj, ni, 4] with index 0 = NaN
         NJ, NI = 721, 1440
         arr = np.full((NJ, NI, 4), np.nan, dtype=np.float32)
         for m in [1, 2, 3]:
-            arr[:, :, m] = float(m) * 1.0  # distinct values per member
+            arr[:, :, m] = float(m) * 1.0
         om_path = tmp_path / "2t_000_pf.om"
         writer = OmFileWriter(str(om_path))
-        child = writer.write_array(arr, chunks=[8, 8, 4],
-                                   scale_factor=20.0, add_offset=0.0,
-                                   compression="pfor_delta_2d", name="data")
-        writer.close(child)
+        data_var = writer.write_array(arr, chunks=[8, 8, 4],
+                                      scale_factor=20.0, add_offset=0.0,
+                                      compression="pfor_delta_2d", name="data")
+        grid_var = writer.write_scalar("ecmwf_0.25_180", name="grid")
+        unit_var = writer.write_scalar("°C", name="unit")
+        root = writer.write_group("root", children=[data_var, grid_var, unit_var])
+        writer.close(root)
         store.register_forecasts(run, VALID_TIMES[0], MemberType.PF, "https://test/pf_000",
                                  [("2t", om_path)])
 
