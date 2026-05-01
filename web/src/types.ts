@@ -38,6 +38,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'IFS', apiModels: ['ifs'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
+  { label: 'AROME', apiModels: ['arome-france'] },
 ]
 
 export type PrecipMode = 'rate' | 'accumulated'
@@ -54,6 +55,7 @@ export const MODEL_COLORS: Record<string, string> = {
   IFS: '#d97706',
   'ICON-D2': '#059669',
   'ICON-D2-RUC': '#7c3aed',
+  AROME: '#e11d48',
 }
 
 export const PARAMS: ParamConfig[] = [

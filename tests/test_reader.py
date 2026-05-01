@@ -51,6 +51,20 @@ class TestUnstructuredGrid:
         assert abs(lat - 52.52) < 0.05
         assert abs(lon - 13.40) < 0.05
 
+    def test_nearest_raises_for_off_mesh_point(self):
+        """The icosahedral mesh has curved edges; rectangular bounding boxes
+        overstate the domain. A point in the SW corner of ICON-D2's bbox
+        (~Bordeaux) sits well inside the rectangle but >100 cell-widths from
+        any actual mesh cell. The implementation must reject such points
+        rather than silently projecting them onto a meaningless edge cell."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR, OutOfDomainError
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-d2" / "clat.grib2",
+            _GRIDS_DIR / "icon-d2" / "clon.grib2",
+        )
+        with pytest.raises(OutOfDomainError):
+            grid.nearest(43.54, -3.66)  # SW bbox corner, off-mesh
+
     def test_clat_clon_uuid_mismatch_raises(self, tmp_path):
         """If clat and clon disagree on uuidOfHGrid, loading is a hard
         error — the two arrays wouldn't be positionally aligned."""
@@ -148,7 +162,8 @@ class TestRegularGrid:
             finally:
                 eccodes.codes_release(msgid)
 
-    def test_clamps_to_bounds(self):
+    def test_resolves_at_pole_boundaries(self):
+        """The ECMWF grid covers ±90° inclusively — both poles resolve."""
         from ecmwf_charts.reader import GRID_REGISTRY; GRID_0_25 = GRID_REGISTRY["ecmwf_0.25_180"]
         _, lat, _ = GRID_0_25.nearest(-90.0, 0.0)
         assert lat == -90.0
@@ -172,6 +187,33 @@ class TestRegularGrid:
         assert s180[0] == s0[0]  # same lat → same row
         assert s180[1] != s0[1]  # different lon0 → different col
 
+    def test_regional_grid_resolves_in_domain_point(self):
+        """AROME EURW1S100 is regional, lon0 in 0-360 convention. Paris is well
+        inside the domain; the nearest cell must reflect the actual location."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        arome = GRID_REGISTRY["meteofrance_eurw1s100"]
+        _, lat, lon = arome.nearest(48.86, 2.35)
+        assert abs(lat - 48.86) < 0.01
+        assert abs(lon - 2.35) < 0.01
+
+    def test_regional_grid_raises_for_out_of_lon_domain(self):
+        """Boston is on the wrong side of the Atlantic — outside AROME's domain."""
+        import pytest
+        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
+        arome = GRID_REGISTRY["meteofrance_eurw1s100"]
+        with pytest.raises(OutOfDomainError):
+            arome.nearest(42.36, -71.06)
+
+    def test_regional_grid_raises_for_out_of_lat_domain(self):
+        """AROME covers ~37–55°N. Latitudes outside that range raise."""
+        import pytest
+        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
+        arome = GRID_REGISTRY["meteofrance_eurw1s100"]
+        with pytest.raises(OutOfDomainError):
+            arome.nearest(70.0, 2.0)   # too far north
+        with pytest.raises(OutOfDomainError):
+            arome.nearest(20.0, 2.0)   # too far south
+
 
 # -- OM metadata --
 
@@ -179,7 +221,7 @@ class TestOmGridAndData:
     def test_reads_grid_from_new_format(self):
         from ecmwf_charts.reader import _om_grid_and_data
         reader = OmFileReader(str(OM_FIXTURE_DIR / "cf_2t_000.om"))
-        grid_id, data_var = _om_grid_and_data(reader, "aifs")
+        grid_id, data_var = _om_grid_and_data(reader, "aifs", param="2t")
         assert grid_id == "ecmwf_0.25_180"
         assert data_var.shape == (721, 1440, 1)
         reader.close()
@@ -197,9 +239,41 @@ class TestOmGridAndData:
         writer.close(child)
 
         reader = OmFileReader(str(om_path))
-        grid_id, data_var = _om_grid_and_data(reader, "aifs")
+        grid_id, data_var = _om_grid_and_data(reader, "aifs", param="2t")
         assert grid_id == "ecmwf_0.25_180"  # model default
         assert data_var.shape == (3, 3, 1)  # root is the data
+        reader.close()
+
+    def test_unknown_param_raises_in_strict_validation(self):
+        """A new-format OM file read with a param not in PARAM_UNITS must
+        raise. Without strict validation, future-added params would slip
+        through unchecked — silent drift between ingester and reader."""
+        from ecmwf_charts.reader import _om_grid_and_data
+        reader = OmFileReader(str(OM_FIXTURE_DIR / "cf_2t_000.om"))
+        with pytest.raises(ValueError, match="PARAM_UNITS"):
+            _om_grid_and_data(reader, "aifs", param="newparam")
+        reader.close()
+
+    def test_unit_mismatch_raises_for_arome_native_param(self, tmp_path):
+        """If a future ingester change drifts on encoding (e.g. forgot the
+        Pa→hPa conversion), reading sp data with the wrong unit must raise
+        rather than silently delivering wrong-magnitude values to the client."""
+        from ecmwf_charts.reader import _om_grid_and_data
+        from omfiles import OmFileWriter
+        arr = np.zeros((3, 3, 1), dtype=np.float32)
+        om_path = tmp_path / "wrong_unit.om"
+        writer = OmFileWriter(str(om_path))
+        data_var = writer.write_array(arr, chunks=[3, 3, 1], scale_factor=1.0,
+                                      add_offset=0.0, name="data")
+        grid_var = writer.write_scalar("meteofrance_eurw1s100", name="grid")
+        # Wrong unit — should be "hPa"
+        unit_var = writer.write_scalar("Pa", name="unit")
+        root = writer.write_group("root", children=[data_var, grid_var, unit_var])
+        writer.close(root)
+
+        reader = OmFileReader(str(om_path))
+        with pytest.raises(ValueError, match="[Uu]nit"):
+            _om_grid_and_data(reader, "arome-france", param="sp")
         reader.close()
 
 
@@ -535,6 +609,59 @@ class TestStream:
         points = await _collect(result.points)
         # Should terminate, not hang — the fact we get here is the assertion
         assert len(points) > 0
+
+    @pytest.mark.asyncio
+    async def test_init_event_carries_units_for_arome_native_params(self, tmp_path):
+        """The stream's init event sends each requested param's display unit
+        to the client. AROME native params (sp, CAPE_INS, etc.) must have
+        meaningful unit strings, not empty fallbacks."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        run = store.create_run("arome-france", INIT_TIME)
+        reader = Reader(store)
+        result = await reader.stream(
+            ["sp", "CAPE_INS", "max_10efg"], 48.86, 2.35, [run],
+        )
+        result.stop()  # don't iterate the polling loop
+        assert result.units["sp"] == "hPa"
+        assert result.units["CAPE_INS"] == "J/kg"
+        assert result.units["max_10efg"] == "m/s"
+        store.close()
+
+    @pytest.mark.asyncio
+    async def test_out_of_domain_run_excluded_in_domain_runs_unaffected(self, tmp_path):
+        """When a query point is in-domain for one run and out-of-domain for
+        another, the in-domain run still returns data — the out-of-domain
+        run is silently dropped from the expected set. The whole stream must
+        not crash because of one run."""
+        store = Store(tmp_path / "test.db", tmp_path / "gribs")
+        # In-domain: aifs is global, covers Boston
+        aifs_run = store.create_run("aifs", INIT_TIME)
+        store.register_forecasts(
+            aifs_run, VALID_TIMES[0], MemberType.CF, "https://test/cf_000",
+            [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
+        )
+        # Out-of-domain: arome-france covers Western Europe only
+        arome_run = store.create_run("arome-france", INIT_TIME)
+        reader = Reader(store)
+
+        # Constrain expected set to the single registered (cf, step 0) so the
+        # poll loop terminates instead of waiting for unregistered data.
+        def mock_expected(run, since, until):
+            return [VALID_TIMES[0]], ["cf"]
+
+        with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
+            # Boston: inside aifs grid, outside AROME-France grid
+            result = await reader.stream(["2t"], 42.36, -71.06, [aifs_run, arome_run])
+            assert aifs_run.id in result.expected
+            assert arome_run.id not in result.expected
+
+            points = await _collect(result.points)
+        aifs_points = [p for p in points if p.run_id == aifs_run.id]
+        arome_points = [p for p in points if p.run_id == arome_run.id]
+        assert len(aifs_points) == 1
+        assert aifs_points[0].values[0] is not None
+        assert arome_points == []
+        store.close()
 
     @pytest.mark.asyncio
     async def test_skips_missing_files(self, tmp_path):

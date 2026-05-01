@@ -30,7 +30,11 @@ _GRIDS_DIR = Path(__file__).parent / "grids"
 log = logging.getLogger(__name__)
 
 
-# -- Regular lat-lon grid spec (0.25°, shared by all ECMWF models) --
+# -- Regular lat-lon grid spec --
+
+class OutOfDomainError(ValueError):
+    """A query point lies outside a grid's covered domain."""
+
 
 @dataclass(frozen=True)
 class RegularGrid:
@@ -44,11 +48,21 @@ class RegularGrid:
     def nearest(self, lat: float, lon: float) -> tuple[tuple[slice, ...], float, float]:
         """Return (point_slices, actual_lat, actual_lon).
 
-        point_slices can index a [ny, nx, ...] array directly.
+        Raises OutOfDomainError if the point lies outside the grid. For global
+        grids (where ni*dlon == 360) the column wraps the antimeridian; for
+        regional grids the bounds-check fires when the point is east/west of
+        the covered swath.
         """
         row = round((self.lat0 - lat) / self.dlat)
-        row = max(0, min(self.nj - 1, row))
-        col = round((lon - self.lon0) / self.dlon) % self.ni
+        # period = number of cells in a full longitudinal revolution. Equals
+        # ni for global grids and exceeds it for regional ones.
+        period = round(360 / self.dlon)
+        col = round(((lon - self.lon0) % 360) / self.dlon) % period
+        if not (0 <= row < self.nj) or col >= self.ni:
+            raise OutOfDomainError(
+                f"({lat}, {lon}) is outside grid (ni={self.ni}, nj={self.nj}, "
+                f"lat0={self.lat0}, lon0={self.lon0})"
+            )
         actual_lat = self.lat0 - row * self.dlat
         actual_lon = (self.lon0 + col * self.dlon) % 360
         if actual_lon > 180:
@@ -79,10 +93,16 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
 
 
 # OM files store meteorological display units — the reader is pass-through.
+# Every param the ingester writes must appear here; reads of unregistered
+# params raise so that ingester/reader drift can't slip through silently.
 PARAM_UNITS = {
-    "2t": "°C", "2d": "°C", "skt": "°C",
+    "2t": "°C", "2d": "°C", "skt": "°C", "2r": "%",
     "10u": "m/s", "10v": "m/s",
-    "tp": "mm", "tcc": "%",
+    "max_10efg": "m/s", "max_10nfg": "m/s",
+    "tp": "mm", "tirf": "mm", "tsnowp": "mm", "tgrp": "mm",
+    "tcc": "%", "hcc": "%", "mcc": "%", "lcc": "%",
+    "sp": "hPa",
+    "CAPE_INS": "J/kg",
 }
 
 # -- Unstructured grid lookup --
@@ -103,7 +123,17 @@ class UnstructuredGrid:
         self.uuid = uuid
         self._clat = clat
         self._clon = clon
-        self._tree = cKDTree(_to_unit_sphere(clat, clon))
+        points = _to_unit_sphere(clat, clon)
+        self._tree = cKDTree(points)
+        # Out-of-domain threshold: 1.5× max nearest-neighbour distance over a
+        # sample of cells. Any in-mesh query is at most NN/2 from its cell
+        # centre, so 1.5× NN_max is comfortably above all in-mesh distances
+        # while still rejecting off-mesh points (which observed ≥ 80× higher).
+        # Sphere-chord distance — same metric cKDTree.query returns.
+        rng = np.random.default_rng(0)
+        sample = rng.choice(len(points), min(2000, len(points)), replace=False)
+        sample_dists, _ = self._tree.query(points[sample], k=2)
+        self._max_query_distance = float(sample_dists[:, 1].max() * 1.5)
 
     @classmethod
     def from_files(cls, clat_path: Path, clon_path: Path) -> "UnstructuredGrid":
@@ -119,10 +149,17 @@ class UnstructuredGrid:
     def nearest(self, lat: float, lon: float) -> tuple[tuple[slice, ...], float, float]:
         """Return (point_slices, actual_lat, actual_lon).
 
-        point_slices can index a [n_cells, ...] array directly.
+        Raises OutOfDomainError if the kdtree's nearest cell is farther than
+        the mesh's max cell-to-cell spacing — i.e. the query lies outside
+        the mesh and we'd otherwise project onto a meaningless edge cell.
         """
         query = _to_unit_sphere(np.array([lat]), np.array([lon]))
-        _, idx = self._tree.query(query)
+        dist, idx = self._tree.query(query)
+        if dist[0] > self._max_query_distance:
+            raise OutOfDomainError(
+                f"({lat}, {lon}) is outside mesh "
+                f"(distance {dist[0]:.4f} > {self._max_query_distance:.4f})"
+            )
         i = int(idx[0])
         return (slice(i, i + 1),), float(self._clat[i]), float(self._clon[i])
 
@@ -206,26 +243,35 @@ class StreamResult:
         self._stop_event.set()
 
 
-def _om_grid_and_data(reader: OmFileReader, model: str, param: str = "") -> tuple[str, OmFileReader]:
+def _om_grid_and_data(reader: OmFileReader, model: str, param: str) -> tuple[str, OmFileReader]:
     """Extract grid ID and data variable from an OM file.
 
     New files have a root group with 'grid' scalar and 'data' array children.
     Old files have the data array as root — fall back to model default grid.
+
+    For new-format files the param's display unit must be in PARAM_UNITS and
+    must match the file's unit scalar, or this raises. Strict-by-design so
+    that ingester/reader unit drift is loud rather than silent.
     """
     try:
-        grid_id = reader.get_child_by_name("grid").read_scalar()
-        data_var = reader.get_child_by_name("data")
-        om_unit = reader.get_child_by_name("unit").read_scalar()
-        expected_unit = PARAM_UNITS.get(param)
-        if expected_unit and om_unit != expected_unit:
-            raise ValueError(
-                f"Unit mismatch for {param}: OM file has {om_unit!r}, expected {expected_unit!r}"
-            )
+        grid_var = reader.get_child_by_name("grid")
     except ValueError:
+        # Old format: no grid metadata. Fall back to model default; values
+        # are taken from the root array. No unit validation possible.
         if model not in _MODEL_DEFAULT_GRID:
             raise ValueError(f"No grid metadata and no default for model {model}")
-        grid_id = _MODEL_DEFAULT_GRID[model]
-        data_var = reader  # root is the data array
+        return _MODEL_DEFAULT_GRID[model], reader
+
+    grid_id = grid_var.read_scalar()
+    data_var = reader.get_child_by_name("data")
+    om_unit = reader.get_child_by_name("unit").read_scalar()
+    if param not in PARAM_UNITS:
+        raise ValueError(f"Param {param!r} missing from PARAM_UNITS")
+    if om_unit != PARAM_UNITS[param]:
+        raise ValueError(
+            f"Unit mismatch for {param}: OM file has {om_unit!r}, "
+            f"expected {PARAM_UNITS[param]!r}"
+        )
     return grid_id, data_var
 
 
@@ -318,7 +364,14 @@ class Reader:
                 continue
             default_grid = _MODEL_DEFAULT_GRID[run.model]
             if default_grid not in nearest_cache:
-                nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
+                try:
+                    nearest_cache[default_grid] = self._resolve_grid(default_grid).nearest(lat, lon)
+                except OutOfDomainError as e:
+                    log.info("[stream] %s outside %s domain, skipping: %s",
+                             run.id, default_grid, e)
+                    nearest_cache[default_grid] = None
+            if nearest_cache[default_grid] is None:
+                continue
             _, actual_lat, actual_lon = nearest_cache[default_grid]
             if run.init_time is None and since is None:
                 raise ValueError(f"Analysis run {run.id} requires since parameter")
