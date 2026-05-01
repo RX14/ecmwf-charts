@@ -131,6 +131,50 @@ class TestConvertToOm:
         params = sorted(p for p, _ in result)
         assert params == ["2d", "2t"]
 
+    def test_arome_grid_written_to_om(self, tmp_path):
+        """OM files from AROME GRIBs carry the meteofrance_eurw1s100 grid id."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", 0)
+        om_path = next(path for p, path in result if p == "sp")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("grid").read_scalar() == "meteofrance_eurw1s100"
+        reader.close()
+
+    def test_skips_unknown_shortname(self, tmp_path):
+        """Local-table products (eccodes returns shortName='unknown') are dropped
+        rather than failing the whole conversion."""
+        from ecmwf_charts.ingester import _convert_to_om
+        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", 0)
+        params = sorted(p for p, _ in result)
+        assert params == ["CAPE_INS", "sp"]
+
+    def test_pa_converted_to_hpa(self, tmp_path):
+        """sp (Pa) values should be in hPa (×0.01), not raw Pa."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        import numpy as np
+        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", 0)
+        om_path = next(path for p, path in result if p == "sp")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "hPa"
+        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        assert 1010 < val < 1015  # hPa range, not ~101325 Pa
+
+    def test_cape_passthrough_jkg(self, tmp_path):
+        """CAPE_INS (m**2 s**-2) values pass through as J/kg with no conversion."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        import numpy as np
+        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", 0)
+        om_path = next(path for p, path in result if p == "CAPE_INS")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "J/kg"
+        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        assert 1499 < val < 1501  # passthrough, ~1500 J/kg
+
     def test_ef_excludes_control_member(self, tmp_path):
         """EF member 0 is the control forecast (duplicate of FC). The ingester
         must drop it so the OM file only contains perturbed members."""

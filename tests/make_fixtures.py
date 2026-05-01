@@ -33,8 +33,20 @@ GRID = {
     "jDirectionIncrementInDegrees": 0.25,
 }
 
+# Météo-France AROME 0.01° EURW1S100 — regional, lon0 in 0-360 convention.
+AROME_GRID = {
+    "Ni": 2801, "Nj": 1791,
+    "latitudeOfFirstGridPointInDegrees": 55.4,
+    "latitudeOfLastGridPointInDegrees": 37.5,
+    "longitudeOfFirstGridPointInDegrees": 348.0,
+    "longitudeOfLastGridPointInDegrees": 16.0,
+    "iDirectionIncrementInDegrees": 0.01,
+    "jDirectionIncrementInDegrees": 0.01,
+}
+AROME_N_GRID = AROME_GRID["Ni"] * AROME_GRID["Nj"]
 
-def make_values(base: float, step: int, member: int) -> np.ndarray:
+
+def make_values(base: float, step: int, member: int, n: int = N_GRID) -> np.ndarray:
     """Random ±1 around base, reproducible per (base, step, member).
 
     Adjacent cells differ by >> 0.05 (OM encoding precision at sf=20),
@@ -44,13 +56,18 @@ def make_values(base: float, step: int, member: int) -> np.ndarray:
     """
     seed = hash((base, step, member)) & 0xFFFFFFFF
     rng = np.random.default_rng(seed)
-    return base + rng.uniform(-1, 1, N_GRID)
+    return base + rng.uniform(-1, 1, n)
 
 
-def write_message(f, param: str, base: float, step: int, member: int | None = None):
+def write_message(
+    f, param: str, base: float, step: int, member: int | None = None,
+    centre: str | None = None, grid: dict = GRID,
+):
     msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
-    for k, v in GRID.items():
+    for k, v in grid.items():
         eccodes.codes_set(msgid, k, v)
+    if centre is not None:
+        eccodes.codes_set(msgid, "centre", centre)
     eccodes.codes_set(msgid, "packingType", "grid_simple")
     eccodes.codes_set(msgid, "bitsPerValue", 16)
     eccodes.codes_set(msgid, "shortName", param)
@@ -60,7 +77,27 @@ def write_message(f, param: str, base: float, step: int, member: int | None = No
     if member is not None:
         eccodes.codes_set(msgid, "productDefinitionTemplateNumber", 1)
         eccodes.codes_set(msgid, "number", member)
-    eccodes.codes_set_values(msgid, make_values(base, step, member or 0))
+    eccodes.codes_set_values(msgid, make_values(base, step, member or 0, n=grid["Ni"] * grid["Nj"]))
+    eccodes.codes_write(msgid, f)
+    eccodes.codes_release(msgid)
+
+
+def write_unknown_message(f, base: float, grid: dict = GRID):
+    """A message whose discipline/category/paramNumber falls outside any loaded
+    eccodes table — read back as shortName='unknown'. Mirrors Météo-France
+    local-table products that the ingester must skip."""
+    msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+    for k, v in grid.items():
+        eccodes.codes_set(msgid, k, v)
+    eccodes.codes_set(msgid, "packingType", "grid_simple")
+    eccodes.codes_set(msgid, "bitsPerValue", 16)
+    eccodes.codes_set(msgid, "discipline", 0)
+    eccodes.codes_set(msgid, "parameterCategory", 16)
+    eccodes.codes_set(msgid, "parameterNumber", 193)
+    eccodes.codes_set(msgid, "dataDate", 20260410)
+    eccodes.codes_set(msgid, "dataTime", 1200)
+    eccodes.codes_set(msgid, "stepRange", "0")
+    eccodes.codes_set_values(msgid, make_values(base, 0, 0, n=grid["Ni"] * grid["Nj"]))
     eccodes.codes_write(msgid, f)
     eccodes.codes_release(msgid)
 
@@ -112,6 +149,15 @@ def main():
     ccsds_path = FIXTURE_DIR / "cf_000_ccsds.grib2"
     reencode_to_ccsds(FIXTURE_DIR / "cf_000.grib2", ccsds_path)
     print(f"wrote {ccsds_path} ({ccsds_path.stat().st_size} bytes)")
+
+    # AROME-style fixture: sp (Pa) and CAPE_INS (m**2 s**-2) for unit-table tests.
+    # CAPE_INS is a Météo-France local shortName, only resolvable under centre=lfpw.
+    arome_path = FIXTURE_DIR / "arome_units.grib2"
+    with open(arome_path, "wb") as f:
+        write_message(f, "sp", 101325.0, 0, grid=AROME_GRID)
+        write_message(f, "CAPE_INS", 1500.0, 0, centre="lfpw", grid=AROME_GRID)
+        write_unknown_message(f, 0.0, grid=AROME_GRID)
+    print(f"wrote {arome_path} ({arome_path.stat().st_size} bytes)")
 
     # eccodes indexes for steps 0 and 6 only — step 12 left without
     # so tests exercise both the index path and the scan path

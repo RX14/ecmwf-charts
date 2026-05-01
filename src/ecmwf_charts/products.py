@@ -42,7 +42,7 @@ class ProductConfig:
 
 # -- Source imports (needed to instantiate configs) --
 
-from ecmwf_charts.source import DwdSource, DwdV1Source, EcmwfSource
+from ecmwf_charts.source import DwdSource, DwdV1Source, EcmwfSource, MeteoFranceDataGouvSource
 
 # -- Param and step constants --
 
@@ -179,7 +179,23 @@ ICON_D2_RUC_EPS = ProductConfig(
     ),
 )
 
-ALL_CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC, ICON_D2_RUC_EPS]
+AROME_FRANCE = ProductConfig(
+    name="arome-france",
+    model="arome-france",
+    steps=list(range(0, 52)),             # hourly, 0-51h
+    run_hours=[0, 3, 6, 9, 12, 15, 18, 21],
+    earliest_release_minutes=245,         # observed: full run published init+245m..init+300m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=300,
+    source=MeteoFranceDataGouvSource(
+        endpoint="arome", subgroup="001", member_type="fc",
+        packages=["SP1", "SP2"],
+    ),
+    analysis_steps=[0, 1, 2],
+)
+
+ALL_CONFIGS = [AIFS_ENS, AIFS_SINGLE, IFS_ENS, IFS_SINGLE, ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC, ICON_D2_RUC_EPS, AROME_FRANCE]
 
 
 # -- Helpers --

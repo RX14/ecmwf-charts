@@ -702,3 +702,113 @@ class TestDwdV1EnsembleFiles:
         assert len(files) == 1
         assert files[0].member is None
         assert files[0].n_members is None
+
+
+# -- MeteoFranceDataGouvSource --
+
+from ecmwf_charts.source import MeteoFranceDataGouvSource
+
+
+class TestMeteoFranceDataGouvSourceUrls:
+    """Météo-France data.gouv.fr bulk-download URL scheme: ISO timestamps with
+    Z suffix, double-underscore separators, fixed-width step in HH form."""
+
+    def test_url_pattern(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"],
+        )
+        file = source.files_for_run(datetime(2026, 5, 1, 6), [3])[0]
+        assert file.url == (
+            "https://object.files.data.gouv.fr/meteofrance-pnt/pnt/"
+            "2026-05-01T06:00:00Z/arome/001/SP1/"
+            "arome__001__SP1__03H__2026-05-01T06:00:00Z.grib2"
+        )
+
+    def test_step_zero_padded_to_two_digits(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 9, 51])
+        assert "__00H__" in files[0].url
+        assert "__09H__" in files[1].url
+        assert "__51H__" in files[2].url
+
+    def test_one_file_per_package_per_step(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1", "SP2"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
+        # 2 packages × 2 steps
+        assert len(files) == 4
+
+    def test_publication_order_step_first_package_second(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1", "SP2"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
+        assert [(f.step, "SP1" if "SP1" in f.url else "SP2") for f in files] == [
+            (0, "SP1"), (0, "SP2"), (1, "SP1"), (1, "SP2"),
+        ]
+
+    def test_relative_path_includes_package(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1", "SP2"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 1, 0), [3])
+        paths = sorted(f.relative_path for f in files)
+        assert paths == ["fc_SP1_003.grib2", "fc_SP2_003.grib2"]
+
+    def test_member_type_stamped(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
+        assert all(f.member_type == "fc" for f in files)
+
+    def test_stored_member_types_passthrough(self):
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"],
+        )
+        assert source.stored_member_types == ["fc"]
+
+
+class TestMeteoFranceDataGouvSourceDownload:
+    """End-to-end download via _fetch_plain: atomic write, tmp cleanup."""
+
+    def test_download_writes_target(self, tmp_path):
+        content = b"GRIB...fake..."
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, content=content))
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"],
+        )
+        file = source.files_for_run(datetime(2026, 5, 1, 0), [0])[0]
+        target = tmp_path / file.relative_path
+
+        with httpx.Client(transport=transport) as http:
+            source.download(http, file, target)
+
+        assert target.read_bytes() == content
+
+    def test_tmp_cleaned_on_error(self, tmp_path):
+        transport = httpx.MockTransport(lambda r: httpx.Response(500))
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"],
+        )
+        file = source.files_for_run(datetime(2026, 5, 1, 0), [0])[0]
+        target = tmp_path / file.relative_path
+
+        with httpx.Client(transport=transport) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                source.download(http, file, target)
+
+        assert not target.exists()
+        assert not target.with_suffix(target.suffix + ".tmp").exists()

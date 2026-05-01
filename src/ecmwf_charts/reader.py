@@ -57,8 +57,9 @@ class RegularGrid:
 
 
 GRID_REGISTRY: dict[str, RegularGrid] = {
-    "ecmwf_0.25_180": RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
-    "ecmwf_0.25_0":   RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0, dlat=0.25, dlon=0.25),
+    "ecmwf_0.25_180":         RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
+    "ecmwf_0.25_0":           RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0,   dlat=0.25, dlon=0.25),
+    "meteofrance_eurw1s100":  RegularGrid(ni=2801, nj=1791, lat0=55.4, lon0=348.0, dlat=0.01, dlon=0.01),
 }
 
 # Grid ID for shipped unstructured grids (uuid → model directory name).
@@ -69,10 +70,11 @@ _UNSTRUCTURED_GRIDS: dict[str, str] = {
 
 # Fallback for old OM files without a grid scalar
 _MODEL_DEFAULT_GRID: dict[str, str] = {
-    "ifs": "ecmwf_0.25_180",
-    "aifs": "ecmwf_0.25_180",
-    "icon-d2": "c6b12daa91ad64045b26c1b6452a2a20",
-    "icon-d2-ruc": "c6b12daa91ad64045b26c1b6452a2a20",
+    "ifs":          "ecmwf_0.25_180",
+    "aifs":         "ecmwf_0.25_180",
+    "icon-d2":      "c6b12daa91ad64045b26c1b6452a2a20",
+    "icon-d2-ruc":  "c6b12daa91ad64045b26c1b6452a2a20",
+    "arome-france": "meteofrance_eurw1s100",
 }
 
 

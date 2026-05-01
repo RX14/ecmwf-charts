@@ -55,35 +55,26 @@ _SHORTNAME_ALIASES = {
     "CLCT": "tcc",
 }
 
-# GRIB unit → (add, mul) to convert to meteorological display units.
-# Target: K→°C, m→mm, (0-1)→%, m/s and kg/m² and % pass through.
-_UNIT_CONVERSIONS: dict[str, tuple[float, float]] = {
-    "K":          (-273.15, 1.0),
-    "m":          (0.0, 1000.0),
-    "(0 - 1)":    (0.0, 100.0),
-    "m s**-1":    (0.0, 1.0),
-    "kg m**-2":   (0.0, 1.0),
-    "%":          (0.0, 1.0),
+# GRIB unit → (display unit label, add, mul) to convert to meteorological units.
+_UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
+    "K":          ("°C",   -273.15, 1.0),
+    "m":          ("mm",   0.0,     1000.0),
+    "(0 - 1)":    ("%",    0.0,     100.0),
+    "m s**-1":    ("m/s",  0.0,     1.0),
+    "kg m**-2":   ("mm",   0.0,     1.0),
+    "%":          ("%",    0.0,     1.0),
+    "Pa":         ("hPa",  0.0,     0.01),
+    "m**2 s**-2": ("J/kg", 0.0,     1.0),
 }
 
-# GRIB unit → OM scale_factor (quantization precision after conversion).
-_UNIT_SCALE_FACTOR: dict[str, float] = {
-    "K":          20.0,    # 0.05°C
-    "m":          10.0,    # 0.1mm
-    "(0 - 1)":    1.0,     # 1%
-    "m s**-1":    10.0,    # 0.1 m/s
-    "kg m**-2":   10.0,    # 0.1mm
-    "%":          1.0,     # 1%
-}
-
-# GRIB unit → display unit string stored in the OM file.
-_DISPLAY_UNIT: dict[str, str] = {
-    "K":          "°C",
-    "m":          "mm",
-    "(0 - 1)":    "%",
-    "m s**-1":    "m/s",
-    "kg m**-2":   "mm",
-    "%":          "%",
+# Display unit → OM scale_factor (quantization precision in display units).
+_OM_SCALE_FACTOR: dict[str, float] = {
+    "°C":    20.0,    # 0.05°C
+    "mm":    10.0,    # 0.1 mm
+    "%":     1.0,     # 1%
+    "m/s":   10.0,    # 0.1 m/s
+    "hPa":   10.0,    # 0.1 hPa
+    "J/kg":  1.0,     # 1 J/kg
 }
 
 
@@ -110,6 +101,9 @@ def _convert_to_om(
         while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
             try:
                 param = eccodes.codes_get(msgid, "shortName")
+                if param == "unknown":
+                    # Local-table product (e.g. Météo-France) not in eccodes' tables.
+                    continue
                 param = _SHORTNAME_ALIASES.get(param, param)
                 units = eccodes.codes_get(msgid, "units")
                 if units not in _UNIT_CONVERSIONS:
@@ -125,12 +119,12 @@ def _convert_to_om(
                 all_members.add(member)
                 if skip_member_0 and member == 0:
                     continue
-                add, mul = _UNIT_CONVERSIONS[units]
+                display_unit, add, mul = _UNIT_CONVERSIONS[units]
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
                 vals[vals == 9999.0] = np.nan
                 vals = (vals + add) * mul
                 if param not in param_members:
-                    param_members[param] = (_UNIT_SCALE_FACTOR[units], _DISPLAY_UNIT[units], {})
+                    param_members[param] = (_OM_SCALE_FACTOR[display_unit], display_unit, {})
                 param_members[param][2][member] = vals
             finally:
                 eccodes.codes_release(msgid)

@@ -462,3 +462,62 @@ class DwdV1Source(_DwdSourceBase):
             f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
             f"r/{iso}/e/{member:02d}/s/PT{step:03d}H00M.grib2"
         )
+
+
+# -- Météo-France data.gouv.fr Source --
+
+MF_DATA_GOUV_BASE = "https://object.files.data.gouv.fr/meteofrance-pnt/pnt"
+
+
+class MeteoFranceDataGouvSource:
+    """Météo-France open data via data.gouv.fr — bulk GRIB per (step, package).
+
+    A "package" (e.g. SP1, SP2) bundles many params at one step into a single
+    GRIB file. The ingester reads all messages and writes one OM per param;
+    no params filter is applied at download time.
+
+    URL pattern:
+        {base}/{run_iso}Z/{endpoint}/{subgroup}/{package}/
+        {endpoint}__{subgroup}__{package}__{step:02d}H__{run_iso}Z.grib2
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        subgroup: str,
+        member_type: str,
+        packages: list[str],
+    ):
+        self._endpoint = endpoint
+        self._subgroup = subgroup
+        self.member_types = [member_type]
+        self._packages = packages
+
+    @property
+    def stored_member_types(self) -> list[str]:
+        return self.member_types
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """All files for a run, ordered step-first then package-within-step."""
+        files = []
+        for step in steps:
+            for package in self._packages:
+                files.append(RemoteFile(
+                    url=self._forecast_url(init_time, step, package),
+                    relative_path=f"{self.member_types[0]}_{package}_{step:03d}.grib2",
+                    step=step,
+                    member_type=self.member_types[0],
+                ))
+        return files
+
+    def _forecast_url(self, init_time: datetime, step: int, package: str) -> str:
+        iso = init_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (
+            f"{MF_DATA_GOUV_BASE}/{iso}/{self._endpoint}/{self._subgroup}/{package}/"
+            f"{self._endpoint}__{self._subgroup}__{package}__{step:02d}H__{iso}.grib2"
+        )
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        _fetch_plain(http, file.url, target)

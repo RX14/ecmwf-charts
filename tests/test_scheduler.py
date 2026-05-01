@@ -392,6 +392,23 @@ class TestExpectedForModel:
         assert len(configs_for_model("aifs")) == 2
         assert len(configs_for_model("nonexistent")) == 0
 
+    def test_arome_france_forecast_run(self):
+        """AROME-France: 52 hourly steps (0-51), single deterministic member."""
+        init = datetime(2026, 5, 1, 6)
+        vts, mts = expected_for_run(Run("arome-france", init), since=init, until=None)
+        assert len(vts) == 52
+        assert vts[0] == init.isoformat()
+        assert vts[-1] == (init + timedelta(hours=51)).isoformat()
+        assert mts == ["fc"]
+
+    def test_arome_france_analysis_run_covers_full_day(self):
+        """AROME analysis: 8 run_hours × 3 analysis_steps = 24 hourly valid_times/day."""
+        since = datetime(2026, 5, 1, 0)
+        until = datetime(2026, 5, 1, 23)
+        vts, mts = expected_for_run(Run("arome-france", None), since=since, until=until)
+        assert len(vts) == 24
+        assert mts == ["an"]
+
 
 class TestChase:
     """The chase iterates files in source order. Per file, it polls HEAD up to
