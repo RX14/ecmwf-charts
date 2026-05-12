@@ -86,7 +86,9 @@ def _convert_to_om(
     Returns (actual_member_type, [(param, om_path), ...]).
     The member_type may differ from the input if remapped (e.g. ef → pf).
     """
-    # EF → PF: strip control member, treat rest as perturbed forecasts
+    # EF → PF: 50r1+ EF files contain only perturbed members; in case of a
+    # legacy 49r1-shape file with member 0 present, strip it (oper/fc provides
+    # the control). Remap to pf for storage.
     original_mt = member_type
     skip_member_0 = member_type == "ef"
     if member_type == "ef":
@@ -133,10 +135,9 @@ def _convert_to_om(
     if original_mt in ("fc", "cf") and len(all_members) != 1:
         log.warning("Expected single member for %s, got %d in %s",
                     original_mt, len(all_members), grib_path.name)
-    elif original_mt == "ef" and 0 not in all_members:
-        log.warning("Expected member 0 (control) in ef file %s", grib_path.name)
-    elif original_mt == "pf" and 0 in all_members:
-        log.warning("Unexpected member 0 (control) in pf file %s", grib_path.name)
+    elif original_mt in ("ef", "pf") and 0 in all_members:
+        log.warning("Unexpected member 0 (control) in %s file %s",
+                    original_mt, grib_path.name)
 
     result = []
     for param, (sf, display_unit, members) in param_members.items():
