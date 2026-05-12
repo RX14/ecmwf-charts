@@ -93,7 +93,7 @@ IFS_SINGLE = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
-        model="ifs", stream={0: "oper", 6: "scda", 12: "oper", 18: "scda"},
+        model="ifs", stream="oper",
         member_types=["fc"], params=_ECMWF_PARAMS,
     ),
     analysis_steps=[0, 3],
