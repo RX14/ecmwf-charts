@@ -279,9 +279,18 @@ class EcmwfSource:
     def download(
         self, http: httpx.Client, file: RemoteFile, target: Path,
     ) -> None:
-        """Download via index + byte-range. No re-encoding — the ingester
-        reads values directly via eccodes and converts to OM."""
-        _download_step(http, file.url, self.params, target)
+        """Download the full grib2 in a single streaming GET.
+
+        Originally this routed through _download_step for index-based
+        byterange selection — bandwidth-optimal but reliant on ECMWF's
+        multipart/byteranges serving. After the 50r1 cutover (May 2026)
+        that path degraded to ~5× slower than full-file GETs on the same
+        host, so we pull the whole file and let the ingester's
+        expected_params filter discard the parts we don't want at
+        conversion time. _download_step and the multipart parser stay in
+        this module, ready to flip back if ECMWF restores throughput.
+        """
+        _fetch_plain(http, file.url, target)
 
 
 # -- DWD internals --

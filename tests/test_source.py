@@ -372,59 +372,35 @@ class TestEcmwfSourceDownload:
     """End-to-end: serve a real CCSDS GRIB over mock HTTP, verify EcmwfSource
     downloads, reencodes to grid_simple, writes atomically, and cleans up tmp."""
 
-    def _mock_http(self, index_text: str, grib_bytes: bytes):
-        """Serve index on *.index URLs, grib bytes (or byte-range slices) otherwise."""
-        def handler(request):
-            if str(request.url).endswith(".index"):
-                return httpx.Response(200, text=index_text)
+    def test_downloads_full_file_in_single_get(self, tmp_path):
+        """EcmwfSource pulls the full grib2 in one streaming GET — no .index
+        probe, no Range header. The conversion-time expected_params filter
+        is what drops unwanted params, not byterange selection at download.
 
-            # Honour the Range header and return the requested slice(s).
-            range_hdr = request.headers.get("range", "")
-            assert range_hdr.startswith("bytes=")
-            spec = range_hdr[len("bytes="):]
-            ranges = []
-            for part in spec.split(","):
-                start, end = part.split("-")
-                ranges.append((int(start), int(end)))
-
-            if len(ranges) == 1:
-                start, end = ranges[0]
-                return httpx.Response(
-                    206, content=grib_bytes[start:end + 1],
-                    headers={"Content-Range": f"bytes {start}-{end}/{len(grib_bytes)}"},
-                )
-
-            boundary = "test_boundary"
-            body = b""
-            for start, end in ranges:
-                body += f"--{boundary}\r\n".encode()
-                body += b"Content-Type: application/octet-stream\r\n"
-                body += f"Content-Range: bytes {start}-{end}/{len(grib_bytes)}\r\n".encode()
-                body += b"\r\n"
-                body += grib_bytes[start:end + 1]
-                body += b"\r\n"
-            body += f"--{boundary}--\r\n".encode()
-            return httpx.Response(
-                206, content=body,
-                headers={"Content-Type": f"multipart/byteranges; boundary={boundary}"},
-            )
-
-        return httpx.MockTransport(handler)
-
-    def test_downloads_to_target(self, tmp_path):
+        (Reverted from byterange selection after ECMWF's multipart serving
+        became markedly slower than full-file GETs at the 50r1 cutover.)"""
         fixture = FIXTURES / "cf_000_ccsds.grib2"
         grib_bytes = fixture.read_bytes()
-        index_text = _build_ecmwf_index(fixture)
+
+        requests_made: list[httpx.Request] = []
+
+        def handler(request):
+            requests_made.append(request)
+            return httpx.Response(200, content=grib_bytes)
 
         source = EcmwfSource("aifs-ens", "enfo", ["cf"], ["2t", "2d"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "cf_000.grib2"
 
-        with httpx.Client(transport=self._mock_http(index_text, grib_bytes)) as http:
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
             source.download(http, file, target)
 
-        assert target.exists()
-        # GRIB is readable with the expected number of messages
+        # Exactly one request, to the .grib2 URL, with no Range header.
+        assert len(requests_made) == 1
+        assert str(requests_made[0].url).endswith(".grib2")
+        assert "range" not in {k.lower() for k in requests_made[0].headers}
+        assert target.read_bytes() == grib_bytes
+        # And the downloaded file is a readable GRIB with the expected messages
         with open(target, "rb") as f:
             count = 0
             while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
