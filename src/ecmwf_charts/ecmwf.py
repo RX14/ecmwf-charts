@@ -57,7 +57,7 @@ _s3 = boto3.client(
 )
 
 
-def _s3_full_file(key: str, target: Path) -> bool:
+def _s3_full_file(key: str, target: Path, log_label: str) -> bool:
     """Stream the whole object to target. Returns False on NoSuchKey
     (caller should fall back to httpx); other errors propagate."""
     tmp = target.with_suffix(target.suffix + ".tmp")
@@ -68,6 +68,7 @@ def _s3_full_file(key: str, target: Path) -> bool:
             if e.response["Error"]["Code"] == "NoSuchKey":
                 return False
             raise
+        log.info("%s (%.1f MB)", log_label, resp["ContentLength"] / 1e6)
         with open(tmp, "wb") as f:
             for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
                 f.write(chunk)
@@ -78,7 +79,7 @@ def _s3_full_file(key: str, target: Path) -> bool:
         raise
 
 
-def _s3_byterange(key: str, target: Path, params: list[str]) -> bool:
+def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> bool:
     """Fetch the .index, select param ranges, parallel single-range GETs,
     concat to target (GRIB messages are self-contained — order is irrelevant).
     Returns False on NoSuchKey (caller should fall back to httpx)."""
@@ -91,6 +92,8 @@ def _s3_byterange(key: str, target: Path, params: list[str]) -> bool:
                 return False
             raise
         ranges = _compress_parts(_parse_index_lines(idx["Body"].read().decode(), params))
+        total = sum(length for _, length in ranges)
+        log.info("%s (%d ranges, %.1f MB)", log_label, len(ranges), total / 1e6)
 
         def fetch(part: tuple[int, int]) -> bytes:
             off, length = part
@@ -362,14 +365,23 @@ class EcmwfSource:
         that show up before S3 auto-scales the partition.
         """
         key = file.url.removeprefix(f"{ECMWF_BASE}/")
+        filename = key.rsplit("/", 1)[-1]
+        storage_model = "aifs" if self.model.startswith("aifs") else self.model
+        prefix = f"[{storage_model}]"
         if file.member_type in ("ef", "pf"):
-            success = _s3_byterange(key, target, list(file.expected_params))
+            success = _s3_byterange(
+                key, target, list(file.expected_params),
+                log_label=f"{prefix} S3 byterange {filename}",
+            )
         else:
-            success = _s3_full_file(key, target)
+            success = _s3_full_file(
+                key, target, log_label=f"{prefix} S3 full {filename}",
+            )
         if success:
             return
-        # S3 hasn't replicated yet — pull from data.ecmwf.int origin.
-        _fetch_plain(http, file.url, target)
+        # S3 hasn't replicated yet (we're keeping pace with publication
+        # faster than the mirror) — pull from data.ecmwf.int origin.
+        _fetch_plain(http, file.url, target, log_label=f"{prefix} ECMWF full {filename}")
 
 
 # -- ProductConfigs --

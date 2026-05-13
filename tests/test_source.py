@@ -521,7 +521,10 @@ class TestEcmwfSourceS3Mirror:
 
         body = MagicMock()
         body.iter_chunks.side_effect = raising_chunks
-        monkeypatch.setattr(ecmwf._s3, "get_object", lambda **kw: {"Body": body})
+        monkeypatch.setattr(
+            ecmwf._s3, "get_object",
+            lambda **kw: {"Body": body, "ContentLength": 1024},
+        )
 
         source = EcmwfSource("aifs-single", "oper", ["fc"], ["2t"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]

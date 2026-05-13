@@ -15,10 +15,13 @@ Per-office implementations live in ``ecmwf.py``, ``dwd.py``, and
 across them.
 """
 
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+
+log = logging.getLogger(__name__)
 
 
 # -- RemoteFile --
@@ -41,12 +44,20 @@ class RemoteFile:
     expected_params: frozenset[str] = frozenset()
 
 
-def _fetch_plain(http: httpx.Client, url: str, target: Path) -> None:
-    """Stream-download a URL to disk, write atomically."""
+def _fetch_plain(
+    http: httpx.Client, url: str, target: Path,
+    log_label: str | None = None,
+) -> None:
+    """Stream-download a URL to disk, write atomically. If log_label is
+    set, log "<label> (X.X MB)" once the response headers are in (no
+    extra HEAD round-trip — size comes from the GET's Content-Length)."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
         with http.stream("GET", url) as r:
             r.raise_for_status()
+            if log_label is not None:
+                size_mb = int(r.headers.get("content-length", "0")) / 1e6
+                log.info("%s (%.1f MB)", log_label, size_mb)
             with open(tmp, "wb") as f:
                 for chunk in r.iter_bytes(1024 * 1024):
                     f.write(chunk)
