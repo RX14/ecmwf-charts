@@ -39,6 +39,7 @@ class RecordingSource:
 
     def files_for_run(self, init_time, steps):
         self.files_for_run_calls.append((init_time, tuple(steps)))
+        expected = frozenset(self.params)
         files = []
         for step in steps:
             for mt in self.member_types:
@@ -47,6 +48,7 @@ class RecordingSource:
                     relative_path=f"{mt}_{step:03d}.grib2",
                     step=step,
                     member_type=mt,
+                    expected_params=expected,
                 ))
         return files
 

@@ -788,3 +788,42 @@ class TestMeteoFranceDataGouvSourceDownload:
 
         assert not target.exists()
         assert not target.with_suffix(target.suffix + ".tmp").exists()
+
+
+# -- Per-file expected_params --
+
+class TestRemoteFileExpectedParams:
+    """Each Source attaches the params *that specific file* should contain to
+    RemoteFile.expected_params. Drives the ingester's mismatch warning
+    accurately: bulk files declare the full set, per-param files declare just
+    the one param they carry."""
+
+    def test_ecmwf_files_declare_full_source_params(self):
+        """Bulk grib2 — one file per (step, member_type) carries all params."""
+        source = EcmwfSource("aifs-ens", "enfo", ["cf"], ["2t", "2d", "10u"])
+        files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
+        assert files[0].expected_params == frozenset({"2t", "2d", "10u"})
+
+    def test_dwd_files_declare_only_their_param(self):
+        """DWD publishes one file per param — each file's expected_params is
+        just {that param}, not the source's full list."""
+        source = DwdSource(endpoint="icon-d2", member_type="fc", params=["2t", "2d"])
+        files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
+        expecteds = {f.expected_params for f in files}
+        assert expecteds == {frozenset({"2t"}), frozenset({"2d"})}
+
+    def test_dwdv1_files_declare_only_their_param(self):
+        source = DwdV1Source(endpoint="icon-d2-ruc", member_type="fc", params=["2t", "2d"])
+        files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
+        expecteds = {f.expected_params for f in files}
+        assert expecteds == {frozenset({"2t"}), frozenset({"2d"})}
+
+    def test_meteofrance_files_declare_full_source_params(self):
+        """Each MF package is a bulk file containing many params; declare them
+        all so the ingester's filter and warning use the same set."""
+        source = MeteoFranceDataGouvSource(
+            endpoint="arome", subgroup="001", member_type="fc",
+            packages=["SP1"], params=["2t", "sp", "CAPE_INS"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 1, 0), [0])
+        assert files[0].expected_params == frozenset({"2t", "sp", "CAPE_INS"})

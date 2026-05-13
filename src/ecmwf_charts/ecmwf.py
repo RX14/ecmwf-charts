@@ -243,6 +243,7 @@ class EcmwfSource:
     ) -> list[RemoteFile]:
         """All files for a run in publication order (step ascending, cf before pf)."""
         stream = self._stream_for(init_time.hour)
+        expected = frozenset(self.params)
         files = []
         for step in steps:
             for mt in self.member_types:
@@ -252,6 +253,7 @@ class EcmwfSource:
                     relative_path=f"{mt}_{step:03d}.grib2",
                     step=step,
                     member_type=mt,
+                    expected_params=expected,
                 ))
         return files
 

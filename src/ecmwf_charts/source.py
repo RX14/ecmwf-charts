@@ -33,6 +33,12 @@ class RemoteFile:
     member: int | None = None   # ensemble member number (1-based), None for det
     n_members: int | None = None  # expected total members, None for det
     analysis: bool = False        # copy to analysis dir on ingest
+    # The params this specific file is expected to contain — bulk grib files
+    # (ECMWF, MF) declare the source's full set; per-param sources (DWD)
+    # declare just {their one param}. Drives the ingester's mismatch warning
+    # so it doesn't fire spuriously when a per-param file legitimately has
+    # only one of the source's declared params.
+    expected_params: frozenset[str] = frozenset()
 
 
 def _fetch_plain(http: httpx.Client, url: str, target: Path) -> None:

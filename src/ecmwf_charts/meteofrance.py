@@ -62,6 +62,7 @@ class MeteoFranceDataGouvSource:
         self, init_time: datetime, steps: list[int],
     ) -> list[RemoteFile]:
         """All files for a run, ordered step-first then package-within-step."""
+        expected = frozenset(self.params)
         files = []
         for step in steps:
             for package in self._packages:
@@ -70,6 +71,7 @@ class MeteoFranceDataGouvSource:
                     relative_path=f"{self.member_types[0]}_{package}_{step:03d}.grib2",
                     step=step,
                     member_type=self.member_types[0],
+                    expected_params=expected,
                 ))
         return files
 

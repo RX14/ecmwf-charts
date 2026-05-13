@@ -27,13 +27,16 @@ def make_run(store, model="aifs", hour=12):
     return store.create_run(model, datetime(2026, 4, 10, hour))
 
 
-def make_file(step=24, member_type="cf", analysis=False):
+def make_file(step=24, member_type="cf", analysis=False, expected_params=None):
     return RemoteFile(
         url=f"http://fake/{member_type}_{step:03d}.grib2",
         relative_path=f"{member_type}_{step:03d}.grib2",
         step=step,
         member_type=member_type,
         analysis=analysis,
+        # Default matches the AIFS fixtures used by these tests.
+        expected_params=frozenset(expected_params) if expected_params is not None
+                        else _AIFS_FIXTURE_PARAMS,
     )
 
 
@@ -248,14 +251,15 @@ class TestParamVerification:
     """Param mismatch detection in _download."""
 
     def test_warns_on_param_mismatch(self, store, ingester, caplog):
-        """If GRIB contains different params than the source expected, warn."""
+        """If GRIB doesn't contain what the RemoteFile declared, warn."""
         import shutil
         run = make_run(store)
-        # Source expects ["2t", "2d", "nonexistent"] but GRIB only has 2t, 2d
+        # File declares 3 expected params, but cf_000 only has 2t + 2d.
         source = MagicMock()
         source.params = ["2t", "2d", "nonexistent"]
         source.download.side_effect = lambda http, file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
-        ingester.submit(make_job(run, step=0, source=source))
+        file = make_file(step=0, expected_params={"2t", "2d", "nonexistent"})
+        ingester.submit(DownloadJob(run=run, file=file, source=source))
         _drain(ingester)
         assert any("Param mismatch" in m for m in caplog.messages)
 
@@ -267,6 +271,28 @@ class TestParamVerification:
         source.params = ["2t", "2d"]
         source.download.side_effect = lambda http, file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
         ingester.submit(make_job(run, step=0, source=source))
+        _drain(ingester)
+        assert not any("Param mismatch" in m for m in caplog.messages)
+
+    def test_per_file_expected_params_overrides_source_params(self, store, ingester, caplog):
+        """When RemoteFile.expected_params is set, the warning compares
+        got_params against the file's per-file expectation, not the source's
+        full param list. Fixes the false-positive that fired for per-param-
+        file sources (DWD), which carry only one param per file even though
+        the Source declares the full set."""
+        run = make_run(store)
+        source = MagicMock()
+        # Source-level params is the full set (what the source ultimately produces)
+        source.params = ["2t", "2d"]
+        source.download.side_effect = lambda http, file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
+        # The file declares only {"2t"} — got_params will also be {"2t"} because
+        # the conversion-time filter uses expected_params too.
+        file = RemoteFile(
+            url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
+            step=0, member_type="cf",
+            expected_params=frozenset({"2t"}),
+        )
+        ingester.submit(DownloadJob(run=run, file=file, source=source))
         _drain(ingester)
         assert not any("Param mismatch" in m for m in caplog.messages)
 
@@ -672,11 +698,10 @@ class TestIngester:
         real_source.download = lambda http, f, t: shutil.copy(FIXTURES / "arome_units.grib2", t)
 
         run = store.create_run("arome-france", datetime(2026, 4, 10, 0))
-        ingester.submit(DownloadJob(
-            run=run,
-            file=make_file(step=0, member_type="fc"),
-            source=real_source,
-        ))
+        # Use the real source's files_for_run so the RemoteFile carries the
+        # AROME expected_params (not the AIFS default in make_file).
+        files = real_source.files_for_run(datetime(2026, 4, 10, 0), [0])
+        ingester.submit(DownloadJob(run=run, file=files[0], source=real_source))
         _drain(ingester)
 
         # Fixture's two known shortNames should land; everything else gets

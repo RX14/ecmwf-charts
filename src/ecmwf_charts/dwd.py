@@ -85,6 +85,7 @@ class _DwdSourceBase:
                     relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
                     step=step,
                     member_type=self.member_types[0],
+                    expected_params=frozenset({param}),
                 ))
         return files
 
@@ -142,12 +143,14 @@ class DwdV1Source(_DwdSourceBase):
         files = []
         for step in steps:
             for param in self.params:
+                param_expected = frozenset({param})
                 if self._n_members == 0:
                     files.append(RemoteFile(
                         url=self._forecast_url(init_time, step, param),
                         relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
                         step=step,
                         member_type=self.member_types[0],
+                        expected_params=param_expected,
                     ))
                 else:
                     for m in range(1, self._n_members + 1):
@@ -158,6 +161,7 @@ class DwdV1Source(_DwdSourceBase):
                             member_type=self.member_types[0],
                             member=m,
                             n_members=self._n_members,
+                            expected_params=param_expected,
                         ))
         return files
 

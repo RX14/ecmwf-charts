@@ -321,7 +321,12 @@ class Ingester:
                             job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
 
-        expected_params = set(job.source.params)
+        # Every RemoteFile from a real Source.files_for_run declares the params
+        # that specific file is expected to contain — bulk grib files (ECMWF, MF)
+        # declare the source's full set, per-param sources (DWD) declare just
+        # their one param. The conversion filter and the mismatch warning both
+        # use this per-file declaration.
+        expected_params = set(job.file.expected_params)
         if job.file.n_members:
             # Ensemble member — accumulate with siblings and reconvert
             actual_mt, param_files = _convert_ensemble_member(target, job.file, expected_params)
