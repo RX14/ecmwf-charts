@@ -660,7 +660,7 @@ class TestIngester:
         """Ingester must handle a real MeteoFranceDataGouvSource through the
         full convert pipeline — exercises the source protocol contract that
         `.params` exists for downstream filtering."""
-        from ecmwf_charts.source import MeteoFranceDataGouvSource
+        from ecmwf_charts.meteofrance import MeteoFranceDataGouvSource
 
         real_source = MeteoFranceDataGouvSource(
             endpoint="arome", subgroup="001", member_type="fc",

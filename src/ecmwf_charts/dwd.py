@@ -1,0 +1,178 @@
+"""DWD ICON open data Sources — DwdSource (legacy bz2 scheme) and
+DwdV1Source (v1 plain GRIB2 scheme, used for ICON-D2-RUC and its EPS).
+
+Both schemes publish one GRIB per (step, param), with WMO shortNames in
+the file body but DWD's local-table param names in the URL path
+(_WMO_TO_DWD_PARAM). The unstructured-grid coordinate files (clat/clon)
+are shipped in the repo under ``grids/icon-d2/``; the Reader loads them
+directly.
+"""
+
+import bz2
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+from ecmwf_charts.source import RemoteFile, _fetch_plain
+
+
+DWD_BASE = "https://opendata.dwd.de/weather/nwp"
+
+
+def _fetch_bz2(http: httpx.Client, url: str, target: Path) -> None:
+    """Stream-download a .bz2 URL, decompress, write atomically to target."""
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    decompressor = bz2.BZ2Decompressor()
+    try:
+        with http.stream("GET", url) as r:
+            r.raise_for_status()
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_bytes(1024 * 1024):
+                    f.write(decompressor.decompress(chunk))
+        tmp.replace(target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+# WMO shortName → DWD URL-path param name. DWD publishes per-param files
+# under directories named after their local convention; the GRIB contents
+# themselves use WMO shortNames (what the Store stores).
+_WMO_TO_DWD_PARAM = {
+    "2t": "t_2m",
+    "2d": "td_2m",
+    "10u": "u_10m",
+    "10v": "v_10m",
+    "tp": "tot_prec",
+    "tcc": "clct",
+}
+
+
+class _DwdSourceBase:
+    """Base for DWD ICON open data sources.
+
+    Subclasses provide URL construction and download mechanics.
+    ``member_type`` labels every RemoteFile — ``"fc"`` for deterministic,
+    ``"pf"`` for ensemble (no control member in DWD ensembles).
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        member_type: str,
+        params: list[str],
+    ):
+        self._endpoint = endpoint
+        self.member_types = [member_type]
+        self.params = params
+
+    @property
+    def stored_member_types(self) -> list[str]:
+        return self.member_types
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """All files for a run, ordered step-first then param-within-step."""
+        files = []
+        for step in steps:
+            for param in self.params:
+                files.append(RemoteFile(
+                    url=self._forecast_url(init_time, step, param),
+                    relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
+                    step=step,
+                    member_type=self.member_types[0],
+                ))
+        return files
+
+    def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
+        raise NotImplementedError
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        raise NotImplementedError
+
+
+class DwdSource(_DwdSourceBase):
+    """Legacy DWD URL scheme — bz2-compressed, flat directory per run hour."""
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        _fetch_bz2(http, file.url, target)
+
+    def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
+        dt = init_time.strftime("%Y%m%d%H")
+        hh = init_time.strftime("%H")
+        dwd_param = _WMO_TO_DWD_PARAM[param]
+        return (
+            f"{DWD_BASE}/{self._endpoint}/grib/{hh}/{dwd_param}/"
+            f"{self._endpoint}_germany_icosahedral_single-level_"
+            f"{dt}_{step:03d}_2d_{dwd_param}.grib2.bz2"
+        )
+
+
+class DwdV1Source(_DwdSourceBase):
+    """DWD v1 URL scheme — uncompressed GRIB2, ISO timestamps.
+
+    Used by ICON-D2-RUC (deterministic) and ICON-D2-RUC-EPS (ensemble).
+    For ensemble products, ``n_members`` > 0 and files_for_run returns
+    one RemoteFile per member. Each member is downloaded independently;
+    the ingester accumulates members on disk and reconverts the OM file
+    after each arrival.
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        member_type: str,
+        params: list[str],
+        n_members: int = 0,
+    ):
+        super().__init__(endpoint, member_type, params)
+        self._n_members = n_members
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """All files for a run, ordered step-first then param-within-step.
+
+        For ensemble products, each member is a separate RemoteFile.
+        """
+        files = []
+        for step in steps:
+            for param in self.params:
+                if self._n_members == 0:
+                    files.append(RemoteFile(
+                        url=self._forecast_url(init_time, step, param),
+                        relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
+                        step=step,
+                        member_type=self.member_types[0],
+                    ))
+                else:
+                    for m in range(1, self._n_members + 1):
+                        files.append(RemoteFile(
+                            url=self._forecast_url(init_time, step, param, member=m),
+                            relative_path=f"{self.member_types[0]}_{param}_{step:03d}_m{m:02d}.grib2",
+                            step=step,
+                            member_type=self.member_types[0],
+                            member=m,
+                            n_members=self._n_members,
+                        ))
+        return files
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        _fetch_plain(http, file.url, target)
+
+    def _forecast_url(
+        self, init_time: datetime, step: int, param: str, *, member: int | None = None,
+    ) -> str:
+        iso = init_time.strftime("%Y-%m-%dT%H:%M")
+        dwd_param = _WMO_TO_DWD_PARAM[param].upper()
+        if member is None:
+            return (
+                f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
+                f"r/{iso}/s/PT{step:03d}H00M.grib2"
+            )
+        return (
+            f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
+            f"r/{iso}/e/{member:02d}/s/PT{step:03d}H00M.grib2"
+        )

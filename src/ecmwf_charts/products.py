@@ -42,7 +42,9 @@ class ProductConfig:
 
 # -- Source imports (needed to instantiate configs) --
 
-from ecmwf_charts.source import DwdSource, DwdV1Source, EcmwfSource, MeteoFranceDataGouvSource
+from ecmwf_charts.dwd import DwdSource, DwdV1Source
+from ecmwf_charts.ecmwf import EcmwfSource
+from ecmwf_charts.meteofrance import MeteoFranceDataGouvSource
 
 # -- Param and step constants --
 

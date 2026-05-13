@@ -14,20 +14,19 @@ import eccodes
 import httpx
 import pytest
 
-from ecmwf_charts.source import (
-    DwdSource,
+from ecmwf_charts.dwd import DwdSource, _fetch_bz2
+from ecmwf_charts.ecmwf import (
     EcmwfSource,
-    RemoteFile,
     _GribRef,
     _build_range_header,
     _compress_parts,
     _download_parts,
     _download_step,
-    _fetch_bz2,
     _fetch_index,
     _parse_multipart,
     _split_parts,
 )
+from ecmwf_charts.source import RemoteFile
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -551,7 +550,8 @@ class TestFetchBz2:
 
 # -- DwdV1Source --
 
-from ecmwf_charts.source import DwdV1Source, _fetch_plain
+from ecmwf_charts.dwd import DwdV1Source
+from ecmwf_charts.source import _fetch_plain
 
 
 class TestDwdV1SourceUrls:
@@ -682,7 +682,7 @@ class TestDwdV1EnsembleFiles:
 
 # -- MeteoFranceDataGouvSource --
 
-from ecmwf_charts.source import MeteoFranceDataGouvSource
+from ecmwf_charts.meteofrance import MeteoFranceDataGouvSource
 
 
 class TestMeteoFranceDataGouvSourceUrls:

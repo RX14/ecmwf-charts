@@ -1,0 +1,82 @@
+"""Météo-France open data Source — MeteoFranceDataGouvSource for AROME-France
+served via data.gouv.fr's bulk-package scheme.
+
+A "package" (e.g. SP1, SP2) bundles many params at one step into a single
+GRIB file. Filtering to the params we actually ingest happens at conversion
+time via the ingester's expected_params defense; the download itself is a
+single unfiltered streaming GET per package.
+"""
+
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+from ecmwf_charts.source import RemoteFile, _fetch_plain
+
+
+MF_DATA_GOUV_BASE = "https://object.files.data.gouv.fr/meteofrance-pnt/pnt"
+
+
+_AROME_FRANCE_PARAMS = [
+    "2t", "2r", "10u", "10v", "max_10efg", "max_10nfg",
+    "sp", "hcc", "mcc", "lcc",
+    "tirf", "tsnowp", "tgrp", "CAPE_INS",
+]
+
+
+class MeteoFranceDataGouvSource:
+    """Météo-France open data via data.gouv.fr — bulk GRIB per (step, package).
+
+    A "package" (e.g. SP1, SP2) bundles many params at one step into a single
+    GRIB file. The ingester filters to `params` at conversion time using the
+    expected_params defense; the download itself is unfiltered (a single
+    streaming GET per package).
+
+    URL pattern:
+        {base}/{run_iso}Z/{endpoint}/{subgroup}/{package}/
+        {endpoint}__{subgroup}__{package}__{step:02d}H__{run_iso}Z.grib2
+    """
+
+    def __init__(
+        self,
+        endpoint: str,
+        subgroup: str,
+        member_type: str,
+        packages: list[str],
+        params: list[str] | None = None,
+    ):
+        self._endpoint = endpoint
+        self._subgroup = subgroup
+        self.member_types = [member_type]
+        self._packages = packages
+        self.params = params if params is not None else list(_AROME_FRANCE_PARAMS)
+
+    @property
+    def stored_member_types(self) -> list[str]:
+        return self.member_types
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """All files for a run, ordered step-first then package-within-step."""
+        files = []
+        for step in steps:
+            for package in self._packages:
+                files.append(RemoteFile(
+                    url=self._forecast_url(init_time, step, package),
+                    relative_path=f"{self.member_types[0]}_{package}_{step:03d}.grib2",
+                    step=step,
+                    member_type=self.member_types[0],
+                ))
+        return files
+
+    def _forecast_url(self, init_time: datetime, step: int, package: str) -> str:
+        iso = init_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+        return (
+            f"{MF_DATA_GOUV_BASE}/{iso}/{self._endpoint}/{self._subgroup}/{package}/"
+            f"{self._endpoint}__{self._subgroup}__{package}__{step:02d}H__{iso}.grib2"
+        )
+
+    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+        _fetch_plain(http, file.url, target)
