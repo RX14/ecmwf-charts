@@ -28,7 +28,6 @@ import httpx
 
 from ecmwf_charts.ingester import DownloadJob, Ingester
 from ecmwf_charts.products import (
-    ALL_CONFIGS,
     ProductConfig,
     deadline_for,
     next_scheduled,

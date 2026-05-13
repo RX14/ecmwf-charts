@@ -22,7 +22,7 @@ import numpy as np
 from omfiles import OmFileReader
 from scipy.spatial import cKDTree
 
-from ecmwf_charts.products import expected_for_run
+from ecmwf_charts.offices import expected_for_run
 from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"

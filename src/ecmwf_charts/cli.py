@@ -7,7 +7,7 @@ from pathlib import Path
 
 from omfiles import OmFileReader
 
-from ecmwf_charts.products import ALL_CONFIGS
+from ecmwf_charts.offices import ALL_CONFIGS
 from ecmwf_charts.store import MemberType, Store
 
 log = logging.getLogger(__name__)

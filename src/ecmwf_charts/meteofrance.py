@@ -11,7 +11,9 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from httpx_retries import Retry
 
+from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
 
@@ -80,3 +82,38 @@ class MeteoFranceDataGouvSource:
 
     def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
         _fetch_plain(http, file.url, target)
+
+
+# -- ProductConfig --
+
+AROME_FRANCE = ProductConfig(
+    name="arome-france",
+    model="arome-france",
+    steps=list(range(0, 52)),             # hourly, 0-51h
+    run_hours=[0, 3, 6, 9, 12, 15, 18, 21],
+    earliest_release_minutes=245,         # observed: full run published init+245m..init+300m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=300,
+    source=MeteoFranceDataGouvSource(
+        endpoint="arome", subgroup="001", member_type="fc",
+        packages=["SP1", "SP2"],
+    ),
+    analysis_steps=[0, 1, 2],
+)
+
+
+# -- Office config --
+
+METEOFRANCEOffice = Office(
+    name="meteofrance",
+    products=[AROME_FRANCE],
+    downloader_limits=httpx.Limits(max_connections=4),
+    downloader_retry=Retry(
+        total=5, backoff_factor=15, max_backoff_wait=600,
+        status_forcelist=frozenset([429, 500, 502, 503, 504]),
+    ),
+    downloader_timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0),
+    scheduler_limits=httpx.Limits(max_connections=1, keepalive_expiry=5.0),
+    scheduler_timeout=httpx.Timeout(10.0),
+)

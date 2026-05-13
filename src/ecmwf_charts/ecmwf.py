@@ -21,7 +21,9 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from httpx_retries import Retry
 
+from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
 log = logging.getLogger(__name__)
@@ -268,3 +270,94 @@ class EcmwfSource:
         this module, ready to flip back if ECMWF restores throughput.
         """
         _fetch_plain(http, file.url, target)
+
+
+# -- ProductConfigs --
+
+_ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]
+
+_IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
+_IFS_STEPS_SHORT = list(range(0, 147, 3))
+
+AIFS_ENS = ProductConfig(
+    name="aifs-ens",
+    model="aifs",
+    steps=list(range(0, 366, 6)),
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes=325,       # observed min ~330m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=180,
+    chase_file_timeout_seconds=180,      # 3 min per-file polling budget
+    source=EcmwfSource(
+        model="aifs-ens", stream="enfo",
+        member_types=["cf", "pf"], params=_ECMWF_PARAMS,
+    ),
+)
+
+IFS_ENS = ProductConfig(
+    name="ifs-ens",
+    model="ifs",
+    steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
+           12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes={0: 461, 6: 423, 12: 461, 18: 423},
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=180,      # 3 min per-file polling budget
+    source=EcmwfSource(
+        model="ifs", stream="enfo",
+        member_types=["ef"], params=_ECMWF_PARAMS,
+    ),
+)
+
+IFS_SINGLE = ProductConfig(
+    name="ifs-single",
+    model="ifs",
+    steps={0: _IFS_STEPS_LONG, 6: _IFS_STEPS_SHORT,
+           12: _IFS_STEPS_LONG, 18: _IFS_STEPS_SHORT},
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes={0: 453, 6: 386, 12: 453, 18: 386},
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=180,      # 3 min per-file polling budget
+    source=EcmwfSource(
+        model="ifs", stream="oper",
+        member_types=["fc"], params=_ECMWF_PARAMS,
+    ),
+    analysis_steps=[0, 3],
+)
+
+AIFS_SINGLE = ProductConfig(
+    name="aifs-single",
+    model="aifs",
+    steps=list(range(0, 366, 6)),
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes=305,       # observed min ~308m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=180,
+    chase_file_timeout_seconds=180,      # 3 min per-file polling budget
+    source=EcmwfSource(
+        model="aifs-single", stream="oper",
+        member_types=["fc"], params=_ECMWF_PARAMS,
+    ),
+)
+
+
+# -- Office config --
+
+# ECMWF is sensitive to concurrent connections per IP and serves multipart
+# byterange responses far slower than full-file GETs since 50r1 — hence the
+# tight downloader pool (2 conns, 600s pool wait for big files) and the 2s
+# scheduler keepalive so idle HEAD slots free up quickly between hosts.
+ECMWFOffice = Office(
+    name="ecmwf",
+    products=[IFS_SINGLE, IFS_ENS, AIFS_SINGLE, AIFS_ENS],
+    downloader_limits=httpx.Limits(max_connections=2),
+    downloader_retry=Retry(
+        total=5, backoff_factor=15, max_backoff_wait=600,
+        status_forcelist=frozenset([429, 500, 502, 503, 504]),
+    ),
+    downloader_timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0),
+    scheduler_limits=httpx.Limits(max_connections=1, keepalive_expiry=2.0),
+    scheduler_timeout=httpx.Timeout(10.0),
+)

@@ -13,7 +13,9 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
+from httpx_retries import Retry
 
+from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
 
@@ -176,3 +178,88 @@ class DwdV1Source(_DwdSourceBase):
             f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
             f"r/{iso}/e/{member:02d}/s/PT{step:03d}H00M.grib2"
         )
+
+
+# -- ProductConfigs --
+
+_ICON_D2_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]  # same WMO shortNames; DwdSource translates at URL boundary
+_ICON_D2_STEPS = list(range(0, 49))           # hourly, 0-48h
+_ICON_D2_RUN_HOURS = [0, 3, 6, 9, 12, 15, 18, 21]
+
+ICON_D2_SINGLE = ProductConfig(
+    name="icon-d2-single",
+    model="icon-d2",
+    steps=_ICON_D2_STEPS,
+    run_hours=_ICON_D2_RUN_HOURS,
+    earliest_release_minutes=43,         # empirical: step 0 publishes ~44m after init
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=300,      # step 1 drops ~3min after step 0
+    source=DwdSource(
+        endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
+    ),
+    analysis_steps=[0, 1, 2],
+)
+
+ICON_D2_ENS = ProductConfig(
+    name="icon-d2-ens",
+    model="icon-d2",
+    steps=_ICON_D2_STEPS,
+    run_hours=_ICON_D2_RUN_HOURS,
+    earliest_release_minutes=91,         # empirical: EPS step 0 publishes ~92m after init
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=300,      # step 1 drops ~3min after step 0
+    source=DwdSource(
+        endpoint="icon-d2-eps", member_type="pf", params=_ICON_D2_PARAMS,
+    ),
+)
+
+ICON_D2_RUC = ProductConfig(
+    name="icon-d2-ruc",
+    model="icon-d2-ruc",
+    steps=list(range(0, 15)),             # hourly, 0-14h
+    run_hours=list(range(0, 24)),         # every hour
+    earliest_release_minutes=29,          # empirical: median 30m, min 30m
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=60,
+    chase_file_timeout_seconds=150,
+    source=DwdV1Source(
+        endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
+    ),
+    analysis_steps=[0],
+)
+
+ICON_D2_RUC_EPS = ProductConfig(
+    name="icon-d2-ruc-eps",
+    model="icon-d2-ruc",
+    steps=list(range(0, 15)),             # hourly, 0-14h
+    run_hours=list(range(0, 24)),         # every hour
+    earliest_release_minutes=29,          # empirical: same as RUC det
+    initial_detect_interval_seconds=30,
+    detect_interval_seconds=60,
+    chase_file_timeout_seconds=150,
+    source=DwdV1Source(
+        endpoint="icon-d2-ruc-eps", member_type="pf", params=_ICON_D2_PARAMS,
+        n_members=20,
+    ),
+)
+
+
+# -- Office config --
+
+# DWD opendata is permissive on concurrent connections — bump the downloader
+# pool to 4 conns, and let the scheduler client keep idle HEAD connections
+# open for the httpx default 5s (no point thrashing).
+DWDOffice = Office(
+    name="dwd",
+    products=[ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC, ICON_D2_RUC_EPS],
+    downloader_limits=httpx.Limits(max_connections=4),
+    downloader_retry=Retry(
+        total=5, backoff_factor=15, max_backoff_wait=600,
+        status_forcelist=frozenset([429, 500, 502, 503, 504]),
+    ),
+    downloader_timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0),
+    scheduler_limits=httpx.Limits(max_connections=1, keepalive_expiry=5.0),
+    scheduler_timeout=httpx.Timeout(10.0),
+)

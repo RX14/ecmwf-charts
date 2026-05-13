@@ -10,12 +10,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from ecmwf_charts.ecmwf import AIFS_ENS
+from ecmwf_charts.offices import configs_for_model, expected_for_run
 from ecmwf_charts.products import (
-    AIFS_ENS,
     ProductConfig,
-    configs_for_model,
     deadline_for,
-    expected_for_run,
     next_scheduled,
     startup_init_time,
 )

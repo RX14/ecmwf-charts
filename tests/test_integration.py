@@ -82,7 +82,8 @@ async def test_full_pipeline_happy_path(tmp_path):
     now = datetime(2026, 4, 10, 8)
 
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    ingester = Ingester(store, max_workers=2)
+    sync_http = httpx.Client()
+    ingester = Ingester(store, http=sync_http, max_workers=2)
     ingester.start()
 
     source = RecordingSource(member_types=["cf", "pf"])
@@ -156,7 +157,8 @@ async def test_backburner_picks_up_initially_unavailable_file(tmp_path):
     now = datetime(2026, 4, 10, 8)
 
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    ingester = Ingester(store, max_workers=1)
+    sync_http = httpx.Client()
+    ingester = Ingester(store, http=sync_http, max_workers=1)
     ingester.start()
 
     source = RecordingSource(member_types=["cf"])
@@ -242,7 +244,6 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
     now = datetime(2026, 4, 13, 2)
 
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    ingester = Ingester(store, max_workers=1)
 
     config = _make_icon_d2_config(steps=(0,), params=("2t",))
     http_requests: list[httpx.Request] = []
@@ -255,10 +256,10 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
         return httpx.Response(200, content=_ICON_D2_BZ2)
 
     # Unlike the ECMWF test, DwdSource does real HTTP inside download() —
-    # the Ingester's own sync client needs the MockTransport too, not just
-    # the Scheduler's async client.  Swap it before workers start.
-    ingester.http.close()
-    ingester.http = httpx.Client(transport=httpx.MockTransport(handler))
+    # the Ingester's sync client is the one the office would build, so we
+    # construct it with the MockTransport directly and inject.
+    sync_http = httpx.Client(transport=httpx.MockTransport(handler))
+    ingester = Ingester(store, http=sync_http, max_workers=1)
     ingester.start()
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))

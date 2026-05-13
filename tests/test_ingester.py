@@ -69,10 +69,12 @@ def store(tmp_path):
 
 @pytest.fixture
 def ingester(store):
-    ing = Ingester(store, max_workers=2)
+    http = httpx.Client()
+    ing = Ingester(store, http=http, max_workers=2)
     ing.start()
     yield ing
     ing.stop()
+    http.close()
 
 
 def _drain(ingester):

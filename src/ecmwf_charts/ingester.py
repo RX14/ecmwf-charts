@@ -25,7 +25,6 @@ from pathlib import Path
 import eccodes
 import httpx
 import numpy as np
-from httpx_retries import Retry, RetryTransport
 from omfiles import OmFileWriter
 
 from ecmwf_charts.reader import GRID_REGISTRY, _UNSTRUCTURED_GRIDS
@@ -34,14 +33,10 @@ from ecmwf_charts.store import MemberType, Run, Store
 
 log = logging.getLogger(__name__)
 
+# Status codes the ingester treats as "already retried by the transport" —
+# if one bubbles up here, the office-level RetryTransport has exhausted its
+# budget, so the ingester doesn't pile on more retries.
 TRANSPORT_RETRY_CODES = frozenset([429, 500, 502, 503, 504])
-
-RETRY = Retry(
-    total=5,
-    backoff_factor=15,
-    max_backoff_wait=600,
-    status_forcelist=TRANSPORT_RETRY_CODES,
-)
 
 
 # -- Unit conversion + OM encoding --
@@ -255,17 +250,9 @@ class DownloadJob:
 
 
 class Ingester:
-    def __init__(self, store: Store, max_workers: int = 2, max_connections: int = 2):
+    def __init__(self, store: Store, http: httpx.Client, max_workers: int = 2):
         self.store = store
-        self.http = httpx.Client(
-            transport=RetryTransport(
-                transport=httpx.HTTPTransport(
-                    limits=httpx.Limits(max_connections=max_connections),
-                ),
-                retry=RETRY,
-            ),
-            timeout=httpx.Timeout(10.0, read=300.0, pool=600.0),
-        )
+        self.http = http
         self.max_workers = max_workers
         self._queue: queue.Queue[DownloadJob | None] = queue.Queue()
         self._threads: list[threading.Thread] = []
@@ -283,7 +270,6 @@ class Ingester:
         for t in self._threads:
             t.join()
         self._threads.clear()
-        self.http.close()
         log.info("Ingester stopped")
 
     def submit(self, job: DownloadJob):
