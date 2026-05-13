@@ -49,7 +49,10 @@ _s3 = boto3.client(
     config=Config(
         signature_version=UNSIGNED,
         retries={"mode": "adaptive", "max_attempts": 10},
-        max_pool_connections=S3_CONCURRENT_RANGES * 2,
+        # Worst-case in-flight = N ingester workers × S3_CONCURRENT_RANGES.
+        # Default ECMWF_WORKERS=4 × 2 = 8; sized generously so urllib3 doesn't
+        # spam "connection pool full, discarding" warnings if workers scales up.
+        max_pool_connections=32,
     ),
 )
 
