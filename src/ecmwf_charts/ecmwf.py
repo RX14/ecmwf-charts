@@ -13,6 +13,7 @@ ECMWF restores throughput.
 Adapted from ecmwf-opendata and multiurl (both Apache 2.0).
 """
 
+import concurrent.futures
 import json
 import logging
 import re
@@ -20,7 +21,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
+import boto3
 import httpx
+from botocore import UNSIGNED
+from botocore.config import Config
+from botocore.exceptions import ClientError
 from httpx_retries import Retry
 
 from ecmwf_charts.products import Office, ProductConfig
@@ -30,6 +35,78 @@ log = logging.getLogger(__name__)
 
 
 ECMWF_BASE = "https://data.ecmwf.int/forecasts"
+
+# S3 mirror of ECMWF open data — same path layout under the bucket root,
+# eu-central-1 (Frankfurt). Anonymous read on the public bucket.
+S3_BUCKET = "ecmwf-forecasts"
+# x2 is the sweet spot empirically: S3 throttles 503 SlowDown on single-key
+# concurrent requests above ~3 in flight, and even boto3's adaptive retry
+# spends more time backing off than it gains.
+S3_CONCURRENT_RANGES = 2
+
+_s3 = boto3.client(
+    "s3",
+    config=Config(
+        signature_version=UNSIGNED,
+        retries={"mode": "adaptive", "max_attempts": 10},
+        max_pool_connections=S3_CONCURRENT_RANGES * 2,
+    ),
+)
+
+
+def _s3_full_file(key: str, target: Path) -> bool:
+    """Stream the whole object to target. Returns False on NoSuchKey
+    (caller should fall back to httpx); other errors propagate."""
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        try:
+            resp = _s3.get_object(Bucket=S3_BUCKET, Key=key)
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "NoSuchKey":
+                return False
+            raise
+        with open(tmp, "wb") as f:
+            for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
+                f.write(chunk)
+        tmp.replace(target)
+        return True
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _s3_byterange(key: str, target: Path, params: list[str]) -> bool:
+    """Fetch the .index, select param ranges, parallel single-range GETs,
+    concat to target (GRIB messages are self-contained — order is irrelevant).
+    Returns False on NoSuchKey (caller should fall back to httpx)."""
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        try:
+            idx = _s3.get_object(Bucket=S3_BUCKET, Key=key.replace(".grib2", ".index"))
+        except ClientError as e:
+            if e.response["Error"]["Code"] == "NoSuchKey":
+                return False
+            raise
+        ranges = _compress_parts(_parse_index_lines(idx["Body"].read().decode(), params))
+
+        def fetch(part: tuple[int, int]) -> bytes:
+            off, length = part
+            r = _s3.get_object(
+                Bucket=S3_BUCKET, Key=key,
+                Range=f"bytes={off}-{off + length - 1}",
+            )
+            return r["Body"].read()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=S3_CONCURRENT_RANGES) as pool:
+            bodies = list(pool.map(fetch, ranges))
+        with open(tmp, "wb") as f:
+            for body in bodies:
+                f.write(body)
+        tmp.replace(target)
+        return True
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class DownloadError(Exception):
@@ -56,26 +133,29 @@ class _GribRef:
         )
 
 
-def _fetch_index(
-    http: httpx.Client, index_url: str, params: list[str],
-) -> list[tuple[int, int]]:
-    """Fetch .index file, return compressed (offset, length) pairs for matching params."""
-    r = http.get(index_url)
-    r.raise_for_status()
-
+def _parse_index_lines(text: str, params: list[str]) -> list[tuple[int, int]]:
+    """Parse an ECMWF .index document, return raw (offset, length) pairs for
+    matching params. Shared by the httpx and boto3 fetch paths."""
     parts = []
     param_set = set(params)
-    for line in r.text.splitlines():
+    for line in text.splitlines():
         if not line.strip():
             continue
         entry = json.loads(line)
         if entry.get("param") in param_set:
             parts.append((entry["_offset"], entry["_length"]))
-
     if not parts:
-        raise ValueError(f"No index entries for params={params} in {index_url}")
+        raise ValueError(f"No index entries for params={params}")
+    return parts
 
-    return _compress_parts(parts)
+
+def _fetch_index(
+    http: httpx.Client, index_url: str, params: list[str],
+) -> list[tuple[int, int]]:
+    """Fetch .index over HTTP, return compressed ranges for matching params."""
+    r = http.get(index_url)
+    r.raise_for_status()
+    return _compress_parts(_parse_index_lines(r.text, params))
 
 
 def _compress_parts(parts: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -260,17 +340,29 @@ class EcmwfSource:
     def download(
         self, http: httpx.Client, file: RemoteFile, target: Path,
     ) -> None:
-        """Download the full grib2 in a single streaming GET.
+        """Try the S3 mirror first (fast on a server in Europe, offloads
+        ECMWF's origin); fall back to data.ecmwf.int when S3 hasn't
+        replicated yet (typically for freshly-published runs).
 
-        Originally this routed through _download_step for index-based
-        byterange selection — bandwidth-optimal but reliant on ECMWF's
-        multipart/byteranges serving. After the 50r1 cutover (May 2026)
-        that path degraded to ~5× slower than full-file GETs on the same
-        host, so we pull the whole file and let the ingester's
-        expected_params filter discard the parts we don't want at
-        conversion time. _download_step and the multipart parser stay in
-        this module, ready to flip back if ECMWF restores throughput.
+        Per file:
+          - Ensemble files (member_type ef/pf) are 6+ GB each — too big to
+            pull whole, so we byterange-select our params from the .index.
+          - Single-member files (fc/cf) are small enough to GET whole and
+            let the conversion-time expected_params filter drop the rest.
+
+        After the 50r1 cutover ECMWF's multipart byterange serving on the
+        origin became too slow to use; S3 single-range GETs work fine and
+        boto3's adaptive retry handles the cold-key 503 SlowDown bursts
+        that show up before S3 auto-scales the partition.
         """
+        key = file.url.removeprefix(f"{ECMWF_BASE}/")
+        if file.member_type in ("ef", "pf"):
+            success = _s3_byterange(key, target, list(file.expected_params))
+        else:
+            success = _s3_full_file(key, target)
+        if success:
+            return
+        # S3 hasn't replicated yet — pull from data.ecmwf.int origin.
         _fetch_plain(http, file.url, target)
 
 

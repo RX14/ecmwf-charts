@@ -367,17 +367,16 @@ def _build_ecmwf_index(fixture_path: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-class TestEcmwfSourceDownload:
-    """End-to-end: serve a real CCSDS GRIB over mock HTTP, verify EcmwfSource
-    downloads, reencodes to grid_simple, writes atomically, and cleans up tmp."""
+class TestEcmwfSourceDownloadFallback:
+    """The data.ecmwf.int fallback path — exercised when the S3 mirror
+    returns NoSuchKey (the bucket is empty by default via conftest's
+    autouse moto fixture, so source.download falls through to _fetch_plain
+    against the httpx MockTransport handler)."""
 
-    def test_downloads_full_file_in_single_get(self, tmp_path):
-        """EcmwfSource pulls the full grib2 in one streaming GET — no .index
-        probe, no Range header. The conversion-time expected_params filter
-        is what drops unwanted params, not byterange selection at download.
-
-        (Reverted from byterange selection after ECMWF's multipart serving
-        became markedly slower than full-file GETs at the 50r1 cutover.)"""
+    def test_fallback_pulls_full_file_in_single_get(self, tmp_path, s3):
+        """When S3 hasn't replicated yet, the fallback issues a single full
+        GET to data.ecmwf.int — no .index probe, no Range header. The
+        conversion-time expected_params filter drops unwanted params."""
         fixture = FIXTURES / "cf_000_ccsds.grib2"
         grib_bytes = fixture.read_bytes()
 
@@ -394,8 +393,9 @@ class TestEcmwfSourceDownload:
         with httpx.Client(transport=httpx.MockTransport(handler)) as http:
             source.download(http, file, target)
 
-        # Exactly one request, to the .grib2 URL, with no Range header.
+        # Exactly one request, to data.ecmwf.int's .grib2 URL, no Range header.
         assert len(requests_made) == 1
+        assert "data.ecmwf.int" in str(requests_made[0].url)
         assert str(requests_made[0].url).endswith(".grib2")
         assert "range" not in {k.lower() for k in requests_made[0].headers}
         assert target.read_bytes() == grib_bytes
@@ -407,8 +407,10 @@ class TestEcmwfSourceDownload:
                 eccodes.codes_release(msgid)
         assert count == 2  # 2t + 2d, 1 member
 
-    def test_download_failure_leaves_no_target(self, tmp_path):
-        """If the download raises, no file should be left on disk."""
+    def test_fallback_failure_leaves_no_target(self, tmp_path, s3):
+        """When the fallback download itself fails (500), no file (and no
+        .tmp) is left on disk — atomic-write semantics preserved across
+        the S3 → httpx fallthrough."""
         def handler(request):
             return httpx.Response(500)
 
@@ -421,6 +423,116 @@ class TestEcmwfSourceDownload:
                 source.download(http, file, target)
 
         assert not target.exists()
+        assert not target.with_suffix(target.suffix + ".tmp").exists()
+
+
+class TestEcmwfSourceS3Mirror:
+    """EcmwfSource.download prefers the ecmwf-forecasts S3 mirror (boto3 +
+    adaptive retry) and falls back to data.ecmwf.int when S3 hasn't
+    replicated yet.
+
+    Strategy per member_type:
+      - single-member files (fc, cf) → S3 full-file GET (small)
+      - ensemble files (ef, pf)      → S3 parallel single-range GETs
+                                       (~228 MB selection out of ~6 GB file)
+
+    Tests opt into the `s3` fixture (conftest), which spins up moto's
+    in-memory S3 mock with an empty ecmwf-forecasts bucket configured for
+    public-read — real boto3 calls, real S3 response shape including
+    NoSuchKey on missing objects, no network traffic.
+    """
+
+    def _key(self, file):
+        return file.url.removeprefix("https://data.ecmwf.int/forecasts/")
+
+    def test_single_member_uses_s3_full_file(self, tmp_path, s3):
+        """fc/cf files are small (one member); single full-file get_object."""
+        grib_bytes = b"GRIB-single-bytes"
+        source = EcmwfSource("aifs-single", "oper", ["fc"], ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
+        s3.put_object(Bucket="ecmwf-forecasts", Key=self._key(file), Body=grib_bytes)
+
+        target = tmp_path / "fc_000.grib2"
+        with httpx.Client() as http:
+            source.download(http, file, target)
+        assert target.read_bytes() == grib_bytes
+
+    def test_ensemble_uses_s3_byterange(self, tmp_path, s3):
+        """ef/pf files are huge — fetch .index, select param ranges, parallel
+        single-range GETs, concat (GRIB messages self-contained, order
+        irrelevant)."""
+        # Build a 2000-byte object with known bytes at the offsets we'll select
+        full = bytearray(2000)
+        full[0:150] = b"A" * 150     # "2t" (two contiguous index entries that coalesce)
+        full[500:700] = b"B" * 200   # "2d"
+        full[1000:1999] = b"Z" * 999  # ignored param — must not appear in output
+        index = (
+            '{"param": "2t", "_offset": 0,   "_length": 100}\n'
+            '{"param": "2t", "_offset": 100, "_length": 50}\n'
+            '{"param": "2d", "_offset": 500, "_length": 200}\n'
+            '{"param": "ignored", "_offset": 1000, "_length": 999}\n'
+        )
+        source = EcmwfSource("ifs", "enfo", ["ef"], ["2t", "2d"])
+        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
+        key = self._key(file)
+        s3.put_object(Bucket="ecmwf-forecasts", Key=key, Body=bytes(full))
+        s3.put_object(Bucket="ecmwf-forecasts",
+                      Key=key.replace(".grib2", ".index"),
+                      Body=index.encode())
+
+        target = tmp_path / "ef_000.grib2"
+        with httpx.Client() as http:
+            source.download(http, file, target)
+
+        out = target.read_bytes()
+        assert len(out) == 150 + 200
+        assert out.count(b"A") == 150
+        assert out.count(b"B") == 200
+        assert b"Z" not in out
+
+    def test_falls_back_to_ecmwf_when_s3_returns_404(self, tmp_path, s3):
+        """S3 mirror hasn't replicated yet (empty bucket → NoSuchKey) → fall
+        back to httpx against data.ecmwf.int."""
+        source = EcmwfSource("aifs-single", "oper", ["fc"], ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
+        target = tmp_path / "fc_000.grib2"
+
+        ecmwf_bytes = b"data-ecmwf-int-bytes"
+        def handler(request):
+            assert "data.ecmwf.int" in str(request.url)
+            return httpx.Response(200, content=ecmwf_bytes)
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http:
+            source.download(http, file, target)
+
+        assert target.read_bytes() == ecmwf_bytes
+
+    def test_s3_mid_stream_failure_leaves_no_target(self, tmp_path, monkeypatch):
+        """If the S3 download raises after the .tmp file has been opened
+        (mid-stream iter_chunks error), the .tmp is cleaned up — atomic-write
+        semantics preserved on the S3 path. The byterange path uses the same
+        try/finally shape; testing the full-file path is the canary."""
+        from unittest.mock import MagicMock
+        from ecmwf_charts import ecmwf
+
+        def raising_chunks(chunk_size):
+            yield b"partial-bytes"
+            raise RuntimeError("simulated network failure")
+
+        body = MagicMock()
+        body.iter_chunks.side_effect = raising_chunks
+        monkeypatch.setattr(ecmwf._s3, "get_object", lambda **kw: {"Body": body})
+
+        source = EcmwfSource("aifs-single", "oper", ["fc"], ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
+        target = tmp_path / "fc_000.grib2"
+
+        with httpx.Client() as http:
+            with pytest.raises(RuntimeError):
+                source.download(http, file, target)
+
+        assert not target.exists()
+        assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
 # -- DwdSource --
@@ -488,6 +600,36 @@ class TestDwdSourceUrls:
         source = DwdSource("icon-d2-eps", "pf", ["2t", "2d"])
         files = source.files_for_run(datetime(2026, 4, 13, 0), [0, 6])
         assert {f.member_type for f in files} == {"pf"}
+
+
+class TestDwdSourceDownload:
+    """End-to-end DwdSource.download via _fetch_bz2 — atomic write, tmp cleanup."""
+
+    def test_download_writes_target(self, tmp_path):
+        original = b"icon-d2-grib2-bytes"
+        compressed = bz2.compress(original)
+        transport = httpx.MockTransport(lambda r: httpx.Response(200, content=compressed))
+        source = DwdSource("icon-d2", "fc", ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 13, 0), [0])[0]
+        target = tmp_path / file.relative_path
+
+        with httpx.Client(transport=transport) as http:
+            source.download(http, file, target)
+
+        assert target.read_bytes() == original
+
+    def test_tmp_cleaned_on_error(self, tmp_path):
+        transport = httpx.MockTransport(lambda r: httpx.Response(500))
+        source = DwdSource("icon-d2", "fc", ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 13, 0), [0])[0]
+        target = tmp_path / file.relative_path
+
+        with httpx.Client(transport=transport) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                source.download(http, file, target)
+
+        assert not target.exists()
+        assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
 # -- _fetch_bz2 --
@@ -678,6 +820,20 @@ class TestDwdV1EnsembleFiles:
         assert len(files) == 1
         assert files[0].member is None
         assert files[0].n_members is None
+
+    def test_tmp_cleaned_on_error(self, tmp_path):
+        """DwdV1Source.download → _fetch_plain; HTTP 500 leaves no target or .tmp."""
+        source = DwdV1Source("icon-d2-ruc", "fc", ["2t"])
+        file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
+        target = tmp_path / file.relative_path
+
+        transport = httpx.MockTransport(lambda r: httpx.Response(500))
+        with httpx.Client(transport=transport) as http:
+            with pytest.raises(httpx.HTTPStatusError):
+                source.download(http, file, target)
+
+        assert not target.exists()
+        assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
 # -- MeteoFranceDataGouvSource --
