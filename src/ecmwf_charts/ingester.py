@@ -264,7 +264,7 @@ class Ingester:
                 ),
                 retry=RETRY,
             ),
-            timeout=httpx.Timeout(10.0, read=300.0),
+            timeout=httpx.Timeout(10.0, read=300.0, pool=600.0),
         )
         self.max_workers = max_workers
         self._queue: queue.Queue[DownloadJob | None] = queue.Queue()
