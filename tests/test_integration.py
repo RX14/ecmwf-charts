@@ -30,8 +30,9 @@ class RecordingSource:
     """A real Source implementation (not a mock) that records every call
     and copies a grid_simple fixture on download."""
 
-    def __init__(self, member_types):
+    def __init__(self, member_types, params=("2t", "2d")):
         self.member_types = member_types
+        self.params = list(params)
         self.files_for_run_calls: list[tuple] = []
         self.download_calls: list[RemoteFile] = []
 

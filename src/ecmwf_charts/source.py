@@ -351,7 +351,7 @@ class _DwdSourceBase:
     ):
         self._endpoint = endpoint
         self.member_types = [member_type]
-        self._params = params
+        self.params = params
 
     @property
     def stored_member_types(self) -> list[str]:
@@ -363,7 +363,7 @@ class _DwdSourceBase:
         """All files for a run, ordered step-first then param-within-step."""
         files = []
         for step in steps:
-            for param in self._params:
+            for param in self.params:
                 files.append(RemoteFile(
                     url=self._forecast_url(init_time, step, param),
                     relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
@@ -425,7 +425,7 @@ class DwdV1Source(_DwdSourceBase):
         """
         files = []
         for step in steps:
-            for param in self._params:
+            for param in self.params:
                 if self._n_members == 0:
                     files.append(RemoteFile(
                         url=self._forecast_url(init_time, step, param),
@@ -469,12 +469,20 @@ class DwdV1Source(_DwdSourceBase):
 MF_DATA_GOUV_BASE = "https://object.files.data.gouv.fr/meteofrance-pnt/pnt"
 
 
+_AROME_FRANCE_PARAMS = [
+    "2t", "2r", "10u", "10v", "max_10efg", "max_10nfg",
+    "sp", "hcc", "mcc", "lcc",
+    "tirf", "tsnowp", "tgrp", "CAPE_INS",
+]
+
+
 class MeteoFranceDataGouvSource:
     """Météo-France open data via data.gouv.fr — bulk GRIB per (step, package).
 
     A "package" (e.g. SP1, SP2) bundles many params at one step into a single
-    GRIB file. The ingester reads all messages and writes one OM per param;
-    no params filter is applied at download time.
+    GRIB file. The ingester filters to `params` at conversion time using the
+    expected_params defense; the download itself is unfiltered (a single
+    streaming GET per package).
 
     URL pattern:
         {base}/{run_iso}Z/{endpoint}/{subgroup}/{package}/
@@ -487,11 +495,13 @@ class MeteoFranceDataGouvSource:
         subgroup: str,
         member_type: str,
         packages: list[str],
+        params: list[str] | None = None,
     ):
         self._endpoint = endpoint
         self._subgroup = subgroup
         self.member_types = [member_type]
         self._packages = packages
+        self.params = params if params is not None else list(_AROME_FRANCE_PARAMS)
 
     @property
     def stored_member_types(self) -> list[str]:

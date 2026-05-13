@@ -95,7 +95,7 @@ class TestReaderUnstructuredDispatch:
         grib = ICON_D2_FIXTURE_DIR / "fc_2t_000.grib2"
         om_dir = tmp_path / "om"
         om_dir.mkdir()
-        _, param_files = _convert_to_om(grib, om_dir, "fc", 0)
+        _, param_files = _convert_to_om(grib, om_dir, "fc", 0, expected_params={"2t"})
         store.register_forecasts(run, "2026-04-13T00:00:00", MemberType.FC, "https://test/fc_000", param_files)
         return store, run
 

@@ -80,11 +80,17 @@ _OM_SCALE_FACTOR: dict[str, float] = {
 
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str, step: int,
+    expected_params: set[str],
 ) -> tuple[str, list[tuple[str, Path]]]:
     """Read a GRIB file, convert each param to an OM file in display units.
 
     Returns (actual_member_type, [(param, om_path), ...]).
     The member_type may differ from the input if remapped (e.g. ef → pf).
+
+    GRIB messages whose shortName isn't in expected_params are skipped — this
+    defends against bulk GRIB files (Météo-France packages, ECMWF full-file
+    downloads) that bundle many params we don't want and may use units we
+    don't have conversions for.
     """
     # EF → PF: 50r1+ EF files contain only perturbed members; in case of a
     # legacy 49r1-shape file with member 0 present, strip it (oper/fc provides
@@ -103,10 +109,12 @@ def _convert_to_om(
         while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
             try:
                 param = eccodes.codes_get(msgid, "shortName")
-                if param == "unknown":
-                    # Local-table product (e.g. Météo-France) not in eccodes' tables.
-                    continue
                 param = _SHORTNAME_ALIASES.get(param, param)
+                if param not in expected_params:
+                    # Not one we ingest. Subsumes the eccodes "unknown" case
+                    # for local-table products (Météo-France) and silently
+                    # drops any extras in bulk grib files.
+                    continue
                 units = eccodes.codes_get(msgid, "units")
                 if units not in _UNIT_CONVERSIONS:
                     raise ValueError(
@@ -178,7 +186,7 @@ def _convert_to_om(
 
 
 def _convert_ensemble_member(
-    member_grib: Path, file: RemoteFile,
+    member_grib: Path, file: RemoteFile, expected_params: set[str],
 ) -> tuple[str, list[tuple[str, Path]]]:
     """After downloading one ensemble member GRIB, check if all members
     for this (step, member_type, param) are present. If so, concatenate
@@ -201,7 +209,9 @@ def _convert_ensemble_member(
             for mg in member_gribs:
                 f.write(mg.read_bytes())
 
-        actual_mt, param_files = _convert_to_om(concat_tmp, run_dir, file.member_type, file.step)
+        actual_mt, param_files = _convert_to_om(
+            concat_tmp, run_dir, file.member_type, file.step, expected_params,
+        )
     finally:
         concat_tmp.unlink(missing_ok=True)
 
@@ -325,19 +335,20 @@ class Ingester:
                             job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
 
+        expected_params = set(job.source.params)
         if job.file.n_members:
             # Ensemble member — accumulate with siblings and reconvert
-            actual_mt, param_files = _convert_ensemble_member(target, job.file)
+            actual_mt, param_files = _convert_ensemble_member(target, job.file, expected_params)
         else:
             actual_mt, param_files = _convert_to_om(
                 target, target.parent, job.file.member_type, job.file.step,
+                expected_params,
             )
             target.unlink()
 
         if param_files:
             got_params = {p for p, _ in param_files}
-            expected_params = set(getattr(job.source, 'params', []) or [])
-            if expected_params and got_params != expected_params:
+            if got_params != expected_params:
                 log.warning("[%s] Param mismatch in %s: expected %s, got %s",
                             job.run.model, job.file.relative_path,
                             sorted(expected_params), sorted(got_params))
