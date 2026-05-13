@@ -97,10 +97,13 @@ def _s3_byterange(key: str, target: Path, params: list[str]) -> bool:
             )
             return r["Body"].read()
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=S3_CONCURRENT_RANGES) as pool:
-            bodies = list(pool.map(fetch, ranges))
-        with open(tmp, "wb") as f:
-            for body in bodies:
+        # Stream each fetched range straight to .tmp as it completes —
+        # bounds memory use (only ~S3_CONCURRENT_RANGES bodies in flight,
+        # not the whole selection) and makes the partial file visible on
+        # disk for the duration of a long download.
+        with open(tmp, "wb") as f, \
+             concurrent.futures.ThreadPoolExecutor(max_workers=S3_CONCURRENT_RANGES) as pool:
+            for body in pool.map(fetch, ranges):
                 f.write(body)
         tmp.replace(target)
         return True
