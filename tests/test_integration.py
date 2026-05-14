@@ -34,6 +34,8 @@ class RecordingSource:
     def __init__(self, member_types, params=("2t", "2d")):
         self.member_types = member_types
         self.params = list(params)
+        # No office reference needed — download() ignores http (copies a
+        # fixture). Stand-in source for testing the ingester wiring.
         self.files_for_run_calls: list[tuple] = []
         self.download_calls: list[RemoteFile] = []
 
@@ -52,7 +54,7 @@ class RecordingSource:
                 ))
         return files
 
-    def download(self, http, file, target):
+    def download(self, file, target):
         self.download_calls.append(file)
         shutil.copy(FIXTURES / "cf_000.grib2", target)
 
@@ -85,7 +87,7 @@ async def test_full_pipeline_happy_path(tmp_path):
 
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
     sync_http = httpx.Client()
-    ingester = Ingester(store, http=sync_http, max_workers=2)
+    ingester = Ingester(store, max_workers=2)
     ingester.start()
 
     source = RecordingSource(member_types=["cf", "pf"])
@@ -160,7 +162,7 @@ async def test_backburner_picks_up_initially_unavailable_file(tmp_path):
 
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
     sync_http = httpx.Client()
-    ingester = Ingester(store, http=sync_http, max_workers=1)
+    ingester = Ingester(store, max_workers=1)
     ingester.start()
 
     source = RecordingSource(member_types=["cf"])
@@ -214,7 +216,7 @@ _ICON_D2_FIXTURE = FIXTURES / "icon-d2" / "fc_2t_000.grib2"
 _ICON_D2_BZ2 = bz2.compress(_ICON_D2_FIXTURE.read_bytes())
 
 
-def _make_icon_d2_config(steps=(0,), params=("2t",)):
+def _make_icon_d2_config(office, steps=(0,), params=("2t",)):
     """A minimal ICON-D2 deterministic config — one step, one param by
     default to keep the integration test fast."""
     return ProductConfig(
@@ -227,13 +229,14 @@ def _make_icon_d2_config(steps=(0,), params=("2t",)):
         detect_interval_seconds=300,
         chase_file_timeout_seconds=180,
         source=DwdSource(
+            office=office,
             endpoint="icon-d2", member_type="fc", params=list(params),
         ),
     )
 
 
 @pytest.mark.asyncio
-async def test_icon_d2_pipeline_end_to_end(tmp_path):
+async def test_icon_d2_pipeline_end_to_end(tmp_path, mock_office):
     """Real DwdSource + real Scheduler + real Ingester + real Store + real
     Reader, with only HTTP and the clock substituted.
 
@@ -247,7 +250,6 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
 
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
 
-    config = _make_icon_d2_config(steps=(0,), params=("2t",))
     http_requests: list[httpx.Request] = []
 
     def handler(request):
@@ -257,11 +259,11 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path):
         # GET: serve the bz2-compressed ICON-D2 forecast fixture.
         return httpx.Response(200, content=_ICON_D2_BZ2)
 
-    # Unlike the ECMWF test, DwdSource does real HTTP inside download() —
-    # the Ingester's sync client is the one the office would build, so we
-    # construct it with the MockTransport directly and inject.
-    sync_http = httpx.Client(transport=httpx.MockTransport(handler))
-    ingester = Ingester(store, http=sync_http, max_workers=1)
+    # DwdSource reads its http through the office it's constructed with; the
+    # mock_office fixture provides one whose http is wired to the MockTransport.
+    office = mock_office(handler=handler)
+    config = _make_icon_d2_config(office, steps=(0,), params=("2t",))
+    ingester = Ingester(store, max_workers=1)
     ingester.start()
 
     http = httpx.AsyncClient(transport=httpx.MockTransport(handler))

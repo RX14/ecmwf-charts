@@ -13,7 +13,6 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from httpx_retries import Retry
 
 from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
@@ -61,10 +60,12 @@ class _DwdSourceBase:
 
     def __init__(
         self,
+        office,
         endpoint: str,
         member_type: str,
         params: list[str],
     ):
+        self._office = office
         self._endpoint = endpoint
         self.member_types = [member_type]
         self.params = params
@@ -92,15 +93,15 @@ class _DwdSourceBase:
     def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
         raise NotImplementedError
 
-    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
+    def download(self, file: RemoteFile, target: Path) -> None:
         raise NotImplementedError
 
 
 class DwdSource(_DwdSourceBase):
     """Legacy DWD URL scheme — bz2-compressed, flat directory per run hour."""
 
-    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
-        _fetch_bz2(http, file.url, target)
+    def download(self, file: RemoteFile, target: Path) -> None:
+        _fetch_bz2(self._office.http, file.url, target)
 
     def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
         dt = init_time.strftime("%Y%m%d%H")
@@ -125,12 +126,13 @@ class DwdV1Source(_DwdSourceBase):
 
     def __init__(
         self,
+        office,
         endpoint: str,
         member_type: str,
         params: list[str],
         n_members: int = 0,
     ):
-        super().__init__(endpoint, member_type, params)
+        super().__init__(office, endpoint, member_type, params)
         self._n_members = n_members
 
     def files_for_run(
@@ -165,8 +167,8 @@ class DwdV1Source(_DwdSourceBase):
                         ))
         return files
 
-    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
-        _fetch_plain(http, file.url, target)
+    def download(self, file: RemoteFile, target: Path) -> None:
+        _fetch_plain(self._office.http, file.url, target)
 
     def _forecast_url(
         self, init_time: datetime, step: int, param: str, *, member: int | None = None,
@@ -182,6 +184,21 @@ class DwdV1Source(_DwdSourceBase):
             f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
             f"r/{iso}/e/{member:02d}/s/PT{step:03d}H00M.grib2"
         )
+
+
+# -- Office runtime --
+
+class _DwdOffice(Office):
+    """DWD runtime entrypoint — inherits all Office defaults.
+
+    DWD opendata is permissive on concurrent connections so the default
+    4-conn pool + 5s scheduler keepalive applies as-is.
+    """
+
+    name = "dwd"
+
+
+DWDOffice = _DwdOffice()
 
 
 # -- ProductConfigs --
@@ -200,6 +217,7 @@ ICON_D2_SINGLE = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=300,      # step 1 drops ~3min after step 0
     source=DwdSource(
+        office=DWDOffice,
         endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
     ),
     analysis_steps=[0, 1, 2],
@@ -215,6 +233,7 @@ ICON_D2_ENS = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=300,      # step 1 drops ~3min after step 0
     source=DwdSource(
+        office=DWDOffice,
         endpoint="icon-d2-eps", member_type="pf", params=_ICON_D2_PARAMS,
     ),
 )
@@ -229,6 +248,7 @@ ICON_D2_RUC = ProductConfig(
     detect_interval_seconds=60,
     chase_file_timeout_seconds=150,
     source=DwdV1Source(
+        office=DWDOffice,
         endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
     ),
     analysis_steps=[0],
@@ -244,26 +264,10 @@ ICON_D2_RUC_EPS = ProductConfig(
     detect_interval_seconds=60,
     chase_file_timeout_seconds=150,
     source=DwdV1Source(
+        office=DWDOffice,
         endpoint="icon-d2-ruc-eps", member_type="pf", params=_ICON_D2_PARAMS,
         n_members=20,
     ),
 )
 
-
-# -- Office config --
-
-# DWD opendata is permissive on concurrent connections — bump the downloader
-# pool to 4 conns, and let the scheduler client keep idle HEAD connections
-# open for the httpx default 5s (no point thrashing).
-DWDOffice = Office(
-    name="dwd",
-    products=[ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC, ICON_D2_RUC_EPS],
-    downloader_limits=httpx.Limits(max_connections=4),
-    downloader_retry=Retry(
-        total=5, backoff_factor=15, max_backoff_wait=600,
-        status_forcelist=frozenset([429, 500, 502, 503, 504]),
-    ),
-    downloader_timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0),
-    scheduler_limits=httpx.Limits(max_connections=1, keepalive_expiry=5.0),
-    scheduler_timeout=httpx.Timeout(10.0),
-)
+DWDOffice.products = [ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC, ICON_D2_RUC_EPS]

@@ -50,7 +50,7 @@ class FakeSource:
                 ))
         return files
 
-    def download(self, http, file, target):
+    def download(self, file, target):
         pass
 
 

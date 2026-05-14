@@ -1,23 +1,30 @@
-"""ProductConfig + Office dataclasses, plus pure scheduling helpers.
+"""ProductConfig + Office, plus pure scheduling helpers.
 
 ProductConfig describes one data stream: which model, which steps, when
-it's released, and how to download it. Office bundles a met office's
-products with the HTTP pool/retry/timeout settings used by the
-downloader and scheduler.
+it's released, and how to download it.
+
+``Office`` is each met office's runtime entrypoint — lazy downloader
+client, scheduler HEAD client, per-office Ingester, schedulers in a
+nested TaskGroup. Per-office subclasses override class-level
+``downloader_*`` / ``scheduler_*`` knobs where they need to diverge;
+future schedulers (DWD's ``alda.log``) can override ``run()`` wholesale
+while keeping the ``http`` plumbing.
 
 Concrete ProductConfig instances and Office singletons live in their
 per-office modules (``ecmwf.py``, ``dwd.py``, ``meteofrance.py``);
-``offices.py`` aggregates them. This module only carries the dataclass
-definitions and the scheduling functions that operate on a single
-ProductConfig without needing the full registry.
+``offices.py`` aggregates them.
 """
 
+import asyncio
+import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any
 
 import httpx
-from httpx_retries import Retry
+from httpx_retries import Retry, RetryTransport
+
+from ecmwf_charts.source import Source
+from ecmwf_charts.store import Store
 
 
 @dataclass
@@ -30,7 +37,7 @@ class ProductConfig:
     initial_detect_interval_seconds: int  # starting interval, doubles until detect_interval_seconds
     detect_interval_seconds: int          # max polling interval during detect phase
     chase_file_timeout_seconds: int       # per-file polling budget in _chase before backburning
-    source: Any   # has .files_for_run(init_time, steps) and .download(http, file, target)
+    source: Source   # the Source protocol from source.py
     analysis_steps: list[int] = ()  # steps to store as analysis (empty = no analysis)
 
     def steps_for(self, hour: int) -> list[int]:
@@ -44,20 +51,77 @@ class ProductConfig:
         return self.earliest_release_minutes
 
 
-@dataclass
-class Office:
-    """A met office's products plus the HTTP pool config used to talk to it.
+# Shared defaults that have proven to work across all three offices so far.
+# Per-office subclasses override only what genuinely differs (e.g. ECMWF's
+# tighter downloader pool and shorter scheduler keepalive).
+_DEFAULT_DOWNLOADER_RETRY = Retry(
+    total=5, backoff_factor=15, max_backoff_wait=600,
+    status_forcelist=frozenset([429, 500, 502, 503, 504]),
+)
+_DEFAULT_DOWNLOADER_TIMEOUT = httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0)
+_DEFAULT_SCHEDULER_TIMEOUT = httpx.Timeout(10.0)
 
-    Office.__init__ is declarative — no httpx.Client construction happens
-    at import time. The orchestrator materializes the live runtime later.
+
+class Office:
+    """Canonical Office implementation — lazy downloader client + the
+    default detect-poll Scheduler topology.
+
+    Subclasses set ``name`` and override the ``downloader_*`` /
+    ``scheduler_*`` class attributes where they need different pool
+    shapes. Sources reference their office via ``source._office`` set
+    at construction; the downloader Client is built on first read of
+    ``self.http`` (typically by a worker thread calling
+    ``Source.download``) and torn down by ``run()`` on exit.
     """
-    name: str
-    products: list[ProductConfig]
-    downloader_limits: httpx.Limits
-    downloader_retry: Retry
-    downloader_timeout: httpx.Timeout
-    scheduler_limits: httpx.Limits
-    scheduler_timeout: httpx.Timeout
+
+    name: str = ""
+
+    downloader_limits: httpx.Limits = httpx.Limits(max_connections=4)
+    downloader_retry: Retry = _DEFAULT_DOWNLOADER_RETRY
+    downloader_timeout: httpx.Timeout = _DEFAULT_DOWNLOADER_TIMEOUT
+    scheduler_limits: httpx.Limits = httpx.Limits(max_connections=1, keepalive_expiry=5.0)
+    scheduler_timeout: httpx.Timeout = _DEFAULT_SCHEDULER_TIMEOUT
+
+    def __init__(self):
+        self._http: httpx.Client | None = None
+        self.products: list[ProductConfig] = []
+
+    @property
+    def http(self) -> httpx.Client:
+        if self._http is None:
+            self._http = httpx.Client(
+                transport=RetryTransport(
+                    transport=httpx.HTTPTransport(limits=self.downloader_limits),
+                    retry=self.downloader_retry,
+                ),
+                timeout=self.downloader_timeout,
+            )
+        return self._http
+
+    async def run(self, store: Store) -> None:
+        # Lazy imports — Ingester/Scheduler pull in reader.py which imports
+        # back into offices.py; deferring keeps module-import acyclic.
+        from ecmwf_charts.ingester import Ingester
+        from ecmwf_charts.scheduler import Scheduler
+
+        async_http = httpx.AsyncClient(
+            limits=self.scheduler_limits, timeout=self.scheduler_timeout,
+        )
+        ingester = Ingester(
+            store, max_workers=int(os.environ.get("ECMWF_WORKERS", "4")),
+        )
+        ingester.start()
+        try:
+            async with asyncio.TaskGroup() as tg:
+                for product in self.products:
+                    scheduler = Scheduler(store, ingester, product, http=async_http)
+                    tg.create_task(scheduler.run())
+        finally:
+            ingester.stop()
+            if self._http is not None:
+                self._http.close()
+                self._http = None
+            await async_http.aclose()
 
 
 # -- Pure scheduling functions --

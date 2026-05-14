@@ -1,14 +1,10 @@
-"""Source protocol — RemoteFile dataclass + shared streaming-GET helper.
+"""Source protocol — RemoteFile dataclass, the Source typing.Protocol, and
+the shared streaming-GET helper.
 
 A Source knows how to generate a list of remote files for a forecast run
 and how to download each file. The scheduler and ingester are
 source-agnostic: they iterate files without knowing the data provider's
 URL scheme or download mechanics.
-
-Source protocol (duck-typed):
-    files_for_run(init_time, steps) → list[RemoteFile]
-    download(http, file, target)    → None
-    params: list[str]               # shortNames the source produces
 
 Per-office implementations live in ``ecmwf.py``, ``dwd.py``, and
 ``meteofrance.py``. This module only carries the bits genuinely shared
@@ -17,7 +13,9 @@ across them.
 
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
+from typing import Protocol
 
 import httpx
 
@@ -42,6 +40,29 @@ class RemoteFile:
     # so it doesn't fire spuriously when a per-param file legitimately has
     # only one of the source's declared params.
     expected_params: frozenset[str] = frozenset()
+
+
+class Source(Protocol):
+    """The contract every per-office Source class satisfies.
+
+    ``http`` is set by ``Office.run`` before any download is dispatched —
+    callers must not depend on it being non-None at construction time.
+    Sources construct ``self.http = None`` in __init__ and assert it's
+    set when ``download`` is invoked.
+    """
+
+    member_types: list[str]
+    params: list[str]
+    http: httpx.Client | None
+
+    @property
+    def stored_member_types(self) -> list[str]: ...
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]: ...
+
+    def download(self, file: RemoteFile, target: Path) -> None: ...
 
 
 def _fetch_plain(

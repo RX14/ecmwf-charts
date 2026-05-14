@@ -26,7 +26,6 @@ import httpx
 from botocore import UNSIGNED
 from botocore.config import Config
 from botocore.exceptions import ClientError
-from httpx_retries import Retry
 
 from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
@@ -308,11 +307,13 @@ class EcmwfSource:
 
     def __init__(
         self,
+        office,
         model: str,
         stream: str | dict[int, str],
         member_types: list[str],
         params: list[str],
     ):
+        self._office = office
         self.model = model
         self.stream = stream
         self.member_types = member_types
@@ -346,9 +347,7 @@ class EcmwfSource:
                 ))
         return files
 
-    def download(
-        self, http: httpx.Client, file: RemoteFile, target: Path,
-    ) -> None:
+    def download(self, file: RemoteFile, target: Path) -> None:
         """Try the S3 mirror first (fast on a server in Europe, offloads
         ECMWF's origin); fall back to data.ecmwf.int when S3 hasn't
         replicated yet (typically for freshly-published runs).
@@ -381,7 +380,26 @@ class EcmwfSource:
             return
         # S3 hasn't replicated yet (we're keeping pace with publication
         # faster than the mirror) — pull from data.ecmwf.int origin.
-        _fetch_plain(http, file.url, target, log_label=f"{prefix} ECMWF full {filename}")
+        _fetch_plain(self._office.http, file.url, target, log_label=f"{prefix} ECMWF full {filename}")
+
+
+# -- Office runtime --
+
+class _EcmwfOffice(Office):
+    """ECMWF runtime entrypoint.
+
+    ECMWF is sensitive to concurrent connections per IP and serves
+    multipart byterange responses far slower than full-file GETs since
+    50r1 — hence the tight downloader pool (2 conns) and the 2s scheduler
+    keepalive so idle HEAD slots free up quickly between hosts.
+    """
+
+    name = "ecmwf"
+    downloader_limits = httpx.Limits(max_connections=2)
+    scheduler_limits = httpx.Limits(max_connections=1, keepalive_expiry=2.0)
+
+
+ECMWFOffice = _EcmwfOffice()
 
 
 # -- ProductConfigs --
@@ -401,6 +419,7 @@ AIFS_ENS = ProductConfig(
     detect_interval_seconds=180,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
+        office=ECMWFOffice,
         model="aifs-ens", stream="enfo",
         member_types=["cf", "pf"], params=_ECMWF_PARAMS,
     ),
@@ -417,6 +436,7 @@ IFS_ENS = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
+        office=ECMWFOffice,
         model="ifs", stream="enfo",
         member_types=["ef"], params=_ECMWF_PARAMS,
     ),
@@ -433,6 +453,7 @@ IFS_SINGLE = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
+        office=ECMWFOffice,
         model="ifs", stream="oper",
         member_types=["fc"], params=_ECMWF_PARAMS,
     ),
@@ -449,27 +470,10 @@ AIFS_SINGLE = ProductConfig(
     detect_interval_seconds=180,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
     source=EcmwfSource(
+        office=ECMWFOffice,
         model="aifs-single", stream="oper",
         member_types=["fc"], params=_ECMWF_PARAMS,
     ),
 )
 
-
-# -- Office config --
-
-# ECMWF is sensitive to concurrent connections per IP and serves multipart
-# byterange responses far slower than full-file GETs since 50r1 — hence the
-# tight downloader pool (2 conns, 600s pool wait for big files) and the 2s
-# scheduler keepalive so idle HEAD slots free up quickly between hosts.
-ECMWFOffice = Office(
-    name="ecmwf",
-    products=[IFS_SINGLE, IFS_ENS, AIFS_SINGLE, AIFS_ENS],
-    downloader_limits=httpx.Limits(max_connections=2),
-    downloader_retry=Retry(
-        total=5, backoff_factor=15, max_backoff_wait=600,
-        status_forcelist=frozenset([429, 500, 502, 503, 504]),
-    ),
-    downloader_timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0),
-    scheduler_limits=httpx.Limits(max_connections=1, keepalive_expiry=2.0),
-    scheduler_timeout=httpx.Timeout(10.0),
-)
+ECMWFOffice.products = [IFS_SINGLE, IFS_ENS, AIFS_SINGLE, AIFS_ENS]

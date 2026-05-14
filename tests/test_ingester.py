@@ -46,7 +46,7 @@ def fake_source(side_effect=None, params=None):
     params declares what shortNames the converted OM should retain; defaults
     to the AIFS fixture's contents so the filter passes them through.
     """
-    def default_download(http, file, target):
+    def default_download(file, target):
         shutil.copy(FIXTURES / "cf_000.grib2", target)
 
     source = MagicMock()
@@ -72,12 +72,10 @@ def store(tmp_path):
 
 @pytest.fixture
 def ingester(store):
-    http = httpx.Client()
-    ing = Ingester(store, http=http, max_workers=2)
+    ing = Ingester(store, max_workers=2)
     ing.start()
     yield ing
     ing.stop()
-    http.close()
 
 
 def _drain(ingester):
@@ -257,7 +255,7 @@ class TestParamVerification:
         # File declares 3 expected params, but cf_000 only has 2t + 2d.
         source = MagicMock()
         source.params = ["2t", "2d", "nonexistent"]
-        source.download.side_effect = lambda http, file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
+        source.download.side_effect = lambda file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
         file = make_file(step=0, expected_params={"2t", "2d", "nonexistent"})
         ingester.submit(DownloadJob(run=run, file=file, source=source))
         _drain(ingester)
@@ -269,7 +267,7 @@ class TestParamVerification:
         # Default fake_source copies cf_000.grib2 which has 2t, 2d
         source = MagicMock()
         source.params = ["2t", "2d"]
-        source.download.side_effect = lambda http, file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
+        source.download.side_effect = lambda file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
         ingester.submit(make_job(run, step=0, source=source))
         _drain(ingester)
         assert not any("Param mismatch" in m for m in caplog.messages)
@@ -284,7 +282,7 @@ class TestParamVerification:
         source = MagicMock()
         # Source-level params is the full set (what the source ultimately produces)
         source.params = ["2t", "2d"]
-        source.download.side_effect = lambda http, file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
+        source.download.side_effect = lambda file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
         # The file declares only {"2t"} — got_params will also be {"2t"} because
         # the conversion-time filter uses expected_params too.
         file = RemoteFile(
@@ -495,7 +493,7 @@ class TestIngester:
         _drain(ingester)
 
         call_args = source.download.call_args
-        http_arg, file_arg, target_arg = call_args.args
+        file_arg, target_arg = call_args.args
         assert file_arg.step == 24
         assert file_arg.member_type == "cf"
         expected = store.data_dir / "aifs" / "2026-04-10-12z" / "cf_024.grib2"
@@ -536,7 +534,7 @@ class TestIngester:
         run = make_run(store)
 
         call_count = 0
-        def fail_then_succeed(http, file, target):
+        def fail_then_succeed(file, target):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -560,7 +558,7 @@ class TestIngester:
         run = make_run(store)
 
         call_count = 0
-        def always_fail(http, file, target):
+        def always_fail(file, target):
             nonlocal call_count
             call_count += 1
             raise httpx.ConnectError("connection refused")
@@ -580,7 +578,7 @@ class TestIngester:
         run = make_run(store)
 
         call_count = 0
-        def always_fail(http, file, target):
+        def always_fail(file, target):
             nonlocal call_count
             call_count += 1
             raise httpx.HTTPStatusError(
@@ -602,7 +600,7 @@ class TestIngester:
         run = make_run(store)
 
         call_count = 0
-        def fail_then_succeed(http, file, target):
+        def fail_then_succeed(file, target):
             nonlocal call_count
             call_count += 1
             if call_count == 1:
@@ -627,7 +625,7 @@ class TestIngester:
         run = make_run(store)
 
         call_count = 0
-        def always_fail(http, file, target):
+        def always_fail(file, target):
             nonlocal call_count
             call_count += 1
             raise httpx.ReadError("peer closed connection")
@@ -684,18 +682,19 @@ class TestIngester:
         assert analysis_forecasts[0].file_path.exists()
         assert "analysis" in str(analysis_forecasts[0].file_path)
 
-    def test_ingests_with_real_meteofrance_source(self, store, ingester):
+    def test_ingests_with_real_meteofrance_source(self, store, ingester, mock_office):
         """Ingester must handle a real MeteoFranceDataGouvSource through the
         full convert pipeline — exercises the source protocol contract that
         `.params` exists for downstream filtering."""
         from ecmwf_charts.meteofrance import MeteoFranceDataGouvSource
 
         real_source = MeteoFranceDataGouvSource(
+            office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages=["SP1"],
         )
         # Stub the network: copy the AROME bulk-grib fixture as the download.
-        real_source.download = lambda http, f, t: shutil.copy(FIXTURES / "arome_units.grib2", t)
+        real_source.download = lambda f, t: shutil.copy(FIXTURES / "arome_units.grib2", t)
 
         run = store.create_run("arome-france", datetime(2026, 4, 10, 0))
         # Use the real source's files_for_run so the RemoteFile carries the

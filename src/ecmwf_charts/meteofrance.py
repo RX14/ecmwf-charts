@@ -11,7 +11,6 @@ from datetime import datetime
 from pathlib import Path
 
 import httpx
-from httpx_retries import Retry
 
 from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
@@ -42,12 +41,14 @@ class MeteoFranceDataGouvSource:
 
     def __init__(
         self,
+        office,
         endpoint: str,
         subgroup: str,
         member_type: str,
         packages: list[str],
         params: list[str] | None = None,
     ):
+        self._office = office
         self._endpoint = endpoint
         self._subgroup = subgroup
         self.member_types = [member_type]
@@ -82,8 +83,19 @@ class MeteoFranceDataGouvSource:
             f"{self._endpoint}__{self._subgroup}__{package}__{step:02d}H__{iso}.grib2"
         )
 
-    def download(self, http: httpx.Client, file: RemoteFile, target: Path) -> None:
-        _fetch_plain(http, file.url, target)
+    def download(self, file: RemoteFile, target: Path) -> None:
+        _fetch_plain(self._office.http, file.url, target)
+
+
+# -- Office runtime --
+
+class _MeteoFranceOffice(Office):
+    """Météo-France runtime entrypoint — inherits all Office defaults."""
+
+    name = "meteofrance"
+
+
+METEOFRANCEOffice = _MeteoFranceOffice()
 
 
 # -- ProductConfig --
@@ -98,24 +110,11 @@ AROME_FRANCE = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=300,
     source=MeteoFranceDataGouvSource(
+        office=METEOFRANCEOffice,
         endpoint="arome", subgroup="001", member_type="fc",
         packages=["SP1", "SP2"],
     ),
     analysis_steps=[0, 1, 2],
 )
 
-
-# -- Office config --
-
-METEOFRANCEOffice = Office(
-    name="meteofrance",
-    products=[AROME_FRANCE],
-    downloader_limits=httpx.Limits(max_connections=4),
-    downloader_retry=Retry(
-        total=5, backoff_factor=15, max_backoff_wait=600,
-        status_forcelist=frozenset([429, 500, 502, 503, 504]),
-    ),
-    downloader_timeout=httpx.Timeout(connect=10.0, read=300.0, write=10.0, pool=600.0),
-    scheduler_limits=httpx.Limits(max_connections=1, keepalive_expiry=5.0),
-    scheduler_timeout=httpx.Timeout(10.0),
-)
+METEOFRANCEOffice.products = [AROME_FRANCE]

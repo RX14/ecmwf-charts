@@ -1,9 +1,9 @@
 """Main application entrypoint.
 
-Starts the HTTP API, the per-office download stacks (one sync HTTP client
-+ Ingester for downloads, one async HTTP client for HEAD polling), and
-one Scheduler per ProductConfig wired to its office's clients. The store
-is the shared state across all offices.
+Starts the HTTP API, the retention loop, and each office's runtime via
+``Office.run(store)``. Each office owns its own HTTP pools, ingester,
+and scheduler topology — app.py just hands them the store and lets
+them orchestrate.
 """
 
 import asyncio
@@ -13,38 +13,14 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-import httpx
-from httpx_retries import RetryTransport
 import uvicorn
 
 from ecmwf_charts.api import make_app
-from ecmwf_charts.ingester import Ingester
 from ecmwf_charts.offices import OFFICES
-from ecmwf_charts.products import Office
-from ecmwf_charts.scheduler import Scheduler
 from ecmwf_charts.store import Store
 
 log = logging.getLogger(__name__)
 API_PORT = 8000
-
-
-def _build_sync_http(office: Office) -> httpx.Client:
-    """Sync client used by the office's Ingester for downloads."""
-    return httpx.Client(
-        transport=RetryTransport(
-            transport=httpx.HTTPTransport(limits=office.downloader_limits),
-            retry=office.downloader_retry,
-        ),
-        timeout=office.downloader_timeout,
-    )
-
-
-def _build_async_http(office: Office) -> httpx.AsyncClient:
-    """Async client used by the office's schedulers for HEAD polling."""
-    return httpx.AsyncClient(
-        limits=office.scheduler_limits,
-        timeout=office.scheduler_timeout,
-    )
 
 
 async def main():
@@ -56,21 +32,6 @@ async def main():
 
     data_dir = _data_dir()
     store = Store(data_dir / "index.db", data_dir)
-
-    # Per-office runtime: each office gets its own sync HTTP pool for downloads,
-    # async HTTP pool for HEAD polling, and Ingester worker queue. Isolation
-    # means a slow host (e.g. ECMWF) can't starve another office's traffic.
-    office_runtimes: list[tuple[httpx.Client, httpx.AsyncClient, Ingester]] = []
-    for office in OFFICES:
-        sync_http = _build_sync_http(office)
-        async_http = _build_async_http(office)
-        ingester = Ingester(
-            store,
-            http=sync_http,
-            max_workers=int(os.environ.get("ECMWF_WORKERS", "4")),
-        )
-        ingester.start()
-        office_runtimes.append((sync_http, async_http, ingester))
 
     _build_frontend()
     app = make_app(store)
@@ -84,16 +45,10 @@ async def main():
         async with asyncio.TaskGroup() as tg:
             tg.create_task(server.serve())
             tg.create_task(_retention_loop(store))
-            for office, (_, async_http, ingester) in zip(OFFICES, office_runtimes):
-                for product in office.products:
-                    scheduler = Scheduler(store, ingester, product, http=async_http)
-                    tg.create_task(scheduler.run())
+            for office in OFFICES:
+                tg.create_task(office.run(store))
     finally:
         log.info("Shutting down...")
-        for sync_http, async_http, ingester in office_runtimes:
-            ingester.stop()
-            sync_http.close()
-            await async_http.aclose()
         store.close()
 
 

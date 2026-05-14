@@ -246,13 +246,12 @@ def _identify_grid(msgid) -> str:
 class DownloadJob:
     run: Run
     file: RemoteFile
-    source: object  # duck-typed: has .download(http, file, target)
+    source: object  # duck-typed: has .download(file, target) using its own .http
 
 
 class Ingester:
-    def __init__(self, store: Store, http: httpx.Client, max_workers: int = 2):
+    def __init__(self, store: Store, max_workers: int = 2):
         self.store = store
-        self.http = http
         self.max_workers = max_workers
         self._queue: queue.Queue[DownloadJob | None] = queue.Queue()
         self._threads: list[threading.Thread] = []
@@ -300,7 +299,7 @@ class Ingester:
 
         for attempt in range(1, self.MAX_RETRIES + 1):
             try:
-                job.source.download(self.http, job.file, target)
+                job.source.download(job.file, target)
                 break
             except httpx.HTTPStatusError as e:
                 if e.response.status_code in TRANSPORT_RETRY_CODES:

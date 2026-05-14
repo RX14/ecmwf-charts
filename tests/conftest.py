@@ -5,8 +5,10 @@ moto's in-memory S3 mock with the ecmwf-forecasts bucket pre-created
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import boto3
+import httpx
 import pytest
 from moto import mock_aws
 
@@ -31,6 +33,34 @@ def pytest_configure(config):
     if not (FIXTURE_DIR / "cf_000.grib2").exists():
         import subprocess, sys
         subprocess.check_call([sys.executable, str(FIXTURE_DIR.parent / "make_fixtures.py")])
+
+
+@pytest.fixture
+def mock_office():
+    """Factory yielding fake Office stand-ins for Source ctor injection.
+
+    Each call returns a SimpleNamespace with ``.http`` (an httpx.Client,
+    optionally configured with a MockTransport) plus the small subset of
+    Office attributes Source code reads. Sources accept any object with
+    a ``.http`` attribute — no Protocol conformance required.
+
+    Usage:
+        office = mock_office(handler=my_handler)
+        source = DwdSource(office=office, endpoint="icon-d2", ...)
+        source.download(file, target)
+    """
+    clients: list[httpx.Client] = []
+
+    def make(handler=None, client=None):
+        if client is None:
+            transport = httpx.MockTransport(handler) if handler else None
+            client = httpx.Client(transport=transport) if transport else httpx.Client()
+        clients.append(client)
+        return SimpleNamespace(http=client, products=[], name="mock")
+
+    yield make
+    for c in clients:
+        c.close()
 
 
 @pytest.fixture
