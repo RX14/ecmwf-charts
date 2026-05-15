@@ -24,7 +24,7 @@ import httpx
 from httpx_retries import Retry, RetryTransport
 
 from ecmwf_charts.source import Source
-from ecmwf_charts.store import Store
+from ecmwf_charts.store import Run, Store
 
 
 @dataclass
@@ -85,6 +85,65 @@ class Office:
     def __init__(self):
         self._http: httpx.Client | None = None
         self.products: list[ProductConfig] = []
+
+    def handles(self, model: str) -> bool:
+        """True if any product in this office serves the given model."""
+        return any(p.model == model for p in self.products)
+
+    def source_for_model(self, model: str) -> Source | None:
+        """Return the Source for the first product matching ``model``,
+        or ``None`` if no product in this office serves it. Used by CLI
+        rebuild for URL reconstruction."""
+        for product in self.products:
+            if product.model == model:
+                return product.source
+        return None
+
+    def expected_for_run(
+        self, run: Run, since: datetime, until: datetime | None,
+    ) -> tuple[list[str], list[str]]:
+        """The Reader contract: given a Run, return (valid_times, member_types)
+        that should exist for that run within [since, until].
+
+        Default implementation walks ``self.products`` reading ProductConfig
+        fields. Works structurally for any product shape exposing ``model``,
+        ``steps_for(hour)``, ``run_hours``, ``analysis_steps``, and
+        ``source.stored_member_types``. Subclasses can override for offices
+        whose product shape or expectations differ.
+        """
+        relevant = [p for p in self.products if p.model == run.model]
+
+        if run.init_time is None:
+            # Analysis: enumerate all run_hour × analysis_step combinations
+            all_vts: set[datetime] = set()
+            for p in relevant:
+                if not p.analysis_steps:
+                    continue
+                day = since.replace(hour=0, minute=0, second=0, microsecond=0)
+                end = until or datetime.now()
+                while day <= end:
+                    for h in p.run_hours:
+                        init = day.replace(hour=h)
+                        for s in p.analysis_steps:
+                            all_vts.add(init + timedelta(hours=s))
+                    day += timedelta(days=1)
+            valid_times = sorted(
+                vt.isoformat() for vt in all_vts
+                if vt >= since and (until is None or vt <= until)
+            )
+            return valid_times, ["an"]
+
+        # Forecast: enumerate steps for the init hour
+        hour = run.init_time.hour
+        all_steps = sorted({s for p in relevant for s in p.steps_for(hour)})
+        valid_times = [
+            (run.init_time + timedelta(hours=s)).isoformat()
+            for s in all_steps
+            if run.init_time + timedelta(hours=s) >= since
+            and (until is None or run.init_time + timedelta(hours=s) <= until)
+        ]
+        member_types = sorted({mt for p in relevant for mt in p.source.stored_member_types})
+        return valid_times, member_types
 
     @property
     def http(self) -> httpx.Client:

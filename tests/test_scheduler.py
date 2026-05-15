@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from ecmwf_charts.ecmwf import AIFS_ENS
-from ecmwf_charts.offices import configs_for_model, expected_for_run
+from ecmwf_charts.offices import expected_for_run
 from ecmwf_charts.products import (
     ProductConfig,
     deadline_for,
@@ -386,10 +386,15 @@ class TestExpectedForModel:
         # IFS_ENS has no analysis_steps, so ef should not appear
         assert "ef" not in mts
 
-    def test_configs_for_model(self):
-        assert len(configs_for_model("ifs")) == 2
-        assert len(configs_for_model("aifs")) == 2
-        assert len(configs_for_model("nonexistent")) == 0
+    def test_each_known_model_has_expected_product_count(self):
+        """Structural invariant: shared model identifiers map to the expected
+        number of products within their owning office."""
+        from ecmwf_charts.ecmwf import ECMWFOffice
+        ifs = [p for p in ECMWFOffice.products if p.model == "ifs"]
+        aifs = [p for p in ECMWFOffice.products if p.model == "aifs"]
+        assert len(ifs) == 2
+        assert len(aifs) == 2
+        assert ECMWFOffice.source_for_model("nonexistent") is None
 
     def test_arome_france_forecast_run(self):
         """AROME-France: 52 hourly steps (0-51), single deterministic member."""
@@ -407,6 +412,17 @@ class TestExpectedForModel:
         vts, mts = expected_for_run(Run("arome-france", None), since=since, until=until)
         assert len(vts) == 24
         assert mts == ["an"]
+
+    def test_unknown_model_returns_truly_empty(self):
+        """No office claims the model → ``([], [])`` for both forecast and
+        analysis runs. Guard against an earlier quirk where the analysis
+        branch returned ``([], ["an"])`` for unknown models — that "an"
+        leaked through because the loop body never validated its inputs."""
+        init = datetime(2026, 5, 1, 0)
+        # Forecast-shaped run with an unknown model
+        assert expected_for_run(Run("typo-model", init), since=init, until=None) == ([], [])
+        # Analysis-shaped run with an unknown model
+        assert expected_for_run(Run("typo-model", None), since=init, until=init) == ([], [])
 
 
 class TestChase:

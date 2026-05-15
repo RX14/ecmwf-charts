@@ -33,11 +33,10 @@ def test_meteofrance_office_lists_one_product_by_name():
 
 
 def test_offices_module_aggregates_all_three():
-    """offices.OFFICES collects every office; ALL_CONFIGS is a flat product view."""
-    from ecmwf_charts.offices import ALL_CONFIGS, OFFICES
+    """offices.OFFICES collects every office singleton."""
+    from ecmwf_charts.offices import OFFICES
     assert len(OFFICES) == 3
     assert sorted(o.name for o in OFFICES) == ["dwd", "ecmwf", "meteofrance"]
-    assert len(ALL_CONFIGS) == 9  # 4 ECMWF + 4 DWD + 1 MF
 
 
 def test_each_office_satisfies_office_protocol():
@@ -60,3 +59,48 @@ def test_each_source_references_its_owning_office():
         for product in office.products:
             assert product.source._office is office, \
                 f"{office.name}/{product.name}: source._office must be its office"
+
+
+def test_office_handles_returns_true_for_own_models():
+    """Office.handles(model) is True for any model its products serve."""
+    from ecmwf_charts.dwd import DWDOffice
+    from ecmwf_charts.ecmwf import ECMWFOffice
+    from ecmwf_charts.meteofrance import METEOFRANCEOffice
+    assert ECMWFOffice.handles("ifs")
+    assert ECMWFOffice.handles("aifs")
+    assert DWDOffice.handles("icon-d2")
+    assert DWDOffice.handles("icon-d2-ruc")
+    assert METEOFRANCEOffice.handles("arome-france")
+
+
+def test_office_handles_returns_false_for_other_models():
+    """Office.handles(model) is False for models served by another office
+    or by no office at all."""
+    from ecmwf_charts.dwd import DWDOffice
+    from ecmwf_charts.ecmwf import ECMWFOffice
+    from ecmwf_charts.meteofrance import METEOFRANCEOffice
+    assert not ECMWFOffice.handles("icon-d2")
+    assert not DWDOffice.handles("ifs")
+    assert not METEOFRANCEOffice.handles("aifs")
+    assert not ECMWFOffice.handles("nonexistent-model")
+
+
+def test_office_source_for_model_returns_matching_source():
+    """source_for_model(model) returns the first product's Source for the
+    given model. Used by CLI rebuild for URL reconstruction."""
+    from ecmwf_charts.dwd import DWDOffice
+    from ecmwf_charts.ecmwf import ECMWFOffice
+    aifs_source = ECMWFOffice.source_for_model("aifs")
+    assert aifs_source is not None
+    assert aifs_source in {p.source for p in ECMWFOffice.products if p.model == "aifs"}
+    icon_source = DWDOffice.source_for_model("icon-d2")
+    assert icon_source is not None
+    assert icon_source in {p.source for p in DWDOffice.products if p.model == "icon-d2"}
+
+
+def test_office_source_for_model_returns_none_for_unknown():
+    """source_for_model returns None when no product in this office serves
+    the model."""
+    from ecmwf_charts.ecmwf import ECMWFOffice
+    assert ECMWFOffice.source_for_model("icon-d2") is None
+    assert ECMWFOffice.source_for_model("nonexistent") is None

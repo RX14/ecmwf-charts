@@ -7,7 +7,7 @@ from pathlib import Path
 
 from omfiles import OmFileReader
 
-from ecmwf_charts.offices import ALL_CONFIGS
+from ecmwf_charts.offices import OFFICES
 from ecmwf_charts.store import MemberType, Store
 
 log = logging.getLogger(__name__)
@@ -24,10 +24,11 @@ _OM_PATTERN = re.compile(
 
 
 def _source_for_model(model: str):
-    """Look up the Source for a model from ALL_CONFIGS."""
-    for config in ALL_CONFIGS:
-        if config.model == model:
-            return config
+    """Look up the Source for a model by asking each office in turn."""
+    for office in OFFICES:
+        source = office.source_for_model(model)
+        if source is not None:
+            return source
     return None
 
 
@@ -54,10 +55,10 @@ def _scan_runs(data_dir: Path) -> list[tuple[str, Path, datetime]]:
 
 def _url_lookup(model: str, init_time: datetime, steps: list[int]) -> dict[str, str]:
     """Build relative_path → URL mapping from the Source's files_for_run."""
-    config = _source_for_model(model)
-    if config is None:
+    source = _source_for_model(model)
+    if source is None:
         return {}
-    files = config.source.files_for_run(init_time, steps)
+    files = source.files_for_run(init_time, steps)
     return {f.relative_path: f.url for f in files}
 
 
