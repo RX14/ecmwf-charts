@@ -90,10 +90,14 @@ class _MockAlda:
         start_str, _, end_str = spec.partition("-")
         start = int(start_str)
         if start >= len(body):
-            # Real servers (nginx, S3) return 416 when offset is past EOF;
-            # in alda.log terms this signals rotation -- the file has
-            # been truncated below our last-known offset.
-            return httpx.Response(416)
+            # Real nginx returns 416 in two cases that are easy to conflate:
+            #  - start > len(body): file shrank (rotation)
+            #  - start == len(body): no new content (caller fully caught up)
+            # The Content-Range header carries the actual size so the
+            # caller can tell them apart.
+            return httpx.Response(
+                416, headers={"content-range": f"bytes */{len(body)}"},
+            )
         end = int(end_str) if end_str else len(body)
         return httpx.Response(206, content=body[start:end])
 
@@ -172,6 +176,57 @@ async def test_tail_emits_appended_lines_via_range_request():
         assert "range" not in {k.lower() for k in alda_reqs[0].headers}
         first_len = len(_line(100, 1, "nwp/icon-d2/first"))
         assert alda_reqs[1].headers.get("range") == f"bytes={first_len}-"
+    finally:
+        await http.aclose()
+
+
+@pytest.mark.asyncio
+async def test_no_new_content_416_is_not_a_rotation():
+    """nginx returns 416 in two cases: ``offset > size`` (rotation, the
+    file shrank) AND ``offset == size`` (no new content since our last
+    poll, caller fully caught up). Both produce the same status code so
+    the Content-Range header is the disambiguator. We must NOT treat
+    ``offset == size`` as rotation -- doing so would fetch yesterday's
+    alda.log.1 tail on every quiet 10s poll where DWD didn't publish."""
+    mock = _MockAlda(
+        alda_log=_line(100, 1, "nwp/icon-d2/initial"),
+        # alda.log.1 should never be touched. Fail loudly if it is.
+        alda_log_1=_line(50, 1, "nwp/icon-d2/SHOULD_NOT_APPEAR"),
+    )
+    http = httpx.AsyncClient(transport=httpx.MockTransport(mock.handler))
+    try:
+        src = DWDEventSource(http, clock=lambda: datetime(2026, 4, 13, 12))
+        events = []
+
+        # On the first sleep (after cold-start emitted "initial" and offset
+        # caught up to file size), simulate "DWD eventually publishes a new
+        # line a few polls later". The intervening polls all hit 416 with
+        # offset == size; none of them must be treated as rotation.
+        sleep_count = 0
+
+        async def on_sleep(_):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 3:
+                # After 3 quiet polls (all hitting 416), DWD finally
+                # appends a new line.
+                mock.alda_log = mock.alda_log + _line(200, 1, "nwp/icon-d2/finally")
+
+        with patch("ecmwf_charts.dwd.events.asyncio.sleep", new=on_sleep):
+            async for ev in src.events():
+                events.append(ev)
+                if len(events) >= 2:
+                    break
+
+        assert [ev.path for ev in events] == [
+            "nwp/icon-d2/initial",
+            "nwp/icon-d2/finally",
+        ]
+        # alda.log.1 must not have been fetched at all -- those quiet
+        # 416s are not rotation events.
+        urls = [r.url.path for r in mock.requests]
+        assert "/weather/alda.log.1" not in urls, \
+            f"alda.log.1 was fetched on a non-rotation 416, got requests: {urls}"
     finally:
         await http.aclose()
 

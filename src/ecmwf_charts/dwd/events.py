@@ -42,6 +42,19 @@ _ALDA_LOG_URL = "https://opendata.dwd.de/weather/alda.log"
 _ALDA_LOG_1_URL = "https://opendata.dwd.de/weather/alda.log.1"
 
 
+def _parse_content_range_total(header: str) -> int | None:
+    """Parse the total-size suffix of a Content-Range header. For 416
+    responses nginx returns ``bytes */<size>``. Returns None on any
+    parse failure (caller falls back to treating the 416 as rotation).
+    """
+    if not header.startswith("bytes "):
+        return None
+    try:
+        return int(header.rsplit("/", 1)[1].strip())
+    except (IndexError, ValueError):
+        return None
+
+
 @dataclass(frozen=True)
 class LogEvent:
     """One parsed line from alda.log: a published file's epoch, size, and path."""
@@ -115,6 +128,17 @@ class DWDEventSource:
             except httpx.HTTPStatusError as e:
                 if e.response.status_code != 416:
                     raise
+                # nginx returns 416 for both "no new content since last
+                # poll" (offset == size) and real rotation (offset >
+                # size). The Content-Range header carries the actual
+                # size; we use it to disambiguate so a quiet 10s window
+                # doesn't fire a spurious rotation.
+                actual_size = _parse_content_range_total(
+                    e.response.headers.get("content-range", ""),
+                )
+                if actual_size is not None and self._offset <= actual_size:
+                    await asyncio.sleep(self.POLL_INTERVAL)
+                    continue
                 log.info("alda.log rotated; reading alda.log.1 tail from offset=%d", self._offset)
                 async for line, _ in self._stream_lines(_ALDA_LOG_1_URL, self._offset):
                     ev = _parse_line(line.decode())
