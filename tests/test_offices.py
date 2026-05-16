@@ -1,7 +1,7 @@
 """Tests for the per-office runtime entrypoints.
 
 Each met office module (ecmwf.py, dwd.py, meteofrance.py) exposes a
-module-level singleton (ECMWFOffice, DWDOffice, METEOFRANCEOffice) that
+module-level singleton (ECMWFOffice, DWDOffice, MeteoFranceOffice) that
 inherits Office: a `products` list and an async `run(store)` method.
 Office internals are expected to diverge (DWD's alda.log scheduler,
 ECMWF's S3 fallback, etc.), so the shared surface stays narrow.
@@ -27,8 +27,8 @@ def test_dwd_office_lists_four_products_by_name():
 
 
 def test_meteofrance_office_lists_one_product_by_name():
-    from ecmwf_charts.meteofrance import METEOFRANCEOffice
-    names = [p.name for p in METEOFRANCEOffice.products]
+    from ecmwf_charts.meteofrance import MeteoFranceOffice
+    names = [p.name for p in MeteoFranceOffice.products]
     assert names == ["arome-france"]
 
 
@@ -65,12 +65,12 @@ def test_office_handles_returns_true_for_own_models():
     """Office.handles(model) is True for any model its products serve."""
     from ecmwf_charts.dwd import DWDOffice
     from ecmwf_charts.ecmwf import ECMWFOffice
-    from ecmwf_charts.meteofrance import METEOFRANCEOffice
+    from ecmwf_charts.meteofrance import MeteoFranceOffice
     assert ECMWFOffice.handles("ifs")
     assert ECMWFOffice.handles("aifs")
     assert DWDOffice.handles("icon-d2")
     assert DWDOffice.handles("icon-d2-ruc")
-    assert METEOFRANCEOffice.handles("arome-france")
+    assert MeteoFranceOffice.handles("arome-france")
 
 
 def test_office_handles_returns_false_for_other_models():
@@ -78,10 +78,10 @@ def test_office_handles_returns_false_for_other_models():
     or by no office at all."""
     from ecmwf_charts.dwd import DWDOffice
     from ecmwf_charts.ecmwf import ECMWFOffice
-    from ecmwf_charts.meteofrance import METEOFRANCEOffice
+    from ecmwf_charts.meteofrance import MeteoFranceOffice
     assert not ECMWFOffice.handles("icon-d2")
     assert not DWDOffice.handles("ifs")
-    assert not METEOFRANCEOffice.handles("aifs")
+    assert not MeteoFranceOffice.handles("aifs")
     assert not ECMWFOffice.handles("nonexistent-model")
 
 

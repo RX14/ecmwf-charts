@@ -15,11 +15,11 @@ from datetime import datetime
 
 from ecmwf_charts.dwd import DWDOffice
 from ecmwf_charts.ecmwf import ECMWFOffice
-from ecmwf_charts.meteofrance import METEOFRANCEOffice
+from ecmwf_charts.meteofrance import MeteoFranceOffice
 from ecmwf_charts.store import Run
 
 
-OFFICES = [ECMWFOffice, DWDOffice, METEOFRANCEOffice]
+OFFICES = [ECMWFOffice, DWDOffice, MeteoFranceOffice]
 
 
 def expected_for_run(

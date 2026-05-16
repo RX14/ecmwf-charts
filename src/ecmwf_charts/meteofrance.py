@@ -95,7 +95,7 @@ class _MeteoFranceOffice(Office):
     name = "meteofrance"
 
 
-METEOFRANCEOffice = _MeteoFranceOffice()
+MeteoFranceOffice = _MeteoFranceOffice()
 
 
 # -- ProductConfig --
@@ -110,11 +110,11 @@ AROME_FRANCE = ProductConfig(
     detect_interval_seconds=300,
     chase_file_timeout_seconds=300,
     source=MeteoFranceDataGouvSource(
-        office=METEOFRANCEOffice,
+        office=MeteoFranceOffice,
         endpoint="arome", subgroup="001", member_type="fc",
         packages=["SP1", "SP2"],
     ),
     analysis_steps=[0, 1, 2],
 )
 
-METEOFRANCEOffice.products = [AROME_FRANCE]
+MeteoFranceOffice.products = [AROME_FRANCE]
