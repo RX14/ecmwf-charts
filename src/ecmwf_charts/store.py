@@ -162,6 +162,17 @@ class Store:
             "UPDATE forecasts SET member_type = 'pf' WHERE member_type = 'ef'"
         )
 
+        # Dedup hot path is ``is_source_registered(url)``, called per
+        # event during the DWD alda.log reactive runtime's cold-start
+        # backfill. Without this index it does a full-table scan per
+        # call; on a populated forecasts table that turns ~25k cold-start
+        # dedup checks into ~15 minutes of SQLite I/O. Indexed lookup
+        # drops it to sub-millisecond.
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS forecasts_source_url_idx "
+            "ON forecasts(source_url)"
+        )
+
         self._conn.commit()
 
     # -- Write side (ingester) --
