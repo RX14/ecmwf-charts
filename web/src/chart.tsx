@@ -135,9 +135,6 @@ function scaleColor(value: number, scale: [number, number, number, number][]): [
   return [last[1], last[2], last[3], 255]
 }
 
-const LAT = 52.515
-const LON = 13.564
-
 function deaccumulate(values: number[]): number[] {
   return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))
 }
@@ -163,19 +160,19 @@ function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): L
   })
 }
 
-function nightBands(xMin: number, xMax: number): [number, number][] {
+function nightBands(xMin: number, xMax: number, lat: number, lon: number): [number, number][] {
   const bands: [number, number][] = []
   const d = new Date(xMin)
   d.setUTCHours(12, 0, 0, 0)
   d.setUTCDate(d.getUTCDate() - 1) // start day before to catch initial night
 
   while (d.getTime() < xMax) {
-    const times = SunCalc.getSunTimes(d, LAT, LON)
+    const times = SunCalc.getSunTimes(d, lat, lon)
     const sunset = times.sunsetEnd.value.getTime()
     // Next day's sunrise
     const next = new Date(d)
     next.setUTCDate(next.getUTCDate() + 1)
-    const nextTimes = SunCalc.getSunTimes(next, LAT, LON)
+    const nextTimes = SunCalc.getSunTimes(next, lat, lon)
     const sunrise = nextTimes.sunriseStart.value.getTime()
 
     if (sunrise > xMin && sunset < xMax) {
@@ -1211,7 +1208,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         }
       }
     }
-    const nights = nightBands(xMin, xMax)
+    const nights = nightBands(xMin, xMax, chartData.lat, chartData.lon)
 
     const series: LineSeriesOption[] = isMeteogram
       ? buildMeteogramSeries(allData, compareAllData)
