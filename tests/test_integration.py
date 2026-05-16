@@ -345,3 +345,72 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path, mock_office):
     assert -40 < trace.values[0] < 50
 
     store.close()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office):
+    """Cold-start backfill replays the entire day's alda.log, but the
+    great majority of those paths are files we've already downloaded
+    in earlier runs of the same process. The dispatch loop must skip
+    already-registered URLs *before* submitting -- otherwise the Ingester
+    queue fills with thousands of no-op jobs and workers serialise their
+    way through them (visible in prod as a 15+ minute warm-up).
+
+    Pre-register a URL, drive _dispatch_events with an event for that
+    URL, verify the Ingester never sees the job.
+    """
+    from types import SimpleNamespace
+
+    from ecmwf_charts.dwd.events import LogEvent
+    from ecmwf_charts.dwd.office import DWDProduct, _DWDOffice
+
+    init_time = datetime(2026, 4, 13, 0)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    office = mock_office()
+    source = DWDSource(
+        office=office, endpoint="icon-d2", member_type="fc", params=["2t"],
+    )
+    # Pre-populate: pretend "step 0" was already ingested earlier today.
+    expected = source.files_for_run(init_time, [0])[0]
+    run = store.create_run("icon-d2", init_time)
+    store.register_forecasts(
+        run, init_time.isoformat(), MemberType.FC,
+        expected.url, [("2t", tmp_path / "previously_downloaded.om")],
+    )
+
+    test_office = _DWDOffice()
+    test_office.products = [DWDProduct(
+        name="icon-d2-test", model="icon-d2", steps=[0, 6], run_hours=[0],
+        source=source,
+    )]
+
+    # Recording Ingester: a SimpleNamespace with the minimal surface
+    # _dispatch_events touches (submit). Lets us assert which DownloadJobs
+    # would have been submitted without spinning up real workers.
+    submitted: list = []
+    fake_ingester = SimpleNamespace(submit=submitted.append)
+
+    # Stub event_source.events() to yield two LogEvents:
+    #   - one whose path resolves to the already-registered URL (skip)
+    #   - one whose path resolves to a NEW URL (submit)
+    already_registered_path = expected.url.removeprefix(
+        "https://opendata.dwd.de/weather/",
+    )
+    new_file = source.files_for_run(init_time, [6])[0]
+    new_path = new_file.url.removeprefix("https://opendata.dwd.de/weather/")
+
+    async def fake_events():
+        yield LogEvent(epoch=1, size=1, path=already_registered_path)
+        yield LogEvent(epoch=2, size=1, path=new_path)
+
+    event_source = SimpleNamespace(events=fake_events)
+
+    await test_office._dispatch_events(event_source, fake_ingester, store)
+
+    # Exactly one submission: the new step-6 file. The pre-registered
+    # step-0 must be silently skipped.
+    assert len(submitted) == 1
+    assert submitted[0].file.relative_path == new_file.relative_path
+
+    store.close()

@@ -86,7 +86,15 @@ class _DWDOffice(Office):
         dispatch matches to the Ingester. Each event tries each product
         in turn; the first source that claims the path wins (paths are
         uniquely owned by one product). Extracted from run() so tests
-        can drive it with hand-built components."""
+        can drive it with hand-built components.
+
+        Dedup is checked upstream of the queue: cold-start backfill
+        replays the entire day's alda.log and most of those paths are
+        files we've already downloaded earlier today. Skipping
+        already-registered URLs here keeps the Ingester queue free of
+        no-op jobs that workers would otherwise have to round-trip
+        through SQLite per file.
+        """
         from ecmwf_charts.ingester import DownloadJob
 
         async for event in event_source.events():
@@ -94,6 +102,8 @@ class _DWDOffice(Office):
                 match = product.source.path_to_remote_file(event.path)
                 if match is None:
                     continue
+                if store.is_source_registered(match.file.url):
+                    break  # already ingested earlier; don't submit
                 run = store.create_run(product.model, match.init_time)
                 ingester.submit(DownloadJob(
                     run=run, file=match.file, source=product.source,
