@@ -232,6 +232,69 @@ async def test_no_new_content_416_is_not_a_rotation():
 
 
 @pytest.mark.asyncio
+async def test_transient_5xx_does_not_exit_loop():
+    """A non-416 error response (5xx, weird 4xx) from alda.log must not
+    kill events() permanently. The poll loop logs the error and retries
+    on the next iteration -- DWD's nginx occasionally hiccups, the
+    server-side resilience should ride that out instead of going dark
+    until the next restart."""
+    initial = _line(100, 1, "nwp/icon-d2/first")
+    later = _line(200, 1, "nwp/icon-d2/second")
+
+    class _Flaky:
+        def __init__(self):
+            self.alda_log = initial
+            self.alda_log_1 = b""
+            self.fail_next = False
+            self.requests: list[httpx.Request] = []
+
+        def handler(self, req):
+            self.requests.append(req)
+            if req.url.path != "/weather/alda.log":
+                return httpx.Response(200, content=self.alda_log_1)
+            if self.fail_next:
+                self.fail_next = False
+                return httpx.Response(503, text="temporarily unavailable")
+            rng = req.headers.get("range")
+            if rng is None:
+                return httpx.Response(200, content=self.alda_log)
+            start = int(rng.removeprefix("bytes=").partition("-")[0])
+            if start >= len(self.alda_log):
+                return httpx.Response(416, headers={"content-range": f"bytes */{len(self.alda_log)}"})
+            return httpx.Response(206, content=self.alda_log[start:])
+
+    mock = _Flaky()
+    http = httpx.AsyncClient(transport=httpx.MockTransport(mock.handler))
+    try:
+        src = DWDEventSource(http, clock=lambda: datetime(2026, 4, 13, 12))
+        events = []
+        sleep_count = 0
+
+        async def on_sleep(_):
+            nonlocal sleep_count
+            sleep_count += 1
+            if sleep_count == 1:
+                mock.fail_next = True  # next poll returns 503
+            elif sleep_count == 2:
+                # 503 happened; on the poll AFTER that, append new content
+                mock.alda_log = mock.alda_log + later
+
+        with patch("ecmwf_charts.dwd.events.asyncio.sleep", new=on_sleep):
+            async for ev in src.events():
+                events.append(ev)
+                if len(events) >= 2:
+                    break
+
+        # The 503 didn't kill the loop; we still got both events.
+        assert [ev.path for ev in events] == [
+            "nwp/icon-d2/first",
+            "nwp/icon-d2/second",
+        ]
+    finally:
+        await http.aclose()
+
+
+@pytest.mark.asyncio
 async def test_rotation_fetches_alda_log_1_tail_then_resets_offset():
     """At midnight UTC alda.log rotates: yesterday's content moves to
     alda.log.1, alda.log starts fresh. If our last poll left

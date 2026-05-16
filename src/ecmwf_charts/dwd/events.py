@@ -29,6 +29,7 @@ Source classes' job (``path_to_remote_file``).
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import AsyncIterator, Callable
@@ -108,26 +109,56 @@ class DWDEventSource:
         now = self._clock()
         midnight = now.replace(hour=0, minute=0, second=0, microsecond=0)
         if now - midnight < timedelta(hours=self.ALDA1_WINDOW_HOURS):
+            log.info("DWDEventSource: backfilling alda.log.1 (within %dh of midnight UTC)",
+                     self.ALDA1_WINDOW_HOURS)
+            t0 = time.monotonic()
+            count = 0
             async for line, _ in self._stream_lines(_ALDA_LOG_1_URL, 0):
                 ev = _parse_line(line.decode())
                 if ev is not None:
+                    count += 1
                     yield ev
+            log.info("DWDEventSource: alda.log.1 backfill complete (%d events in %.1fs)",
+                     count, time.monotonic() - t0)
         # Poll alda.log forever. The first iteration has offset=0 -- a
         # full GET that backfills today's entries. Subsequent iterations
         # Range-fetch only the bytes appended since our last poll. A 416
         # on the Range request means alda.log rotated at midnight: fetch
         # the tail of yesterday's log from our last offset, then reset
-        # and continue against the fresh alda.log.
+        # and continue against the fresh alda.log. Steady-state polls
+        # (no new content, no errors) are silent -- this loop only logs
+        # things the operator should notice.
         while True:
+            iter_start_offset = self._offset
+            iter_events = 0
+            iter_t0 = time.monotonic()
+            last_heartbeat = iter_t0
             try:
                 async for line, n in self._stream_lines(_ALDA_LOG_URL, self._offset):
                     self._offset += n
                     ev = _parse_line(line.decode())
                     if ev is not None:
+                        iter_events += 1
                         yield ev
+                    # Heartbeat every 10s while an iteration is still
+                    # consuming lines -- almost always the cold-start
+                    # parse, but any long iteration (catch-up burst,
+                    # rotation backfill) gets the same treatment.
+                    now = time.monotonic()
+                    if now - last_heartbeat >= 10:
+                        log.info(
+                            "DWDEventSource: poll in progress "
+                            "(%.0fs, %.1f MB, %d events so far)",
+                            now - iter_t0, self._offset / 1e6, iter_events,
+                        )
+                        last_heartbeat = now
             except httpx.HTTPStatusError as e:
                 if e.response.status_code != 416:
-                    raise
+                    log.warning("DWDEventSource: unexpected status %d on alda.log; "
+                                "retrying after %.0fs",
+                                e.response.status_code, self.POLL_INTERVAL)
+                    await asyncio.sleep(self.POLL_INTERVAL)
+                    continue
                 # nginx returns 416 for both "no new content since last
                 # poll" (offset == size) and real rotation (offset >
                 # size). The Content-Range header carries the actual
@@ -137,15 +168,42 @@ class DWDEventSource:
                     e.response.headers.get("content-range", ""),
                 )
                 if actual_size is not None and self._offset <= actual_size:
+                    # Steady state: caught up, no new content. Silent.
                     await asyncio.sleep(self.POLL_INTERVAL)
                     continue
-                log.info("alda.log rotated; reading alda.log.1 tail from offset=%d", self._offset)
-                async for line, _ in self._stream_lines(_ALDA_LOG_1_URL, self._offset):
-                    ev = _parse_line(line.decode())
-                    if ev is not None:
-                        yield ev
+                log.info("DWDEventSource: alda.log rotated (offset=%d > size=%s); "
+                         "reading alda.log.1 tail",
+                         self._offset, actual_size)
+                try:
+                    async for line, _ in self._stream_lines(_ALDA_LOG_1_URL, self._offset):
+                        ev = _parse_line(line.decode())
+                        if ev is not None:
+                            yield ev
+                except (httpx.HTTPStatusError, httpx.HTTPError) as e2:
+                    log.warning("DWDEventSource: rotation tail fetch failed: %r; "
+                                "skipping yesterday's tail, will continue with fresh alda.log",
+                                e2)
                 self._offset = 0
                 continue
+            except httpx.HTTPError as e:
+                log.warning("DWDEventSource: alda.log GET failed: %r; retrying after %.0fs",
+                            e, self.POLL_INTERVAL)
+                await asyncio.sleep(self.POLL_INTERVAL)
+                continue
+            elapsed = time.monotonic() - iter_t0
+            # An iteration is "interesting" if it took long enough that a
+            # heartbeat fired -- typically the cold-start parse, but the
+            # same applies to any long catch-up burst. Log a single
+            # completion line so the operator sees the iteration ended.
+            if elapsed >= 10:
+                log.info("DWDEventSource: poll complete "
+                         "(%.1f MB, %d events in %.1fs; offset=%d)",
+                         (self._offset - iter_start_offset) / 1e6, iter_events,
+                         elapsed, self._offset)
+            # Routine polls (sub-10s, low volume) are silent on the happy
+            # path. The operator-visible signal for new activity comes from
+            # the per-product dispatch log in the office loop plus the
+            # ingester's per-file "Ingested" line.
             await asyncio.sleep(self.POLL_INTERVAL)
 
     async def _stream_lines(self, url: str, offset: int) -> AsyncIterator[tuple[bytes, int]]:
