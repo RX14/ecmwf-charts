@@ -20,7 +20,7 @@ from ecmwf_charts.ingester import Ingester
 from ecmwf_charts.reader import Reader
 from ecmwf_charts.products import ProductConfig
 from ecmwf_charts.scheduler import Scheduler
-from ecmwf_charts.dwd import DwdSource
+from ecmwf_charts.dwd import DWDSource
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
 
@@ -218,24 +218,24 @@ _ICON_D2_BZ2 = bz2.compress(_ICON_D2_FIXTURE.read_bytes())
 
 @pytest.mark.asyncio
 async def test_icon_d2_pipeline_end_to_end(tmp_path, mock_office):
-    """Real DwdSource + real DWDEventSource + real Ingester + real Store +
+    """Real DWDSource + real DWDEventSource + real Ingester + real Store +
     real Reader, with only HTTP substituted. Exercises the alda.log
     reactive path that prod actually uses: an event source emits a
     LogEvent for our path, the office's dispatcher matches it via
-    DwdSource.path_to_remote_file and submits a DownloadJob.
+    DWDSource.path_to_remote_file and submits a DownloadJob.
 
     Covers what the ECMWF integration test doesn't: bz2 download, WMO/DWD
     URL translation, unstructured-grid cell lookup, and the Reader's
     UUID check against the shipped grid files.
     """
     from ecmwf_charts.dwd.events import DWDEventSource
-    from ecmwf_charts.dwd.office import DWDProduct, _DwdOffice
+    from ecmwf_charts.dwd.office import DWDProduct, _DWDOffice
 
     init_time = datetime(2026, 4, 13, 0)
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
 
     # The alda.log line for the file we want to ingest. Path mirrors
-    # exactly what DwdSource.files_for_run would produce for this
+    # exactly what DWDSource.files_for_run would produce for this
     # (init_time, step, param) tuple -- the round-trip invariant means
     # path_to_remote_file recovers the same RemoteFile.
     target_path = (
@@ -257,17 +257,17 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path, mock_office):
             return httpx.Response(200, content=_ICON_D2_BZ2)
         return httpx.Response(404)
 
-    # Sync client for the DwdSource's downloads (called from Ingester
+    # Sync client for the DWDSource's downloads (called from Ingester
     # worker threads via _fetch_bz2 -> office.http).
     office = mock_office(handler=handler)
-    source = DwdSource(
+    source = DWDSource(
         office=office, endpoint="icon-d2", member_type="fc", params=["2t"],
     )
 
-    # Real _DwdOffice instance with a single hand-built product. We drive
+    # Real _DWDOffice instance with a single hand-built product. We drive
     # _dispatch_events directly rather than going through run() so the
     # test owns the async client + event source lifecycle.
-    test_office = _DwdOffice()
+    test_office = _DWDOffice()
     test_office.products = [DWDProduct(
         name="icon-d2-test",
         model="icon-d2",

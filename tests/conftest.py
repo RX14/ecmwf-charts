@@ -46,7 +46,7 @@ def mock_office():
 
     Usage:
         office = mock_office(handler=my_handler)
-        source = DwdSource(office=office, endpoint="icon-d2", ...)
+        source = DWDSource(office=office, endpoint="icon-d2", ...)
         source.download(file, target)
     """
     clients: list[httpx.Client] = []
@@ -67,7 +67,7 @@ def mock_office():
 def s3():
     """Per-test moto mock_aws + an empty ecmwf-forecasts bucket with the
     public-read policy. Tests that exercise any code path going through
-    boto3 (EcmwfSource.download, _s3_* helpers) must request this fixture
+    boto3 (ECMWFSource.download, _s3_* helpers) must request this fixture
     — otherwise the call would hit real S3."""
     with mock_aws():
         client = boto3.client("s3", region_name=S3_REGION)

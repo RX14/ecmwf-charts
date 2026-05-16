@@ -1,8 +1,8 @@
-"""Tests for source.py — RemoteFile, EcmwfSource, and its internal download plumbing.
+"""Tests for source.py — RemoteFile, ECMWFSource, and its internal download plumbing.
 
 Pure functions tested directly. HTTP functions tested with
 httpx.MockTransport and crafted multipart responses.
-End-to-end EcmwfSource.download is tested with a real eccodes fixture
+End-to-end ECMWFSource.download is tested with a real eccodes fixture
 to verify the reencode and atomic-write behaviour.
 """
 
@@ -14,9 +14,9 @@ import eccodes
 import httpx
 import pytest
 
-from ecmwf_charts.dwd import DwdSource, _fetch_bz2
+from ecmwf_charts.dwd import DWDSource, _fetch_bz2
 from ecmwf_charts.ecmwf import (
-    EcmwfSource,
+    ECMWFSource,
     _GribRef,
     _build_range_header,
     _compress_parts,
@@ -273,11 +273,11 @@ class TestDownloadParts:
         assert target.read_bytes() == part1 + part2
 
 
-# -- EcmwfSource URL generation --
+# -- ECMWFSource URL generation --
 
-class TestEcmwfSourceUrls:
+class TestECMWFSourceUrls:
     def test_aifs_ens_cf(self, mock_office):
-        source = EcmwfSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
+        source = ECMWFSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
         cf = next(f for f in files if f.member_type == "cf")
         assert cf.url == (
@@ -286,20 +286,20 @@ class TestEcmwfSourceUrls:
         )
 
     def test_step_and_member_type_in_relative_path(self, mock_office):
-        source = EcmwfSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
+        source = ECMWFSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
         files = source.files_for_run(datetime(2026, 4, 10, 12), [24])
         cf = next(f for f in files if f.member_type == "cf")
         assert cf.relative_path == "cf_024.grib2"
         assert cf.step == 24
 
     def test_publication_order(self, mock_office):
-        source = EcmwfSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
+        source = ECMWFSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0, 6])
         order = [(f.step, f.member_type) for f in files]
         assert order == [(0, "cf"), (0, "pf"), (6, "cf"), (6, "pf")]
 
     def test_stream_per_hour(self, mock_office):
-        source = EcmwfSource(mock_office(), "ifs", {0: "oper", 6: "scda"}, ["fc"], ["2t"])
+        source = ECMWFSource(mock_office(), "ifs", {0: "oper", 6: "scda"}, ["fc"], ["2t"])
         files_00z = source.files_for_run(datetime(2026, 4, 10, 0), [0])
         files_06z = source.files_for_run(datetime(2026, 4, 10, 6), [0])
         assert "/oper/" in files_00z[0].url
@@ -346,7 +346,7 @@ class TestDownloadStep:
         assert target.read_bytes() == grib_part1 + grib_part2
 
 
-# -- EcmwfSource.download end-to-end --
+# -- ECMWFSource.download end-to-end --
 
 def _build_ecmwf_index(fixture_path: Path) -> str:
     """Build a matching .index document for a real GRIB fixture."""
@@ -367,7 +367,7 @@ def _build_ecmwf_index(fixture_path: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-class TestEcmwfSourceDownloadFallback:
+class TestECMWFSourceDownloadFallback:
     """The data.ecmwf.int fallback path — exercised when the S3 mirror
     returns NoSuchKey (the bucket is empty by default via conftest's
     autouse moto fixture, so source.download falls through to _fetch_plain
@@ -387,7 +387,7 @@ class TestEcmwfSourceDownloadFallback:
             return httpx.Response(200, content=grib_bytes)
 
         office = mock_office(handler=handler)
-        source = EcmwfSource(office=office, model="aifs-ens", stream="enfo",
+        source = ECMWFSource(office=office, model="aifs-ens", stream="enfo",
                              member_types=["cf"], params=["2t", "2d"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "cf_000.grib2"
@@ -415,7 +415,7 @@ class TestEcmwfSourceDownloadFallback:
             return httpx.Response(500)
 
         office = mock_office(handler=handler)
-        source = EcmwfSource(office=office, model="aifs-ens", stream="enfo",
+        source = ECMWFSource(office=office, model="aifs-ens", stream="enfo",
                              member_types=["cf"], params=["2t"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "cf_000.grib2"
@@ -427,8 +427,8 @@ class TestEcmwfSourceDownloadFallback:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-class TestEcmwfSourceS3Mirror:
-    """EcmwfSource.download prefers the ecmwf-forecasts S3 mirror (boto3 +
+class TestECMWFSourceS3Mirror:
+    """ECMWFSource.download prefers the ecmwf-forecasts S3 mirror (boto3 +
     adaptive retry) and falls back to data.ecmwf.int when S3 hasn't
     replicated yet.
 
@@ -450,7 +450,7 @@ class TestEcmwfSourceS3Mirror:
         """fc/cf files are small (one member); single full-file get_object."""
         grib_bytes = b"GRIB-single-bytes"
         office = mock_office()
-        source = EcmwfSource(office=office, model="aifs-single", stream="oper",
+        source = ECMWFSource(office=office, model="aifs-single", stream="oper",
                              member_types=["fc"], params=["2t"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         s3.put_object(Bucket="ecmwf-forecasts", Key=self._key(file), Body=grib_bytes)
@@ -475,7 +475,7 @@ class TestEcmwfSourceS3Mirror:
             '{"param": "ignored", "_offset": 1000, "_length": 999}\n'
         )
         office = mock_office()
-        source = EcmwfSource(office=office, model="ifs", stream="enfo",
+        source = ECMWFSource(office=office, model="ifs", stream="enfo",
                              member_types=["ef"], params=["2t", "2d"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         key = self._key(file)
@@ -502,7 +502,7 @@ class TestEcmwfSourceS3Mirror:
             return httpx.Response(200, content=ecmwf_bytes)
 
         office = mock_office(handler=handler)
-        source = EcmwfSource(office=office, model="aifs-single", stream="oper",
+        source = ECMWFSource(office=office, model="aifs-single", stream="oper",
                              member_types=["fc"], params=["2t"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "fc_000.grib2"
@@ -531,7 +531,7 @@ class TestEcmwfSourceS3Mirror:
         )
 
         office = mock_office()
-        source = EcmwfSource(office=office, model="aifs-single", stream="oper",
+        source = ECMWFSource(office=office, model="aifs-single", stream="oper",
                              member_types=["fc"], params=["2t"])
         file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
         target = tmp_path / "fc_000.grib2"
@@ -543,14 +543,14 @@ class TestEcmwfSourceS3Mirror:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-# -- DwdSource --
+# -- DWDSource --
 
-class TestDwdSourceUrls:
+class TestDWDSourceUrls:
     """files_for_run URL pattern, ordering, member_type stamping, and
     the WMO→DWD param name translation applied at the URL boundary."""
 
     def test_forecast_url_icon_d2_single(self, mock_office):
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 13, 0), [6])[0]
         assert file.url == (
             "https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/t_2m/"
@@ -558,7 +558,7 @@ class TestDwdSourceUrls:
         )
 
     def test_forecast_url_icon_d2_eps(self, mock_office):
-        source = DwdSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 13, 12), [0])[0]
         assert file.url == (
             "https://opendata.dwd.de/weather/nwp/icon-d2-eps/grib/12/t_2m/"
@@ -568,7 +568,7 @@ class TestDwdSourceUrls:
     def test_url_translates_wmo_shortname_to_dwd_path(self, mock_office):
         """WMO ``10u`` must map to DWD ``u_10m`` in both the path segment and
         the filename — the rest of the system only speaks WMO."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["10u", "tcc"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["10u", "tcc"])
         urls = [f.url for f in source.files_for_run(datetime(2026, 4, 13, 0), [0])]
         assert "/u_10m/" in urls[0]
         assert "_u_10m.grib2.bz2" in urls[0]
@@ -579,8 +579,8 @@ class TestDwdSourceUrls:
         """Both icon-d2 and icon-d2-eps share model='icon-d2' in the store;
         member_type in the filename prevents on-disk collisions between the
         deterministic and ensemble products at the same (step, param)."""
-        single = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
-        ens = DwdSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
+        single = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
+        ens = DWDSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
         single_file = single.files_for_run(datetime(2026, 4, 13, 0), [24])[0]
         ens_file = ens.files_for_run(datetime(2026, 4, 13, 0), [24])[0]
         assert single_file.relative_path == "fc_2t_024.grib2"
@@ -590,7 +590,7 @@ class TestDwdSourceUrls:
     def test_publication_order_step_first_param_second(self, mock_office):
         """DWD publishes all params of a step together; iterating step-major
         keeps the scheduler's sequential cursor aligned with upload order."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t", "2d", "tp"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t", "2d", "tp"])
         files = source.files_for_run(datetime(2026, 4, 13, 0), [0, 1, 2])
         # Expect step 0 × 3 params, then step 1 × 3 params, then step 2.
         assert [f.step for f in files] == [0, 0, 0, 1, 1, 1, 2, 2, 2]
@@ -605,19 +605,19 @@ class TestDwdSourceUrls:
         ]
 
     def test_member_type_stamped_on_every_remote_file(self, mock_office):
-        source = DwdSource(mock_office(), "icon-d2-eps", "pf", ["2t", "2d"])
+        source = DWDSource(mock_office(), "icon-d2-eps", "pf", ["2t", "2d"])
         files = source.files_for_run(datetime(2026, 4, 13, 0), [0, 6])
         assert {f.member_type for f in files} == {"pf"}
 
 
-class TestDwdSourceDownload:
-    """End-to-end DwdSource.download via _fetch_bz2 — atomic write, tmp cleanup."""
+class TestDWDSourceDownload:
+    """End-to-end DWDSource.download via _fetch_bz2 — atomic write, tmp cleanup."""
 
     def test_download_writes_target(self, tmp_path, mock_office):
         original = b"icon-d2-grib2-bytes"
         compressed = bz2.compress(original)
         office = mock_office(handler=lambda r: httpx.Response(200, content=compressed))
-        source = DwdSource(office, "icon-d2", "fc", ["2t"])
+        source = DWDSource(office, "icon-d2", "fc", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 13, 0), [0])[0]
         target = tmp_path / file.relative_path
 
@@ -627,7 +627,7 @@ class TestDwdSourceDownload:
 
     def test_tmp_cleaned_on_error(self, tmp_path, mock_office):
         office = mock_office(handler=lambda r: httpx.Response(500))
-        source = DwdSource(office, "icon-d2", "fc", ["2t"])
+        source = DWDSource(office, "icon-d2", "fc", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 13, 0), [0])[0]
         target = tmp_path / file.relative_path
 
@@ -638,9 +638,9 @@ class TestDwdSourceDownload:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-# -- DwdSource.path_to_remote_file --
+# -- DWDSource.path_to_remote_file --
 
-class TestDwdSourcePathToRemoteFile:
+class TestDWDSourcePathToRemoteFile:
     """Inverse of files_for_run: given a published alda.log path, recognise
     if it belongs to this source and return a LogMatch carrying the parsed
     init_time and a RemoteFile bit-identical to what files_for_run would
@@ -653,7 +653,7 @@ class TestDwdSourcePathToRemoteFile:
 
     def test_parses_valid_icon_d2_path(self, mock_office):
         from ecmwf_charts.dwd.sources import LogMatch
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         path = (
             "nwp/icon-d2/grib/00/t_2m/"
             "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
@@ -667,8 +667,8 @@ class TestDwdSourcePathToRemoteFile:
 
     def test_parses_icon_d2_eps_path(self, mock_office):
         """icon-d2-eps shares the path scheme but uses the eps endpoint and
-        member_type=pf. Same DwdSource class, different config."""
-        source = DwdSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
+        member_type=pf. Same DWDSource class, different config."""
+        source = DWDSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
         path = (
             "nwp/icon-d2-eps/grib/12/t_2m/"
             "icon-d2-eps_germany_icosahedral_single-level_2026041312_000_2d_t_2m.grib2.bz2"
@@ -682,7 +682,7 @@ class TestDwdSourcePathToRemoteFile:
     def test_returns_none_for_wrong_endpoint(self, mock_office):
         """A source for icon-d2 must not claim icon-d2-eps paths and vice
         versa, even though they share the same scheme."""
-        det = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        det = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         ens_path = (
             "nwp/icon-d2-eps/grib/00/t_2m/"
             "icon-d2-eps_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
@@ -691,7 +691,7 @@ class TestDwdSourcePathToRemoteFile:
 
     def test_returns_none_for_unrelated_param(self, mock_office):
         """A source configured with only {2t} must not match a u_10m path."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         path = (
             "nwp/icon-d2/grib/00/u_10m/"
             "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_u_10m.grib2.bz2"
@@ -699,9 +699,9 @@ class TestDwdSourcePathToRemoteFile:
         assert source.path_to_remote_file(path) is None
 
     def test_returns_none_for_unrelated_path_shapes(self, mock_office):
-        """Radar, satellite, v1, gibberish — none of these match the DwdSource
+        """Radar, satellite, v1, gibberish — none of these match the DWDSource
         scheme. Path parser must be strict to its scheme."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         assert source.path_to_remote_file("radar/sites/something.hd5") is None
         assert source.path_to_remote_file(
             "v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
@@ -714,7 +714,7 @@ class TestDwdSourcePathToRemoteFile:
         and feeding the path back into path_to_remote_file recovers the same
         init_time and an equal RemoteFile. Guards against drift between the
         URL builder and the path parser."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t", "10u", "tcc"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t", "10u", "tcc"])
         init = datetime(2026, 4, 13, 0)
         steps = [0, 6, 24, 48]
         for original in source.files_for_run(init, steps):
@@ -727,7 +727,7 @@ class TestDwdSourcePathToRemoteFile:
     def test_returns_none_for_unparseable_timestamp(self, mock_office):
         """A path whose 10-digit timestamp field is not a valid date (e.g.
         month=99) must return None rather than crashing on ValueError."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         # 2026-99-99 99 is shaped like the regex but is not a real datetime
         path = (
             "nwp/icon-d2/grib/00/t_2m/"
@@ -739,7 +739,7 @@ class TestDwdSourcePathToRemoteFile:
         """The directory hh and the timestamp's hour are redundant in DWD's
         scheme. If they disagree, the path is malformed; return None rather
         than silently trusting one over the other."""
-        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        source = DWDSource(mock_office(), "icon-d2", "fc", ["2t"])
         # Directory says hh=12 but timestamp says 00z
         path = (
             "nwp/icon-d2/grib/12/t_2m/"
@@ -806,17 +806,17 @@ class TestFetchBz2:
         assert not target.exists()
 
 
-# -- DwdV1Source --
+# -- DWDV1Source --
 
-from ecmwf_charts.dwd import DwdV1Source
+from ecmwf_charts.dwd import DWDV1Source
 from ecmwf_charts.source import _fetch_plain
 
 
-class TestDwdV1SourceUrls:
+class TestDWDV1SourceUrls:
     """v1 URL scheme: ISO timestamps, uppercase DWD param names."""
 
     def test_deterministic_url(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 21, 9), [0])[0]
         assert file.url == (
             "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2-ruc/p/T_2M/"
@@ -824,31 +824,31 @@ class TestDwdV1SourceUrls:
         )
 
     def test_ensemble_url_targets_member_01(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20)
+        source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20)
         file = source.files_for_run(datetime(2026, 4, 21, 0), [6])[0]
         assert "/e/01/s/" in file.url
         assert file.url.endswith("PT006H00M.grib2")
 
     def test_param_translation(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["10u", "tcc"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["10u", "tcc"])
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
         assert "/p/U_10M/" in files[0].url
         assert "/p/CLCT/" in files[1].url
 
     def test_step_in_filename(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0, 7, 14])
         assert files[0].url.endswith("PT000H00M.grib2")
         assert files[1].url.endswith("PT007H00M.grib2")
         assert files[2].url.endswith("PT014H00M.grib2")
 
     def test_publication_order(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t", "2d"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t", "2d"])
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0, 1])
         assert [f.step for f in files] == [0, 0, 1, 1]
 
     def test_relative_path(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 21, 0), [3])[0]
         assert file.relative_path == "fc_2t_003.grib2"
         assert file.member_type == "fc"
@@ -888,18 +888,18 @@ class TestFetchPlain:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-class TestDwdV1EnsembleFiles:
+class TestDWDV1EnsembleFiles:
     """Per-member RemoteFile generation for ensemble products."""
 
     def test_returns_per_member_files(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
         assert len(files) == 3  # 1 param × 1 step × 3 members
         assert [f.member for f in files] == [1, 2, 3]
         assert all(f.n_members == 3 for f in files)
 
     def test_member_urls_differ(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
         urls = [f.url for f in files]
         assert "/e/01/" in urls[0]
@@ -907,13 +907,13 @@ class TestDwdV1EnsembleFiles:
         assert "/e/03/" in urls[2]
 
     def test_member_relative_paths_differ(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
         paths = [f.relative_path for f in files]
         assert paths == ["pf_2t_000_m01.grib2", "pf_2t_000_m02.grib2", "pf_2t_000_m03.grib2"]
 
     def test_file_count_with_multiple_params_and_steps(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t", "2d"], n_members=3)
+        source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t", "2d"], n_members=3)
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0, 1])
         # 2 steps × 2 params × 3 members = 12
         assert len(files) == 12
@@ -921,7 +921,7 @@ class TestDwdV1EnsembleFiles:
     def test_download_is_plain_get(self, tmp_path, mock_office):
         """Each member is a plain download, no concatenation."""
         office = mock_office(handler=lambda r: httpx.Response(200, content=b"member1"))
-        source = DwdV1Source(office, "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
+        source = DWDV1Source(office, "icon-d2-ruc-eps", "pf", ["2t"], n_members=3)
         file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
         target = tmp_path / file.relative_path
         source.download(file, target)
@@ -929,16 +929,16 @@ class TestDwdV1EnsembleFiles:
         assert target.read_bytes() == b"member1"
 
     def test_deterministic_has_no_members(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"], n_members=0)
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"], n_members=0)
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
         assert len(files) == 1
         assert files[0].member is None
         assert files[0].n_members is None
 
     def test_tmp_cleaned_on_error(self, tmp_path, mock_office):
-        """DwdV1Source.download → _fetch_plain; HTTP 500 leaves no target or .tmp."""
+        """DWDV1Source.download → _fetch_plain; HTTP 500 leaves no target or .tmp."""
         office = mock_office(handler=lambda r: httpx.Response(500))
-        source = DwdV1Source(office, "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(office, "icon-d2-ruc", "fc", ["2t"])
         file = source.files_for_run(datetime(2026, 4, 21, 0), [0])[0]
         target = tmp_path / file.relative_path
 
@@ -949,9 +949,9 @@ class TestDwdV1EnsembleFiles:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-# -- DwdV1Source.path_to_remote_file --
+# -- DWDV1Source.path_to_remote_file --
 
-class TestDwdV1SourcePathToRemoteFile:
+class TestDWDV1SourcePathToRemoteFile:
     """Inverse of files_for_run for the v1 scheme. Two shapes:
 
     - Deterministic: nwp/v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/s/PT<step>H00M.grib2
@@ -964,7 +964,7 @@ class TestDwdV1SourcePathToRemoteFile:
 
     def test_parses_valid_deterministic_path(self, mock_office):
         from ecmwf_charts.dwd.sources import LogMatch
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         path = "nwp/v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         match = source.path_to_remote_file(path)
         assert isinstance(match, LogMatch)
@@ -978,7 +978,7 @@ class TestDwdV1SourcePathToRemoteFile:
     def test_parses_valid_ensemble_path(self, mock_office):
         """An ensemble source claims paths with /e/<mm>/ and reports the
         member number plus n_members from its own config."""
-        source = DwdV1Source(
+        source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
         path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/07/s/PT006H00M.grib2"
@@ -991,42 +991,42 @@ class TestDwdV1SourcePathToRemoteFile:
         assert match.file.member_type == "pf"
 
     def test_returns_none_for_wrong_endpoint(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         assert source.path_to_remote_file(path) is None
 
     def test_returns_none_for_unrelated_param(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         path = "nwp/v1/m/icon-d2-ruc/p/U_10M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         assert source.path_to_remote_file(path) is None
 
     def test_det_source_rejects_ensemble_path(self, mock_office):
         """A deterministic source must not claim ensemble paths -- the /e/
         segment marks ownership."""
-        det = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        det = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         ens_path = "nwp/v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/e/01/s/PT006H00M.grib2"
         assert det.path_to_remote_file(ens_path) is None
 
     def test_ensemble_source_rejects_deterministic_path(self, mock_office):
         """An ensemble source must not claim deterministic paths -- the lack
         of /e/ marks the wrong shape for an ensemble config."""
-        ens = DwdV1Source(
+        ens = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
         det_path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         assert ens.path_to_remote_file(det_path) is None
 
     def test_returns_none_for_unrelated_path_shapes(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         assert source.path_to_remote_file("radar/sites/something.hd5") is None
-        # Old (non-v1) DwdSource scheme
+        # Old (non-v1) DWDSource scheme
         assert source.path_to_remote_file(
             "nwp/icon-d2/grib/00/t_2m/icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
         ) is None
         assert source.path_to_remote_file("") is None
 
     def test_round_trip_deterministic(self, mock_office):
-        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t", "10u"])
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t", "10u"])
         init = datetime(2026, 4, 13, 9)
         steps = [0, 7, 14]
         for original in source.files_for_run(init, steps):
@@ -1037,7 +1037,7 @@ class TestDwdV1SourcePathToRemoteFile:
             assert match.file == original
 
     def test_round_trip_ensemble(self, mock_office):
-        source = DwdV1Source(
+        source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3,
         )
         init = datetime(2026, 4, 13, 0)
@@ -1053,7 +1053,7 @@ class TestDwdV1SourcePathToRemoteFile:
         our config knows about), the parser must reject the extra members so
         the accumulator doesn't fire early with a wrong member count, AND
         log a warning so the operator notices and bumps n_members."""
-        source = DwdV1Source(
+        source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
         path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/25/s/PT006H00M.grib2"
@@ -1069,7 +1069,7 @@ class TestDwdV1SourcePathToRemoteFile:
         """member 00 in the path isn't part of DWD's v1 ensemble convention
         (members are 01..n_members). Reject silently -- it's a not-our-shape
         path, not config drift worth warning about."""
-        source = DwdV1Source(
+        source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
         path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/00/s/PT006H00M.grib2"
@@ -1080,7 +1080,7 @@ class TestDwdV1SourcePathToRemoteFile:
 
     def test_member_at_boundary_accepted(self, mock_office):
         """member == n_members is the last valid member, must be accepted."""
-        source = DwdV1Source(
+        source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
         path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/20/s/PT006H00M.grib2"
@@ -1215,20 +1215,20 @@ class TestRemoteFileExpectedParams:
 
     def test_ecmwf_files_declare_full_source_params(self, mock_office):
         """Bulk grib2 — one file per (step, member_type) carries all params."""
-        source = EcmwfSource(mock_office(), "aifs-ens", "enfo", ["cf"], ["2t", "2d", "10u"])
+        source = ECMWFSource(mock_office(), "aifs-ens", "enfo", ["cf"], ["2t", "2d", "10u"])
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
         assert files[0].expected_params == frozenset({"2t", "2d", "10u"})
 
     def test_dwd_files_declare_only_their_param(self, mock_office):
         """DWD publishes one file per param — each file's expected_params is
         just {that param}, not the source's full list."""
-        source = DwdSource(office=mock_office(), endpoint="icon-d2", member_type="fc", params=["2t", "2d"])
+        source = DWDSource(office=mock_office(), endpoint="icon-d2", member_type="fc", params=["2t", "2d"])
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
         expecteds = {f.expected_params for f in files}
         assert expecteds == {frozenset({"2t"}), frozenset({"2d"})}
 
     def test_dwdv1_files_declare_only_their_param(self, mock_office):
-        source = DwdV1Source(office=mock_office(), endpoint="icon-d2-ruc", member_type="fc", params=["2t", "2d"])
+        source = DWDV1Source(office=mock_office(), endpoint="icon-d2-ruc", member_type="fc", params=["2t", "2d"])
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
         expecteds = {f.expected_params for f in files}
         assert expecteds == {frozenset({"2t"}), frozenset({"2d"})}

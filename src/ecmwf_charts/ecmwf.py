@@ -1,10 +1,10 @@
-"""ECMWF open data Source — EcmwfSource and its byterange download plumbing.
+"""ECMWF open data Source — ECMWFSource and its byterange download plumbing.
 
 URL scheme: data.ecmwf.int/forecasts/{date}/{hour}z/{model}/0p25/{stream}/
             {timestamp}-{step}h-{stream}-{member_type}.grib2
 
 Index-based byterange selection (`_download_step` and friends) is kept in
-this module even though EcmwfSource.download currently bypasses it: 50r1
+this module even though ECMWFSource.download currently bypasses it: 50r1
 made multipart byterange serving too slow to use, so we pull full files
 via `_fetch_plain` and let the ingester filter by expected_params at
 conversion time. The byterange machinery stays ready to flip back when
@@ -302,7 +302,7 @@ def _download_step(
     _download_parts(http, url, parts, target)
 
 
-class EcmwfSource:
+class ECMWFSource:
     """ECMWF open data — index-based byte-range downloads, CCSDS→grid_simple."""
 
     def __init__(
@@ -385,7 +385,7 @@ class EcmwfSource:
 
 # -- Office runtime --
 
-class _EcmwfOffice(Office):
+class _ECMWFOffice(Office):
     """ECMWF runtime entrypoint.
 
     ECMWF is sensitive to concurrent connections per IP and serves
@@ -399,7 +399,7 @@ class _EcmwfOffice(Office):
     scheduler_limits = httpx.Limits(max_connections=1, keepalive_expiry=2.0)
 
 
-ECMWFOffice = _EcmwfOffice()
+ECMWFOffice = _ECMWFOffice()
 
 
 # -- ProductConfigs --
@@ -418,7 +418,7 @@ AIFS_ENS = ProductConfig(
     initial_detect_interval_seconds=60,
     detect_interval_seconds=180,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
-    source=EcmwfSource(
+    source=ECMWFSource(
         office=ECMWFOffice,
         model="aifs-ens", stream="enfo",
         member_types=["cf", "pf"], params=_ECMWF_PARAMS,
@@ -435,7 +435,7 @@ IFS_ENS = ProductConfig(
     initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
-    source=EcmwfSource(
+    source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="enfo",
         member_types=["ef"], params=_ECMWF_PARAMS,
@@ -452,7 +452,7 @@ IFS_SINGLE = ProductConfig(
     initial_detect_interval_seconds=30,
     detect_interval_seconds=300,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
-    source=EcmwfSource(
+    source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="oper",
         member_types=["fc"], params=_ECMWF_PARAMS,
@@ -469,7 +469,7 @@ AIFS_SINGLE = ProductConfig(
     initial_detect_interval_seconds=60,
     detect_interval_seconds=180,
     chase_file_timeout_seconds=180,      # 3 min per-file polling budget
-    source=EcmwfSource(
+    source=ECMWFSource(
         office=ECMWFOffice,
         model="aifs-single", stream="oper",
         member_types=["fc"], params=_ECMWF_PARAMS,

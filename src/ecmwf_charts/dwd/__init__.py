@@ -12,12 +12,12 @@ from ecmwf_charts.dwd.office import (
     ICON_D2_RUC_EPS,
     ICON_D2_SINGLE,
 )
-from ecmwf_charts.dwd.sources import DwdSource, DwdV1Source, _fetch_bz2
+from ecmwf_charts.dwd.sources import DWDSource, DWDV1Source, _fetch_bz2
 
 __all__ = [
     "DWDOffice",
-    "DwdSource",
-    "DwdV1Source",
+    "DWDSource",
+    "DWDV1Source",
     "ICON_D2_ENS",
     "ICON_D2_RUC",
     "ICON_D2_RUC_EPS",

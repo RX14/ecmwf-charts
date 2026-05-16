@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 import httpx
 
 from ecmwf_charts.dwd.events import DWDEventSource
-from ecmwf_charts.dwd.sources import DwdSource, DwdV1Source
+from ecmwf_charts.dwd.sources import DWDSource, DWDV1Source
 from ecmwf_charts.products import Office
 from ecmwf_charts.store import Store
 
@@ -39,7 +39,7 @@ class DWDProduct:
     model: str
     steps: list[int]
     run_hours: list[int]
-    source: DwdSource | DwdV1Source
+    source: DWDSource | DWDV1Source
     analysis_steps: list[int] = field(default_factory=list)
 
     def steps_for(self, hour: int) -> list[int]:
@@ -48,7 +48,7 @@ class DWDProduct:
         return self.steps
 
 
-class _DwdOffice(Office):
+class _DWDOffice(Office):
     """DWD runtime entrypoint -- alda.log-driven, no Scheduler.
 
     Inherits Office's lazy http property + the downloader pool config.
@@ -101,12 +101,12 @@ class _DwdOffice(Office):
                 break
 
 
-DWDOffice = _DwdOffice()
+DWDOffice = _DWDOffice()
 
 
 # -- DWDProducts --
 
-_ICON_D2_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]  # same WMO shortNames; DwdSource translates at URL boundary
+_ICON_D2_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]  # same WMO shortNames; DWDSource translates at URL boundary
 _ICON_D2_STEPS = list(range(0, 49))           # hourly, 0-48h
 _ICON_D2_RUN_HOURS = [0, 3, 6, 9, 12, 15, 18, 21]
 
@@ -115,7 +115,7 @@ ICON_D2_SINGLE = DWDProduct(
     model="icon-d2",
     steps=_ICON_D2_STEPS,
     run_hours=_ICON_D2_RUN_HOURS,
-    source=DwdSource(
+    source=DWDSource(
         office=DWDOffice,
         endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
     ),
@@ -127,7 +127,7 @@ ICON_D2_ENS = DWDProduct(
     model="icon-d2",
     steps=_ICON_D2_STEPS,
     run_hours=_ICON_D2_RUN_HOURS,
-    source=DwdSource(
+    source=DWDSource(
         office=DWDOffice,
         endpoint="icon-d2-eps", member_type="pf", params=_ICON_D2_PARAMS,
     ),
@@ -138,7 +138,7 @@ ICON_D2_RUC = DWDProduct(
     model="icon-d2-ruc",
     steps=list(range(0, 15)),             # hourly, 0-14h
     run_hours=list(range(0, 24)),         # every hour
-    source=DwdV1Source(
+    source=DWDV1Source(
         office=DWDOffice,
         endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
     ),
@@ -150,7 +150,7 @@ ICON_D2_RUC_EPS = DWDProduct(
     model="icon-d2-ruc",
     steps=list(range(0, 15)),             # hourly, 0-14h
     run_hours=list(range(0, 24)),         # every hour
-    source=DwdV1Source(
+    source=DWDV1Source(
         office=DWDOffice,
         endpoint="icon-d2-ruc-eps", member_type="pf", params=_ICON_D2_PARAMS,
         n_members=20,

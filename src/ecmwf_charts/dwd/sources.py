@@ -1,5 +1,5 @@
-"""DWD ICON open data Sources — DwdSource (legacy bz2 scheme) and
-DwdV1Source (v1 plain GRIB2 scheme, used for ICON-D2-RUC and its EPS).
+"""DWD ICON open data Sources — DWDSource (legacy bz2 scheme) and
+DWDV1Source (v1 plain GRIB2 scheme, used for ICON-D2-RUC and its EPS).
 
 Both schemes publish one GRIB per (step, param), with WMO shortNames in
 the file body but DWD's local-table param names in the URL path
@@ -71,7 +71,7 @@ _WMO_TO_DWD_PARAM = {
 _DWD_TO_WMO_PARAM = {v: k for k, v in _WMO_TO_DWD_PARAM.items()}
 
 
-# alda.log path scheme for DwdSource. The endpoint segment is captured
+# alda.log path scheme for DWDSource. The endpoint segment is captured
 # rather than baked in so one regex serves both icon-d2 and icon-d2-eps;
 # the match is then validated against the source's configured endpoint.
 _DWD_PATH_RE = re.compile(
@@ -80,7 +80,7 @@ _DWD_PATH_RE = re.compile(
     r"(?P<ts>\d{10})_(?P<step>\d{3})_2d_(?P=dwd_param)\.grib2\.bz2$"
 )
 
-# alda.log path scheme for DwdV1Source (v1 scheme; uppercase DWD param,
+# alda.log path scheme for DWDV1Source (v1 scheme; uppercase DWD param,
 # ISO timestamp, optional /e/<mm>/ segment for ensemble members).
 _DWD_V1_PATH_RE = re.compile(
     r"^nwp/v1/m/(?P<endpoint>[a-z0-9-]+)/p/(?P<dwd_param>[A-Z0-9_]+)/"
@@ -90,7 +90,7 @@ _DWD_V1_PATH_RE = re.compile(
 )
 
 
-class _DwdSourceBase:
+class _DWDSourceBase:
     """Base for DWD ICON open data sources.
 
     Subclasses provide URL construction and download mechanics.
@@ -137,7 +137,7 @@ class _DwdSourceBase:
         raise NotImplementedError
 
 
-class DwdSource(_DwdSourceBase):
+class DWDSource(_DWDSourceBase):
     """Legacy DWD URL scheme — bz2-compressed, flat directory per run hour."""
 
     def download(self, file: RemoteFile, target: Path) -> None:
@@ -183,7 +183,7 @@ class DwdSource(_DwdSourceBase):
         return LogMatch(init_time=init_time, file=file)
 
 
-class DwdV1Source(_DwdSourceBase):
+class DWDV1Source(_DWDSourceBase):
     """DWD v1 URL scheme — uncompressed GRIB2, ISO timestamps.
 
     Used by ICON-D2-RUC (deterministic) and ICON-D2-RUC-EPS (ensemble).
