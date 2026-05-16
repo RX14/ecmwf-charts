@@ -82,8 +82,14 @@ _DWD_PATH_RE = re.compile(
 
 # alda.log path scheme for DWDV1Source (v1 scheme; uppercase DWD param,
 # ISO timestamp, optional /e/<mm>/ segment for ensemble members).
+#
+# DWD records v1 entries in alda.log as bare ``v1/...`` while the actual
+# download URL has them under ``/weather/nwp/v1/...``. Entries under
+# ``nwp/`` (icon-d2 etc.) do keep their ``nwp/`` prefix in alda.log -- v1
+# is its own top-level namespace from DWD's logging perspective, so the
+# regex starts at ``v1/m/...`` to match what alda.log actually emits.
 _DWD_V1_PATH_RE = re.compile(
-    r"^nwp/v1/m/(?P<endpoint>[a-z0-9-]+)/p/(?P<dwd_param>[A-Z0-9_]+)/"
+    r"^v1/m/(?P<endpoint>[a-z0-9-]+)/p/(?P<dwd_param>[A-Z0-9_]+)/"
     r"r/(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2})"
     r"(?:/e/(?P<member>\d{2}))?"
     r"/s/PT(?P<step>\d{3})H00M\.grib2$"

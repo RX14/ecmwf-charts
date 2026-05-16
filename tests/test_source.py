@@ -954,18 +954,32 @@ class TestDWDV1EnsembleFiles:
 class TestDWDV1SourcePathToRemoteFile:
     """Inverse of files_for_run for the v1 scheme. Two shapes:
 
-    - Deterministic: nwp/v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/s/PT<step>H00M.grib2
-    - Ensemble:      nwp/v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/e/<mm>/s/PT<step>H00M.grib2
+    - Deterministic: v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/s/PT<step>H00M.grib2
+    - Ensemble:      v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/e/<mm>/s/PT<step>H00M.grib2
 
     The source's ``n_members`` config decides which shape it accepts: a
     deterministic source (n_members=0) only claims paths without /e/<mm>/;
     an ensemble source only claims paths with it.
     """
 
+    def test_parses_real_alda_log_path_without_nwp_prefix(self, mock_office):
+        """DWD's alda.log writes v1 entries without the leading ``nwp/``
+        segment that the actual download URL has -- a quirk of how DWD
+        emits paths into the log (icon-d2 entries DO include ``nwp/``).
+        The parser must accept the bare ``v1/m/...`` shape; otherwise we
+        miss every single ICON-D2-RUC event."""
+        from ecmwf_charts.dwd.sources import LogMatch
+        source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        path = "v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        match = source.path_to_remote_file(path)
+        assert isinstance(match, LogMatch)
+        assert match.init_time == datetime(2026, 4, 13, 0)
+        assert match.file.step == 6
+
     def test_parses_valid_deterministic_path(self, mock_office):
         from ecmwf_charts.dwd.sources import LogMatch
         source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
-        path = "nwp/v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         match = source.path_to_remote_file(path)
         assert isinstance(match, LogMatch)
         assert match.init_time == datetime(2026, 4, 13, 0)
@@ -981,7 +995,7 @@ class TestDWDV1SourcePathToRemoteFile:
         source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
-        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/07/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/07/s/PT006H00M.grib2"
         match = source.path_to_remote_file(path)
         assert match is not None
         assert match.init_time == datetime(2026, 4, 13, 0)
@@ -992,19 +1006,19 @@ class TestDWDV1SourcePathToRemoteFile:
 
     def test_returns_none_for_wrong_endpoint(self, mock_office):
         source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
-        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         assert source.path_to_remote_file(path) is None
 
     def test_returns_none_for_unrelated_param(self, mock_office):
         source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
-        path = "nwp/v1/m/icon-d2-ruc/p/U_10M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc/p/U_10M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         assert source.path_to_remote_file(path) is None
 
     def test_det_source_rejects_ensemble_path(self, mock_office):
         """A deterministic source must not claim ensemble paths -- the /e/
         segment marks ownership."""
         det = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
-        ens_path = "nwp/v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/e/01/s/PT006H00M.grib2"
+        ens_path = "v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/e/01/s/PT006H00M.grib2"
         assert det.path_to_remote_file(ens_path) is None
 
     def test_ensemble_source_rejects_deterministic_path(self, mock_office):
@@ -1013,7 +1027,7 @@ class TestDWDV1SourcePathToRemoteFile:
         ens = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
-        det_path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        det_path = "v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
         assert ens.path_to_remote_file(det_path) is None
 
     def test_returns_none_for_unrelated_path_shapes(self, mock_office):
@@ -1030,7 +1044,9 @@ class TestDWDV1SourcePathToRemoteFile:
         init = datetime(2026, 4, 13, 9)
         steps = [0, 7, 14]
         for original in source.files_for_run(init, steps):
-            path = original.url.removeprefix("https://opendata.dwd.de/weather/")
+            # alda.log v1 paths are relative to /weather/nwp/, not /weather/
+            # like the non-v1 paths -- DWD asymmetry.
+            path = original.url.removeprefix("https://opendata.dwd.de/weather/nwp/")
             match = source.path_to_remote_file(path)
             assert match is not None, f"Failed to parse {path}"
             assert match.init_time == init
@@ -1042,7 +1058,7 @@ class TestDWDV1SourcePathToRemoteFile:
         )
         init = datetime(2026, 4, 13, 0)
         for original in source.files_for_run(init, [0, 6]):
-            path = original.url.removeprefix("https://opendata.dwd.de/weather/")
+            path = original.url.removeprefix("https://opendata.dwd.de/weather/nwp/")
             match = source.path_to_remote_file(path)
             assert match is not None, f"Failed to parse {path}"
             assert match.init_time == init
@@ -1056,7 +1072,7 @@ class TestDWDV1SourcePathToRemoteFile:
         source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
-        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/25/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/25/s/PT006H00M.grib2"
         with caplog.at_level("WARNING"):
             result = source.path_to_remote_file(path)
         assert result is None
@@ -1072,7 +1088,7 @@ class TestDWDV1SourcePathToRemoteFile:
         source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
-        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/00/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/00/s/PT006H00M.grib2"
         with caplog.at_level("WARNING"):
             result = source.path_to_remote_file(path)
         assert result is None
@@ -1083,7 +1099,7 @@ class TestDWDV1SourcePathToRemoteFile:
         source = DWDV1Source(
             mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
         )
-        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/20/s/PT006H00M.grib2"
+        path = "v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/20/s/PT006H00M.grib2"
         match = source.path_to_remote_file(path)
         assert match is not None
         assert match.file.member == 20
