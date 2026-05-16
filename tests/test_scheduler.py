@@ -413,16 +413,16 @@ class TestExpectedForModel:
         assert len(vts) == 24
         assert mts == ["an"]
 
-    def test_unknown_model_returns_truly_empty(self):
-        """No office claims the model → ``([], [])`` for both forecast and
-        analysis runs. Guard against an earlier quirk where the analysis
-        branch returned ``([], ["an"])`` for unknown models — that "an"
-        leaked through because the loop body never validated its inputs."""
+    def test_unknown_model_raises(self):
+        """No office claims the model → ValueError. The previous
+        ``return [], []`` was silent and would let a typoed model name
+        produce misleadingly-empty Reader output; raising surfaces it
+        at the point of error."""
         init = datetime(2026, 5, 1, 0)
-        # Forecast-shaped run with an unknown model
-        assert expected_for_run(Run("typo-model", init), since=init, until=None) == ([], [])
-        # Analysis-shaped run with an unknown model
-        assert expected_for_run(Run("typo-model", None), since=init, until=init) == ([], [])
+        with pytest.raises(ValueError, match="typo-model"):
+            expected_for_run(Run("typo-model", init), since=init, until=None)
+        with pytest.raises(ValueError, match="typo-model"):
+            expected_for_run(Run("typo-model", None), since=init, until=init)
 
 
 class TestChase:

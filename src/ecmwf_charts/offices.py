@@ -28,8 +28,10 @@ def expected_for_run(
     until: datetime | None,
 ) -> tuple[list[str], list[str]]:
     """Reader-facing dispatcher: delegate to the office that handles
-    ``run.model``. Returns ``([], [])`` if no office claims the model."""
+    ``run.model``. Raises ``ValueError`` if no office claims the model
+    -- a typoed model name should surface loudly, not produce silently
+    empty Reader output."""
     for office in OFFICES:
         if office.handles(run.model):
             return office.expected_for_run(run, since, until)
-    return [], []
+    raise ValueError(f"no office handles model {run.model!r}")
