@@ -70,15 +70,15 @@ def _fetch_plain(
     log_label: str | None = None,
 ) -> None:
     """Stream-download a URL to disk, write atomically. If log_label is
-    set, log "<label> (X.X MB)" once the response headers are in (no
+    set, log "<label> (X.X MiB)" once the response headers are in (no
     extra HEAD round-trip — size comes from the GET's Content-Length)."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
         with http.stream("GET", url) as r:
             r.raise_for_status()
             if log_label is not None:
-                size_mb = int(r.headers.get("content-length", "0")) / 1e6
-                log.info("%s (%.1f MB)", log_label, size_mb)
+                size_mib = int(r.headers.get("content-length", "0")) / (1 << 20)
+                log.info("%s (%.1f MiB)", log_label, size_mib)
             with open(tmp, "wb") as f:
                 for chunk in r.iter_bytes(1024 * 1024):
                     f.write(chunk)

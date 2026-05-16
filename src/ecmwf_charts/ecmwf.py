@@ -67,7 +67,7 @@ def _s3_full_file(key: str, target: Path, log_label: str) -> bool:
             if e.response["Error"]["Code"] == "NoSuchKey":
                 return False
             raise
-        log.info("%s (%.1f MB)", log_label, resp["ContentLength"] / 1e6)
+        log.info("%s (%.1f MiB)", log_label, resp["ContentLength"] / (1 << 20))
         with open(tmp, "wb") as f:
             for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
                 f.write(chunk)
@@ -92,7 +92,7 @@ def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> 
             raise
         ranges = _compress_parts(_parse_index_lines(idx["Body"].read().decode(), params))
         total = sum(length for _, length in ranges)
-        log.info("%s (%d ranges, %.1f MB)", log_label, len(ranges), total / 1e6)
+        log.info("%s (%d ranges, %.1f MiB)", log_label, len(ranges), total / (1 << 20))
 
         def fetch(part: tuple[int, int]) -> bytes:
             off, length = part
@@ -294,10 +294,10 @@ def _download_step(
     index_url = f"{base}.index"
     parts = _fetch_index(http, index_url, params)
     groups = _split_parts(parts)
-    total_mb = sum(length for _, length in parts) / 1024 / 1024
+    total_mib = sum(length for _, length in parts) / (1 << 20)
     label = url.rsplit("/", 1)[-1]
-    log.info("Downloading %s (%.1fMB, %d ranges, %d %s)",
-             label, total_mb, len(parts),
+    log.info("Downloading %s (%.1f MiB, %d ranges, %d %s)",
+             label, total_mib, len(parts),
              len(groups), "request" if len(groups) == 1 else "requests")
     _download_parts(http, url, parts, target)
 

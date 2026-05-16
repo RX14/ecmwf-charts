@@ -148,8 +148,8 @@ class DWDEventSource:
                     if now - last_heartbeat >= 10:
                         log.info(
                             "DWDEventSource: poll in progress "
-                            "(%.0fs, %.1f MB, %d events so far)",
-                            now - iter_t0, self._offset / 1e6, iter_events,
+                            "(%.0fs, %.1f MiB, %d events so far)",
+                            now - iter_t0, self._offset / (1 << 20), iter_events,
                         )
                         last_heartbeat = now
             except httpx.HTTPStatusError as e:
@@ -197,8 +197,8 @@ class DWDEventSource:
             # completion line so the operator sees the iteration ended.
             if elapsed >= 10:
                 log.info("DWDEventSource: poll complete "
-                         "(%.1f MB, %d events in %.1fs; offset=%d)",
-                         (self._offset - iter_start_offset) / 1e6, iter_events,
+                         "(%.1f MiB, %d events in %.1fs; offset=%d)",
+                         (self._offset - iter_start_offset) / (1 << 20), iter_events,
                          elapsed, self._offset)
             # Routine polls (sub-10s, low volume) are silent on the happy
             # path. The operator-visible signal for new activity comes from
