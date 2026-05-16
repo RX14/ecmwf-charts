@@ -9,6 +9,9 @@ directly.
 """
 
 import bz2
+import logging
+import re
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -16,8 +19,26 @@ import httpx
 
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
+log = logging.getLogger(__name__)
+
 
 DWD_BASE = "https://opendata.dwd.de/weather/nwp"
+
+
+@dataclass(frozen=True)
+class LogMatch:
+    """The result of recognising a published alda.log path as belonging
+    to a Source. Carries ``init_time`` alongside the RemoteFile because
+    the path is the carrier of init_time -- the office needs it to look
+    up or create the Run row before dispatch.
+
+    ``init_time`` is kept off RemoteFile (RemoteFile stays run-agnostic;
+    the legacy files_for_run path threads init_time through the call
+    context). This dataclass is the inverse-of-files_for_run output for
+    event-driven flows.
+    """
+    init_time: datetime
+    file: RemoteFile
 
 
 def _fetch_bz2(http: httpx.Client, url: str, target: Path) -> None:
@@ -47,6 +68,26 @@ _WMO_TO_DWD_PARAM = {
     "tp": "tot_prec",
     "tcc": "clct",
 }
+_DWD_TO_WMO_PARAM = {v: k for k, v in _WMO_TO_DWD_PARAM.items()}
+
+
+# alda.log path scheme for DwdSource. The endpoint segment is captured
+# rather than baked in so one regex serves both icon-d2 and icon-d2-eps;
+# the match is then validated against the source's configured endpoint.
+_DWD_PATH_RE = re.compile(
+    r"^nwp/(?P<endpoint>[a-z0-9-]+)/grib/(?P<hh>\d{2})/(?P<dwd_param>[a-z0-9_]+)/"
+    r"(?P=endpoint)_germany_icosahedral_single-level_"
+    r"(?P<ts>\d{10})_(?P<step>\d{3})_2d_(?P=dwd_param)\.grib2\.bz2$"
+)
+
+# alda.log path scheme for DwdV1Source (v1 scheme; uppercase DWD param,
+# ISO timestamp, optional /e/<mm>/ segment for ensemble members).
+_DWD_V1_PATH_RE = re.compile(
+    r"^nwp/v1/m/(?P<endpoint>[a-z0-9-]+)/p/(?P<dwd_param>[A-Z0-9_]+)/"
+    r"r/(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2})"
+    r"(?:/e/(?P<member>\d{2}))?"
+    r"/s/PT(?P<step>\d{3})H00M\.grib2$"
+)
 
 
 class _DwdSourceBase:
@@ -111,6 +152,35 @@ class DwdSource(_DwdSourceBase):
             f"{self._endpoint}_germany_icosahedral_single-level_"
             f"{dt}_{step:03d}_2d_{dwd_param}.grib2.bz2"
         )
+
+    def path_to_remote_file(self, path: str) -> LogMatch | None:
+        """Inverse of files_for_run: parse an alda.log path and return a
+        LogMatch if it belongs to this source. Returns None for paths
+        from other endpoints, params not in our config, or unrelated
+        schemes (radar, satellite, v1)."""
+        m = _DWD_PATH_RE.match(path)
+        if m is None or m["endpoint"] != self._endpoint:
+            return None
+        wmo = _DWD_TO_WMO_PARAM.get(m["dwd_param"])
+        if wmo is None or wmo not in self.params:
+            return None
+        try:
+            init_time = datetime.strptime(m["ts"], "%Y%m%d%H")
+        except ValueError:
+            return None
+        # Directory hh and filename's hour are redundant; if they disagree
+        # the path is malformed or from a scheme we don't understand.
+        if init_time.hour != int(m["hh"]):
+            return None
+        step = int(m["step"])
+        file = RemoteFile(
+            url=self._forecast_url(init_time, step, wmo),
+            relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
+            step=step,
+            member_type=self.member_types[0],
+            expected_params=frozenset({wmo}),
+        )
+        return LogMatch(init_time=init_time, file=file)
 
 
 class DwdV1Source(_DwdSourceBase):
@@ -183,3 +253,58 @@ class DwdV1Source(_DwdSourceBase):
             f"{DWD_BASE}/v1/m/{self._endpoint}/p/{dwd_param}/"
             f"r/{iso}/e/{member:02d}/s/PT{step:03d}H00M.grib2"
         )
+
+    def path_to_remote_file(self, path: str) -> LogMatch | None:
+        """Inverse of files_for_run for the v1 scheme. A deterministic
+        source (n_members=0) only claims paths without /e/<mm>/; an
+        ensemble source only claims paths with it.
+        """
+        m = _DWD_V1_PATH_RE.match(path)
+        if m is None or m["endpoint"] != self._endpoint:
+            return None
+        member_str = m["member"]
+        is_ensemble_path = member_str is not None
+        if is_ensemble_path != (self._n_members > 0):
+            return None
+        # v1 paths carry uppercase DWD names; translate back to WMO.
+        wmo = _DWD_TO_WMO_PARAM.get(m["dwd_param"].lower())
+        if wmo is None or wmo not in self.params:
+            return None
+        try:
+            init_time = datetime.strptime(m["iso"], "%Y-%m-%dT%H:%M")
+        except ValueError:
+            return None
+        step = int(m["step"])
+        if is_ensemble_path:
+            member = int(member_str)
+            if member < 1 or member > self._n_members:
+                # Above-range members surface as a warning: DWD may have
+                # silently extended the ensemble and our config needs to
+                # be bumped. Below-range (member 00) is rejected silently
+                # because the v1 convention is members 01..n_members.
+                if member > self._n_members:
+                    log.warning(
+                        "[%s] alda.log path has member %d but n_members=%d; "
+                        "ignoring. DWD may have extended the ensemble -- "
+                        "consider bumping n_members in config.",
+                        self._endpoint, member, self._n_members,
+                    )
+                return None
+            file = RemoteFile(
+                url=self._forecast_url(init_time, step, wmo, member=member),
+                relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}_m{member:02d}.grib2",
+                step=step,
+                member_type=self.member_types[0],
+                member=member,
+                n_members=self._n_members,
+                expected_params=frozenset({wmo}),
+            )
+        else:
+            file = RemoteFile(
+                url=self._forecast_url(init_time, step, wmo),
+                relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
+                step=step,
+                member_type=self.member_types[0],
+                expected_params=frozenset({wmo}),
+            )
+        return LogMatch(init_time=init_time, file=file)

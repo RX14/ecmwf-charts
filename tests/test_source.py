@@ -638,6 +638,116 @@ class TestDwdSourceDownload:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
+# -- DwdSource.path_to_remote_file --
+
+class TestDwdSourcePathToRemoteFile:
+    """Inverse of files_for_run: given a published alda.log path, recognise
+    if it belongs to this source and return a LogMatch carrying the parsed
+    init_time and a RemoteFile bit-identical to what files_for_run would
+    have produced for the same (init_time, step, param).
+
+    Critical invariant: the URL on the returned RemoteFile must match what
+    files_for_run produces, so dedup via is_source_registered(url) works
+    consistently between the reactive flow and the rebuild flow.
+    """
+
+    def test_parses_valid_icon_d2_path(self, mock_office):
+        from ecmwf_charts.dwd.sources import LogMatch
+        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        path = (
+            "nwp/icon-d2/grib/00/t_2m/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
+        )
+        match = source.path_to_remote_file(path)
+        assert isinstance(match, LogMatch)
+        assert match.init_time == datetime(2026, 4, 13, 0)
+        assert match.file.step == 6
+        assert match.file.member_type == "fc"
+        assert match.file.expected_params == frozenset({"2t"})
+
+    def test_parses_icon_d2_eps_path(self, mock_office):
+        """icon-d2-eps shares the path scheme but uses the eps endpoint and
+        member_type=pf. Same DwdSource class, different config."""
+        source = DwdSource(mock_office(), "icon-d2-eps", "pf", ["2t"])
+        path = (
+            "nwp/icon-d2-eps/grib/12/t_2m/"
+            "icon-d2-eps_germany_icosahedral_single-level_2026041312_000_2d_t_2m.grib2.bz2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.init_time == datetime(2026, 4, 13, 12)
+        assert match.file.member_type == "pf"
+        assert match.file.step == 0
+
+    def test_returns_none_for_wrong_endpoint(self, mock_office):
+        """A source for icon-d2 must not claim icon-d2-eps paths and vice
+        versa, even though they share the same scheme."""
+        det = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        ens_path = (
+            "nwp/icon-d2-eps/grib/00/t_2m/"
+            "icon-d2-eps_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
+        )
+        assert det.path_to_remote_file(ens_path) is None
+
+    def test_returns_none_for_unrelated_param(self, mock_office):
+        """A source configured with only {2t} must not match a u_10m path."""
+        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        path = (
+            "nwp/icon-d2/grib/00/u_10m/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_u_10m.grib2.bz2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_unrelated_path_shapes(self, mock_office):
+        """Radar, satellite, v1, gibberish — none of these match the DwdSource
+        scheme. Path parser must be strict to its scheme."""
+        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        assert source.path_to_remote_file("radar/sites/something.hd5") is None
+        assert source.path_to_remote_file(
+            "v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        ) is None
+        assert source.path_to_remote_file("not a path at all") is None
+        assert source.path_to_remote_file("") is None
+
+    def test_round_trip_with_files_for_run(self, mock_office):
+        """For every file produced by files_for_run, stripping the URL prefix
+        and feeding the path back into path_to_remote_file recovers the same
+        init_time and an equal RemoteFile. Guards against drift between the
+        URL builder and the path parser."""
+        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t", "10u", "tcc"])
+        init = datetime(2026, 4, 13, 0)
+        steps = [0, 6, 24, 48]
+        for original in source.files_for_run(init, steps):
+            path = original.url.removeprefix("https://opendata.dwd.de/weather/")
+            match = source.path_to_remote_file(path)
+            assert match is not None, f"Failed to parse {path}"
+            assert match.init_time == init
+            assert match.file == original
+
+    def test_returns_none_for_unparseable_timestamp(self, mock_office):
+        """A path whose 10-digit timestamp field is not a valid date (e.g.
+        month=99) must return None rather than crashing on ValueError."""
+        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        # 2026-99-99 99 is shaped like the regex but is not a real datetime
+        path = (
+            "nwp/icon-d2/grib/00/t_2m/"
+            "icon-d2_germany_icosahedral_single-level_2026999999_006_2d_t_2m.grib2.bz2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_inconsistent_directory_hour(self, mock_office):
+        """The directory hh and the timestamp's hour are redundant in DWD's
+        scheme. If they disagree, the path is malformed; return None rather
+        than silently trusting one over the other."""
+        source = DwdSource(mock_office(), "icon-d2", "fc", ["2t"])
+        # Directory says hh=12 but timestamp says 00z
+        path = (
+            "nwp/icon-d2/grib/12/t_2m/"
+            "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+
 # -- _fetch_bz2 --
 
 class TestFetchBz2:
@@ -837,6 +947,146 @@ class TestDwdV1EnsembleFiles:
 
         assert not target.exists()
         assert not target.with_suffix(target.suffix + ".tmp").exists()
+
+
+# -- DwdV1Source.path_to_remote_file --
+
+class TestDwdV1SourcePathToRemoteFile:
+    """Inverse of files_for_run for the v1 scheme. Two shapes:
+
+    - Deterministic: nwp/v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/s/PT<step>H00M.grib2
+    - Ensemble:      nwp/v1/m/<endpoint>/p/<DWD_PARAM>/r/<ISO>/e/<mm>/s/PT<step>H00M.grib2
+
+    The source's ``n_members`` config decides which shape it accepts: a
+    deterministic source (n_members=0) only claims paths without /e/<mm>/;
+    an ensemble source only claims paths with it.
+    """
+
+    def test_parses_valid_deterministic_path(self, mock_office):
+        from ecmwf_charts.dwd.sources import LogMatch
+        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        path = "nwp/v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        match = source.path_to_remote_file(path)
+        assert isinstance(match, LogMatch)
+        assert match.init_time == datetime(2026, 4, 13, 0)
+        assert match.file.step == 6
+        assert match.file.member_type == "fc"
+        assert match.file.member is None
+        assert match.file.n_members is None
+        assert match.file.expected_params == frozenset({"2t"})
+
+    def test_parses_valid_ensemble_path(self, mock_office):
+        """An ensemble source claims paths with /e/<mm>/ and reports the
+        member number plus n_members from its own config."""
+        source = DwdV1Source(
+            mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
+        )
+        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/07/s/PT006H00M.grib2"
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.init_time == datetime(2026, 4, 13, 0)
+        assert match.file.step == 6
+        assert match.file.member == 7
+        assert match.file.n_members == 20
+        assert match.file.member_type == "pf"
+
+    def test_returns_none_for_wrong_endpoint(self, mock_office):
+        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_unrelated_param(self, mock_office):
+        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        path = "nwp/v1/m/icon-d2-ruc/p/U_10M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        assert source.path_to_remote_file(path) is None
+
+    def test_det_source_rejects_ensemble_path(self, mock_office):
+        """A deterministic source must not claim ensemble paths -- the /e/
+        segment marks ownership."""
+        det = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        ens_path = "nwp/v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/e/01/s/PT006H00M.grib2"
+        assert det.path_to_remote_file(ens_path) is None
+
+    def test_ensemble_source_rejects_deterministic_path(self, mock_office):
+        """An ensemble source must not claim deterministic paths -- the lack
+        of /e/ marks the wrong shape for an ensemble config."""
+        ens = DwdV1Source(
+            mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
+        )
+        det_path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/s/PT006H00M.grib2"
+        assert ens.path_to_remote_file(det_path) is None
+
+    def test_returns_none_for_unrelated_path_shapes(self, mock_office):
+        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
+        assert source.path_to_remote_file("radar/sites/something.hd5") is None
+        # Old (non-v1) DwdSource scheme
+        assert source.path_to_remote_file(
+            "nwp/icon-d2/grib/00/t_2m/icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
+        ) is None
+        assert source.path_to_remote_file("") is None
+
+    def test_round_trip_deterministic(self, mock_office):
+        source = DwdV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t", "10u"])
+        init = datetime(2026, 4, 13, 9)
+        steps = [0, 7, 14]
+        for original in source.files_for_run(init, steps):
+            path = original.url.removeprefix("https://opendata.dwd.de/weather/")
+            match = source.path_to_remote_file(path)
+            assert match is not None, f"Failed to parse {path}"
+            assert match.init_time == init
+            assert match.file == original
+
+    def test_round_trip_ensemble(self, mock_office):
+        source = DwdV1Source(
+            mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=3,
+        )
+        init = datetime(2026, 4, 13, 0)
+        for original in source.files_for_run(init, [0, 6]):
+            path = original.url.removeprefix("https://opendata.dwd.de/weather/")
+            match = source.path_to_remote_file(path)
+            assert match is not None, f"Failed to parse {path}"
+            assert match.init_time == init
+            assert match.file == original
+
+    def test_member_above_n_members_returns_none_and_warns(self, mock_office, caplog):
+        """If DWD silently extends the ensemble (publishes more members than
+        our config knows about), the parser must reject the extra members so
+        the accumulator doesn't fire early with a wrong member count, AND
+        log a warning so the operator notices and bumps n_members."""
+        source = DwdV1Source(
+            mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
+        )
+        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/25/s/PT006H00M.grib2"
+        with caplog.at_level("WARNING"):
+            result = source.path_to_remote_file(path)
+        assert result is None
+        assert any(
+            "25" in msg and ("ensemble" in msg.lower() or "member" in msg.lower())
+            for msg in caplog.messages
+        ), f"Expected a warning about member 25 in: {caplog.messages}"
+
+    def test_member_zero_returns_none_silently(self, mock_office, caplog):
+        """member 00 in the path isn't part of DWD's v1 ensemble convention
+        (members are 01..n_members). Reject silently -- it's a not-our-shape
+        path, not config drift worth warning about."""
+        source = DwdV1Source(
+            mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
+        )
+        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/00/s/PT006H00M.grib2"
+        with caplog.at_level("WARNING"):
+            result = source.path_to_remote_file(path)
+        assert result is None
+        assert caplog.records == []
+
+    def test_member_at_boundary_accepted(self, mock_office):
+        """member == n_members is the last valid member, must be accepted."""
+        source = DwdV1Source(
+            mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20,
+        )
+        path = "nwp/v1/m/icon-d2-ruc-eps/p/T_2M/r/2026-04-13T00:00/e/20/s/PT006H00M.grib2"
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.file.member == 20
 
 
 # -- MeteoFranceDataGouvSource --

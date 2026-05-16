@@ -216,79 +216,111 @@ _ICON_D2_FIXTURE = FIXTURES / "icon-d2" / "fc_2t_000.grib2"
 _ICON_D2_BZ2 = bz2.compress(_ICON_D2_FIXTURE.read_bytes())
 
 
-def _make_icon_d2_config(office, steps=(0,), params=("2t",)):
-    """A minimal ICON-D2 deterministic config — one step, one param by
-    default to keep the integration test fast."""
-    return ProductConfig(
-        name="icon-d2-test",
-        model="icon-d2",
-        steps=list(steps),
-        run_hours=[0, 3, 6, 9, 12, 15, 18, 21],
-        earliest_release_minutes=43,
-        initial_detect_interval_seconds=30,
-        detect_interval_seconds=300,
-        chase_file_timeout_seconds=180,
-        source=DwdSource(
-            office=office,
-            endpoint="icon-d2", member_type="fc", params=list(params),
-        ),
-    )
-
-
 @pytest.mark.asyncio
 async def test_icon_d2_pipeline_end_to_end(tmp_path, mock_office):
-    """Real DwdSource + real Scheduler + real Ingester + real Store + real
-    Reader, with only HTTP and the clock substituted.
+    """Real DwdSource + real DWDEventSource + real Ingester + real Store +
+    real Reader, with only HTTP substituted. Exercises the alda.log
+    reactive path that prod actually uses: an event source emits a
+    LogEvent for our path, the office's dispatcher matches it via
+    DwdSource.path_to_remote_file and submits a DownloadJob.
 
-    Covers what the ECMWF integration test doesn't: bz2 download, WMO→DWD
-    URL translation, unstructured-grid cell lookup, and the Reader's UUID
-    check against the shipped grid files.
+    Covers what the ECMWF integration test doesn't: bz2 download, WMO/DWD
+    URL translation, unstructured-grid cell lookup, and the Reader's
+    UUID check against the shipped grid files.
     """
-    init_time = datetime(2026, 4, 13, 0)
-    # 2h past init — comfortably past the 43m earliest release for ICON-D2.
-    now = datetime(2026, 4, 13, 2)
+    from ecmwf_charts.dwd.events import DWDEventSource
+    from ecmwf_charts.dwd.office import DWDProduct, _DwdOffice
 
+    init_time = datetime(2026, 4, 13, 0)
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    # The alda.log line for the file we want to ingest. Path mirrors
+    # exactly what DwdSource.files_for_run would produce for this
+    # (init_time, step, param) tuple -- the round-trip invariant means
+    # path_to_remote_file recovers the same RemoteFile.
+    target_path = (
+        "nwp/icon-d2/grib/00/t_2m/"
+        "icon-d2_germany_icosahedral_single-level_2026041300_000_2d_t_2m.grib2.bz2"
+    )
+    alda_log_body = f"1000|123|{target_path}\n".encode()
 
     http_requests: list[httpx.Request] = []
 
     def handler(request):
         http_requests.append(request)
-        if request.method == "HEAD":
-            return httpx.Response(200)
-        # GET: serve the bz2-compressed ICON-D2 forecast fixture.
-        return httpx.Response(200, content=_ICON_D2_BZ2)
+        path = request.url.path
+        if path == "/weather/alda.log":
+            return httpx.Response(200, content=alda_log_body)
+        if path == "/weather/alda.log.1":
+            return httpx.Response(200, content=b"")
+        if path.endswith(".grib2.bz2"):
+            return httpx.Response(200, content=_ICON_D2_BZ2)
+        return httpx.Response(404)
 
-    # DwdSource reads its http through the office it's constructed with; the
-    # mock_office fixture provides one whose http is wired to the MockTransport.
+    # Sync client for the DwdSource's downloads (called from Ingester
+    # worker threads via _fetch_bz2 -> office.http).
     office = mock_office(handler=handler)
-    config = _make_icon_d2_config(office, steps=(0,), params=("2t",))
+    source = DwdSource(
+        office=office, endpoint="icon-d2", member_type="fc", params=["2t"],
+    )
+
+    # Real _DwdOffice instance with a single hand-built product. We drive
+    # _dispatch_events directly rather than going through run() so the
+    # test owns the async client + event source lifecycle.
+    test_office = _DwdOffice()
+    test_office.products = [DWDProduct(
+        name="icon-d2-test",
+        model="icon-d2",
+        steps=[0],
+        run_hours=[0],
+        source=source,
+    )]
+
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    # Clock past the 6h window so the event source does not fetch
+    # alda.log.1 at cold start; the empty alda.log.1 in the handler is
+    # just a safety net.
+    event_source = DWDEventSource(
+        async_http, clock=lambda: datetime(2026, 4, 13, 12),
+    )
+
     ingester = Ingester(store, max_workers=1)
     ingester.start()
 
-    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    scheduler = Scheduler(store, ingester, config, http=http, clock=lambda: now)
-    stop = asyncio.Event()
-
     try:
-        with patch("time.sleep") as mock_sleep, \
-                patch("asyncio.wait_for", side_effect=asyncio.wait_for) as mock_wait_for:
-            await scheduler._process_run(init_time, stop)
-            ingester._queue.join()
-
-        mock_sleep.assert_not_called()
-        mock_wait_for.assert_not_called()
+        task = asyncio.create_task(
+            test_office._dispatch_events(event_source, ingester, store),
+        )
+        # Wait for the file to be ingested. Poll the store rather than
+        # sleeping a fixed time -- avoids flakiness across slow CI.
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            runs = store.list_runs(model="icon-d2", init_time=init_time)
+            if runs:
+                forecasts = store.get_forecasts(runs[0], "2t")
+                if forecasts:
+                    break
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, BaseException):
+            pass
+        ingester._queue.join()
     finally:
         ingester.stop()
-        await http.aclose()
+        await async_http.aclose()
 
-    # -- HTTP: 1 HEAD detect + 1 HEAD chase + 1 GET download = 3 requests --
+    # -- HTTP: 1 GET alda.log + 1 GET .grib2.bz2 (no HEADs, no polling) --
     methods = [r.method for r in http_requests]
-    assert methods == ["HEAD", "HEAD", "GET"]
-    # URL translation: WMO '2t' must become DWD 't_2m' in the upstream URL.
-    get_url = str(http_requests[2].url)
-    assert "/t_2m/" in get_url
-    assert get_url.endswith("_2d_t_2m.grib2.bz2")
+    paths = [r.url.path for r in http_requests]
+    assert "HEAD" not in methods, f"expected no HEAD requests, got {methods}"
+    assert "/weather/alda.log" in paths
+    assert any(p.endswith(".grib2.bz2") for p in paths)
+    # URL translation: WMO '2t' becomes DWD 't_2m' in the actual download URL.
+    bz2_request = next(r for r in http_requests if str(r.url).endswith(".grib2.bz2"))
+    bz2_url = str(bz2_request.url)
+    assert "/t_2m/" in bz2_url
+    assert bz2_url.endswith("_2d_t_2m.grib2.bz2")
 
     # -- Store state: one OM file for 2t, GRIB deleted --
     run = store.list_runs(model="icon-d2", init_time=init_time)[0]
@@ -308,7 +340,7 @@ async def test_icon_d2_pipeline_end_to_end(tmp_path, mock_office):
     trace = result.traces[0]
     assert trace.member_type == "fc"
     assert trace.valid_times == [init_time.isoformat()]
-    # Surface temp in °C should be plausibly in a normal terrestrial range —
+    # Surface temp in C should be plausibly in a normal terrestrial range;
     # any out-of-range value would indicate a broken KDTree or wrong cell.
     assert -40 < trace.values[0] < 50
 
