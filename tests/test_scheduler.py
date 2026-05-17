@@ -202,6 +202,33 @@ def advancing_wait_for(scheduler, start, step_seconds=30):
     return side_effect
 
 
+class TestHead:
+    """``_head`` issues HEAD requests to detect file availability. Must
+    follow redirects -- the storage backend for AROME's data.gouv.fr
+    listing is a 302 to OVH S3, so an un-followed HEAD reports the
+    redirect status (302) and the scheduler then waits forever for a
+    200 that never arrives at the originally-requested URL."""
+
+    @pytest.mark.asyncio
+    async def test_head_follows_redirect_to_final_status(self, mock_store, mock_ingester):
+        import httpx
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "redirect.test":
+                return httpx.Response(302, headers={"location": "https://final.test/file"})
+            if request.url.host == "final.test":
+                return httpx.Response(200)
+            return httpx.Response(404)
+
+        http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        scheduler = make_scheduler(mock_store, mock_ingester)
+        scheduler._http = http
+
+        status = await scheduler._head("https://redirect.test/file")
+        assert status == 200
+        await http.aclose()
+
+
 class TestDetect:
     @pytest.mark.asyncio
     async def test_returns_true_on_200(self, mock_store, mock_ingester):
