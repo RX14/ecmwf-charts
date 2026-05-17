@@ -231,6 +231,13 @@ def _identify_grid(msgid) -> str:
     lon0 = eccodes.codes_get(msgid, "longitudeOfFirstGridPointInDegrees")
     dlat = eccodes.codes_get(msgid, "jDirectionIncrementInDegrees")
     dlon = eccodes.codes_get(msgid, "iDirectionIncrementInDegrees")
+    # GRIB2 scanningMode bit 0x40 means j scans positively (S→N). In
+    # RegularGrid we encode that as negative dlat (lat0 = south edge,
+    # subtract per row → row 0 is south). Default north-first scan
+    # keeps positive dlat.
+    scanning_mode = eccodes.codes_get(msgid, "scanningMode")
+    if scanning_mode & 0x40:
+        dlat = -dlat
     for grid_id, grid in GRID_REGISTRY.items():
         if (ni == grid.ni and nj == grid.nj
                 and lat0 == grid.lat0 and lon0 == grid.lon0

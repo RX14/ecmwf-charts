@@ -71,13 +71,17 @@ _WMO_TO_DWD_PARAM = {
 _DWD_TO_WMO_PARAM = {v: k for k, v in _WMO_TO_DWD_PARAM.items()}
 
 
-# alda.log path scheme for DWDSource. The endpoint segment is captured
-# rather than baked in so one regex serves both icon-d2 and icon-d2-eps;
-# the match is then validated against the source's configured endpoint.
+# alda.log path scheme for DWDSource. Wildcards over the bits that vary
+# across the ICON family (domain: germany/global/europe; grid layout:
+# icosahedral/regular-lat-lon; filename param case: lower/upper; the
+# ICON-D2 ``_2d`` infix that's gone in newer models). The matcher just
+# extracts endpoint, run hour, step, and param; the source validates
+# endpoint and param against its own config before claiming the path.
 _DWD_PATH_RE = re.compile(
     r"^nwp/(?P<endpoint>[a-z0-9-]+)/grib/(?P<hh>\d{2})/(?P<dwd_param>[a-z0-9_]+)/"
-    r"(?P=endpoint)_germany_icosahedral_single-level_"
-    r"(?P<ts>\d{10})_(?P<step>\d{3})_2d_(?P=dwd_param)\.grib2\.bz2$"
+    r"(?P=endpoint)_[a-z]+_[a-z-]+_single-level_"
+    r"(?P<ts>\d{10})_(?P<step>\d{3})(?:_2d)?_(?P<filename_param>[A-Za-z0-9_]+)"
+    r"\.grib2\.bz2$"
 )
 
 # alda.log path scheme for DWDV1Source (v1 scheme; uppercase DWD param,
@@ -110,11 +114,25 @@ class _DWDSourceBase:
         endpoint: str,
         member_type: str,
         params: list[str],
+        # The four URL-shape knobs that vary across the ICON family:
+        # ICON-D2 (germany / icosahedral / lower / _2d_ infix),
+        # ICON global (global / icosahedral / upper / no infix),
+        # ICON-EPS (global / icosahedral / lower / no infix),
+        # ICON-EU (europe / regular-lat-lon / upper / no infix),
+        # ICON-EU-EPS (europe / icosahedral / lower / no infix).
+        domain: str = "germany",
+        grid_layout: str = "icosahedral",
+        filename_param_case: str = "lower",
+        legacy_d2_infix: bool = True,
     ):
         self._office = office
         self._endpoint = endpoint
         self.member_types = [member_type]
         self.params = params
+        self._domain = domain
+        self._grid_layout = grid_layout
+        self._filename_param_case = filename_param_case
+        self._legacy_d2_infix = legacy_d2_infix
 
     @property
     def stored_member_types(self) -> list[str]:
@@ -153,10 +171,15 @@ class DWDSource(_DWDSourceBase):
         dt = init_time.strftime("%Y%m%d%H")
         hh = init_time.strftime("%H")
         dwd_param = _WMO_TO_DWD_PARAM[param]
+        filename_param = (
+            dwd_param.upper() if self._filename_param_case == "upper"
+            else dwd_param
+        )
+        infix = "_2d" if self._legacy_d2_infix else ""
         return (
             f"{DWD_BASE}/{self._endpoint}/grib/{hh}/{dwd_param}/"
-            f"{self._endpoint}_germany_icosahedral_single-level_"
-            f"{dt}_{step:03d}_2d_{dwd_param}.grib2.bz2"
+            f"{self._endpoint}_{self._domain}_{self._grid_layout}_single-level_"
+            f"{dt}_{step:03d}{infix}_{filename_param}.grib2.bz2"
         )
 
     def path_to_remote_file(self, path: str) -> LogMatch | None:

@@ -22,6 +22,9 @@ LAT, LON = 52.5, 13.5
 
 ICON_D2_FIXTURE_DIR = FIXTURE_DIR / "icon-d2"
 ICON_D2_UUID = "c6b12daa91ad64045b26c1b6452a2a20"
+ICON_UUID = "a27b8de618c411e4820ab5b098c6a5c0"
+ICON_EPS_UUID = "ae487d14fe2e11e4af85e50a2a56a360"
+ICON_EU_EPS_UUID = "ae487d28fe2e11e4af85e50a2a56a360"
 
 
 class TestUnstructuredGrid:
@@ -64,6 +67,59 @@ class TestUnstructuredGrid:
         )
         with pytest.raises(OutOfDomainError):
             grid.nearest(43.54, -3.66)  # SW bbox corner, off-mesh
+
+    def test_icon_global_grid_loads_with_expected_uuid_and_resolves_near_paris(self):
+        """ICON global (R03B07, ~2.95M cells, ~13 km spacing)."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon" / "clat.grib2",
+            _GRIDS_DIR / "icon" / "clon.grib2",
+        )
+        assert grid.uuid == ICON_UUID
+        slices, lat, lon = grid.nearest(48.86, 2.35)  # Paris
+        assert 0 <= slices[0].start < 2_949_120
+        assert abs(lat - 48.86) < 0.1
+        assert abs(lon - 2.35) < 0.1
+
+    def test_icon_eps_global_grid_loads_with_expected_uuid_and_resolves_near_paris(self):
+        """ICON-EPS global (R03B06, ~737k cells, coarser ~26 km spacing)."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-eps" / "clat.grib2",
+            _GRIDS_DIR / "icon-eps" / "clon.grib2",
+        )
+        assert grid.uuid == ICON_EPS_UUID
+        slices, lat, lon = grid.nearest(48.86, 2.35)  # Paris
+        assert 0 <= slices[0].start < 737_280
+        assert abs(lat - 48.86) < 0.2  # ~26 km cells → coarser tolerance
+        assert abs(lon - 2.35) < 0.2
+
+    def test_icon_eu_eps_grid_loads_with_expected_uuid_and_resolves_near_berlin(self):
+        """ICON-EU-EPS regional European ensemble mesh (~165k cells, ~10 km
+        spacing). Same shape as ICON-EPS but limited-area refined over EU."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-eu-eps" / "clat.grib2",
+            _GRIDS_DIR / "icon-eu-eps" / "clon.grib2",
+        )
+        assert grid.uuid == ICON_EU_EPS_UUID
+        slices, lat, lon = grid.nearest(52.52, 13.40)  # Berlin
+        assert 0 <= slices[0].start < 164_984
+        assert abs(lat - 52.52) < 0.1
+        assert abs(lon - 13.40) < 0.1
+
+    def test_icon_eu_eps_raises_for_off_mesh_point(self):
+        """ICON-EU-EPS covers Europe roughly 29–71°N, -25–64°E. New York
+        falls inside the bbox of those lat/lon ranges only if the bbox is
+        loosely interpreted (it doesn't here), but more clearly: Boston
+        is well outside the domain in both lat and lon."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR, OutOfDomainError
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-eu-eps" / "clat.grib2",
+            _GRIDS_DIR / "icon-eu-eps" / "clon.grib2",
+        )
+        with pytest.raises(OutOfDomainError):
+            grid.nearest(42.36, -71.06)  # Boston
 
     def test_clat_clon_uuid_mismatch_raises(self, tmp_path):
         """If clat and clon disagree on uuidOfHGrid, loading is a hard
@@ -203,6 +259,52 @@ class TestRegularGrid:
         arome = GRID_REGISTRY["meteofrance_eurw1s100"]
         with pytest.raises(OutOfDomainError):
             arome.nearest(42.36, -71.06)
+
+    def test_icon_eu_resolves_in_domain_point(self):
+        """ICON-EU is a regional grid that scans south-first — encoded as
+        negative dlat with lat0 at the southern edge. Berlin should map
+        cleanly to a row in the middle of the grid."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        eu = GRID_REGISTRY["dwd_icon_eu"]
+        slices, lat, lon = eu.nearest(52.52, 13.40)
+        assert abs(lat - 52.52) < 0.0625
+        assert abs(lon - 13.40) < 0.0625
+        # Row should be in the upper half (Berlin is well north of the 29.5°
+        # south edge in a 657-row grid).
+        assert slices[0].start > 300
+
+    def test_icon_eu_resolves_at_southern_boundary(self):
+        """lat=29.5 is the south edge → row 0."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        eu = GRID_REGISTRY["dwd_icon_eu"]
+        slices, lat, _ = eu.nearest(29.5, 0.0)
+        assert slices[0].start == 0
+        assert lat == 29.5
+
+    def test_icon_eu_resolves_at_northern_boundary(self):
+        """lat=70.5 is the north edge → row nj-1."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        eu = GRID_REGISTRY["dwd_icon_eu"]
+        slices, lat, _ = eu.nearest(70.5, 0.0)
+        assert slices[0].start == 656  # nj-1
+        assert lat == 70.5
+
+    def test_icon_eu_raises_for_far_south_point(self):
+        """ICON-EU doesn't cover anywhere south of 29.5°."""
+        import pytest
+        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
+        eu = GRID_REGISTRY["dwd_icon_eu"]
+        with pytest.raises(OutOfDomainError):
+            eu.nearest(0.0, 0.0)   # equator
+
+    def test_icon_eu_raises_for_far_west_point(self):
+        """ICON-EU starts at lon0=336.5 (=-23.5°) and spans 86.25° east, so
+        anywhere west of about -23.5° is outside the domain."""
+        import pytest
+        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
+        eu = GRID_REGISTRY["dwd_icon_eu"]
+        with pytest.raises(OutOfDomainError):
+            eu.nearest(50.0, -71.06)   # Boston
 
     def test_regional_grid_raises_for_out_of_lat_domain(self):
         """AROME covers ~37–55°N. Latitudes outside that range raise."""

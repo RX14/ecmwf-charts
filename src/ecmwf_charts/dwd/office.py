@@ -34,17 +34,22 @@ class DWDProduct:
     Structurally satisfies the default ``Office.expected_for_run``
     duck-typing (``model``, ``steps_for(hour)``, ``run_hours``,
     ``analysis_steps``, ``source.stored_member_types``).
+
+    ``steps`` is a list when the same step set fires for every run hour,
+    or a dict keyed by run hour when the run hour varies the coverage
+    (ICON 00/12z runs go to 180h, 06/18z runs stop at 120h; ICON-EU's
+    03/09/15/21z runs are short-range only).
     """
     name: str
     model: str
-    steps: list[int]
+    steps: list[int] | dict[int, list[int]]
     run_hours: list[int]
     source: DWDSource | DWDV1Source
     analysis_steps: list[int] = field(default_factory=list)
 
     def steps_for(self, hour: int) -> list[int]:
-        # DWD never varies steps by hour; the parameter is kept for
-        # structural compatibility with the default Office.expected_for_run.
+        if isinstance(self.steps, dict):
+            return self.steps[hour]
         return self.steps
 
 
@@ -167,4 +172,88 @@ ICON_D2_RUC_EPS = DWDProduct(
     ),
 )
 
-DWDOffice.products = [ICON_D2_SINGLE, ICON_D2_ENS, ICON_D2_RUC, ICON_D2_RUC_EPS]
+_ICON_PARAMS = _ICON_D2_PARAMS    # same chart-relevant WMO shortNames
+
+# Step patterns derived from alda.log:
+# - ICON 00/12z: hourly to 78 + 3h to 180; 06/18z: hourly to 78 + 3h to 120
+# - ICON-EPS 00/12z: hourly to 48 + 3h to 72 + 6h to 120 + 12h to 180;
+#                06/18z: 6h only to 120
+# - ICON-EU 00/06/12/18z: hourly to 78 + 3h to 120;
+#               03/09/15/21z: hourly to 51 (short range)
+# - ICON-EU-EPS: hourly to 48 + 3h to 72 + 6h to 120 (every run)
+_ICON_STEPS = {
+    0: list(range(0, 79)) + list(range(81, 181, 3)),
+    6: list(range(0, 79)) + list(range(81, 121, 3)),
+    12: list(range(0, 79)) + list(range(81, 181, 3)),
+    18: list(range(0, 79)) + list(range(81, 121, 3)),
+}
+_ICON_EPS_STEPS = {
+    0: list(range(0, 49)) + list(range(51, 73, 3)) + list(range(78, 121, 6)) + [132, 144, 156, 168, 180],
+    6: list(range(0, 121, 6)),
+    12: list(range(0, 49)) + list(range(51, 73, 3)) + list(range(78, 121, 6)) + [132, 144, 156, 168, 180],
+    18: list(range(0, 121, 6)),
+}
+_ICON_EU_LONG = list(range(0, 79)) + list(range(81, 121, 3))
+_ICON_EU_SHORT = list(range(0, 52))
+_ICON_EU_STEPS = {0: _ICON_EU_LONG, 3: _ICON_EU_SHORT, 6: _ICON_EU_LONG, 9: _ICON_EU_SHORT,
+                  12: _ICON_EU_LONG, 15: _ICON_EU_SHORT, 18: _ICON_EU_LONG, 21: _ICON_EU_SHORT}
+_ICON_EU_EPS_STEPS = list(range(0, 49)) + list(range(51, 73, 3)) + list(range(78, 121, 6))
+
+ICON_SINGLE = DWDProduct(
+    name="icon-single",
+    model="icon",
+    steps=_ICON_STEPS,
+    run_hours=[0, 6, 12, 18],
+    source=DWDSource(
+        office=DWDOffice,
+        endpoint="icon", member_type="fc", params=_ICON_PARAMS,
+        domain="global", filename_param_case="upper",
+        legacy_d2_infix=False,
+    ),
+    analysis_steps=[0],
+)
+
+ICON_ENS = DWDProduct(
+    name="icon-ens",
+    model="icon",
+    steps=_ICON_EPS_STEPS,
+    run_hours=[0, 6, 12, 18],
+    source=DWDSource(
+        office=DWDOffice,
+        endpoint="icon-eps", member_type="pf", params=_ICON_PARAMS,
+        domain="global", legacy_d2_infix=False,
+    ),
+)
+
+ICON_EU_SINGLE = DWDProduct(
+    name="icon-eu-single",
+    model="icon-eu",
+    steps=_ICON_EU_STEPS,
+    run_hours=[0, 3, 6, 9, 12, 15, 18, 21],
+    source=DWDSource(
+        office=DWDOffice,
+        endpoint="icon-eu", member_type="fc", params=_ICON_PARAMS,
+        domain="europe", grid_layout="regular-lat-lon",
+        filename_param_case="upper", legacy_d2_infix=False,
+    ),
+    analysis_steps=[0, 1, 2],
+)
+
+ICON_EU_ENS = DWDProduct(
+    name="icon-eu-ens",
+    model="icon-eu",
+    steps=_ICON_EU_EPS_STEPS,
+    run_hours=[0, 6, 12, 18],
+    source=DWDSource(
+        office=DWDOffice,
+        endpoint="icon-eu-eps", member_type="pf", params=_ICON_PARAMS,
+        domain="europe", legacy_d2_infix=False,
+    ),
+)
+
+DWDOffice.products = [
+    ICON_D2_SINGLE, ICON_D2_ENS,
+    ICON_D2_RUC, ICON_D2_RUC_EPS,
+    ICON_SINGLE, ICON_ENS,
+    ICON_EU_SINGLE, ICON_EU_ENS,
+]

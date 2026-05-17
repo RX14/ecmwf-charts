@@ -309,6 +309,36 @@ class TestIdentifyGrid:
             finally:
                 eccodes.codes_release(msgid)
 
+    def test_south_first_scan_resolves_to_icon_eu_grid(self, tmp_path):
+        """ICON-EU's GRIB has scanningMode bit 0x40 (south-first scan) with
+        lat0 at the southern edge. _identify_grid must negate dlat before
+        comparing against the registry so that the south-first ICON-EU
+        layout matches the stored RegularGrid (lat0=29.5, dlat=-0.0625)."""
+        import eccodes
+        from ecmwf_charts.ingester import _identify_grid
+        path = tmp_path / "icon-eu-shaped.grib2"
+        msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+        eccodes.codes_set(msgid, "Ni", 1377)
+        eccodes.codes_set(msgid, "Nj", 657)
+        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", 29.5)
+        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 336.5)
+        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 70.5)
+        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 62.5)
+        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.0625)
+        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.0625)
+        eccodes.codes_set(msgid, "scanningMode", 64)
+        eccodes.codes_set_values(msgid, [0.0] * (1377 * 657))
+        with open(path, "wb") as f:
+            eccodes.codes_write(msgid, f)
+        eccodes.codes_release(msgid)
+
+        with open(path, "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            try:
+                assert _identify_grid(msgid) == "dwd_icon_eu"
+            finally:
+                eccodes.codes_release(msgid)
+
     def test_unknown_grid_raises(self, tmp_path):
         """A GRIB with unexpected grid dimensions should raise."""
         import eccodes

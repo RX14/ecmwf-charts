@@ -36,6 +36,8 @@ export interface ModelGroup {
 export const MODELS: ModelGroup[] = [
   { label: 'AIFS', apiModels: ['aifs'] },
   { label: 'IFS', apiModels: ['ifs'] },
+  { label: 'ICON', apiModels: ['icon'] },
+  { label: 'ICON-EU', apiModels: ['icon-eu'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
   { label: 'AROME', apiModels: ['arome-france'] },
@@ -53,6 +55,8 @@ export const WIND_UNITS: { key: WindUnit; label: string; factor: number }[] = [
 export const MODEL_COLORS: Record<string, string> = {
   AIFS: '#2563eb',
   IFS: '#d97706',
+  ICON: '#0891b2',          // cyan
+  'ICON-EU': '#65a30d',     // lime/olive — green family with ICON-D2 but distinct
   'ICON-D2': '#059669',
   'ICON-D2-RUC': '#7c3aed',
   AROME: '#e11d48',

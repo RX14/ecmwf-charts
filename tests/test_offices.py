@@ -20,10 +20,13 @@ def test_ecmwf_office_lists_four_products_by_name():
     assert names == ["aifs-ens", "aifs-single", "ifs-ens", "ifs-single"]
 
 
-def test_dwd_office_lists_four_products_by_name():
+def test_dwd_office_lists_all_icon_products_by_name():
     from ecmwf_charts.dwd import DWDOffice
     names = sorted(p.name for p in DWDOffice.products)
-    assert names == ["icon-d2-ens", "icon-d2-ruc", "icon-d2-ruc-eps", "icon-d2-single"]
+    assert names == [
+        "icon-d2-ens", "icon-d2-ruc", "icon-d2-ruc-eps", "icon-d2-single",
+        "icon-ens", "icon-eu-ens", "icon-eu-single", "icon-single",
+    ]
 
 
 def test_meteofrance_office_lists_one_product_by_name():

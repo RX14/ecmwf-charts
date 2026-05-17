@@ -41,9 +41,12 @@ class OutOfDomainError(ValueError):
 class RegularGrid:
     ni: int     # points per parallel (longitude)
     nj: int     # points per meridian (latitude)
-    lat0: float # latitude of first grid point (north)
+    lat0: float # latitude of first grid point
     lon0: float # longitude of first grid point
-    dlat: float # latitude increment (positive, north→south)
+    dlat: float # latitude increment: positive for north-first scan
+                # (lat0 = north edge), negative for south-first scan
+                # (lat0 = south edge). Sign keeps the same nearest()
+                # math working for both conventions.
     dlon: float # longitude increment
 
     def nearest(self, lat: float, lon: float) -> tuple[tuple[slice, ...], float, float]:
@@ -75,12 +78,19 @@ GRID_REGISTRY: dict[str, RegularGrid] = {
     "ecmwf_0.25_180":         RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
     "ecmwf_0.25_0":           RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0,   dlat=0.25, dlon=0.25),
     "meteofrance_eurw1s100":  RegularGrid(ni=2801, nj=1791, lat0=55.4, lon0=348.0, dlat=0.01, dlon=0.01),
+    # ICON-EU only publishes on a regular lat-lon grid (no icosahedral
+    # variant on opendata). Scans south-first → negative dlat with lat0
+    # at the southern edge.
+    "dwd_icon_eu":            RegularGrid(ni=1377, nj=657, lat0=29.5, lon0=336.5, dlat=-0.0625, dlon=0.0625),
 }
 
 # Grid ID for shipped unstructured grids (uuid → model directory name).
 # The grid files live at grids/{model}/clat.grib2 and clon.grib2.
 _UNSTRUCTURED_GRIDS: dict[str, str] = {
     "c6b12daa91ad64045b26c1b6452a2a20": "icon-d2",
+    "a27b8de618c411e4820ab5b098c6a5c0": "icon",
+    "ae487d14fe2e11e4af85e50a2a56a360": "icon-eps",
+    "ae487d28fe2e11e4af85e50a2a56a360": "icon-eu-eps",
 }
 
 # Initial grid for nearest() lookup before any OM file is opened — the
@@ -91,6 +101,10 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "aifs":         "ecmwf_0.25_180",
     "icon-d2":      "c6b12daa91ad64045b26c1b6452a2a20",
     "icon-d2-ruc":  "c6b12daa91ad64045b26c1b6452a2a20",
+    "icon":         "a27b8de618c411e4820ab5b098c6a5c0",
+    "icon-eps":     "ae487d14fe2e11e4af85e50a2a56a360",
+    "icon-eu":      "dwd_icon_eu",
+    "icon-eu-eps":  "ae487d28fe2e11e4af85e50a2a56a360",
     "arome-france": "meteofrance_eurw1s100",
 }
 

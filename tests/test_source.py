@@ -565,6 +565,47 @@ class TestDWDSourceUrls:
             "icon-d2-eps_germany_icosahedral_single-level_2026041312_000_2d_t_2m.grib2.bz2"
         )
 
+    def test_forecast_url_icon_global_deterministic(self, mock_office):
+        """ICON global: ``global`` domain, no ``_2d_`` infix, uppercase
+        filename param."""
+        source = DWDSource(
+            mock_office(), "icon", "fc", ["2t"],
+            domain="global", filename_param_case="upper",
+            legacy_d2_infix=False,
+        )
+        file = source.files_for_run(datetime(2026, 5, 17, 0), [0])[0]
+        assert file.url == (
+            "https://opendata.dwd.de/weather/nwp/icon/grib/00/t_2m/"
+            "icon_global_icosahedral_single-level_2026051700_000_T_2M.grib2.bz2"
+        )
+
+    def test_forecast_url_icon_eu_regular_lat_lon(self, mock_office):
+        """ICON-EU: regular-lat-lon grid (post-processed), ``europe``
+        domain, uppercase filename param."""
+        source = DWDSource(
+            mock_office(), "icon-eu", "fc", ["2t"],
+            domain="europe", grid_layout="regular-lat-lon",
+            filename_param_case="upper", legacy_d2_infix=False,
+        )
+        file = source.files_for_run(datetime(2026, 5, 17, 0), [12])[0]
+        assert file.url == (
+            "https://opendata.dwd.de/weather/nwp/icon-eu/grib/00/t_2m/"
+            "icon-eu_europe_regular-lat-lon_single-level_2026051700_012_T_2M.grib2.bz2"
+        )
+
+    def test_forecast_url_icon_eu_eps_ensemble(self, mock_office):
+        """ICON-EU-EPS: icosahedral europe, lowercase filename param,
+        no legacy infix."""
+        source = DWDSource(
+            mock_office(), "icon-eu-eps", "pf", ["10u"],
+            domain="europe", legacy_d2_infix=False,
+        )
+        file = source.files_for_run(datetime(2026, 5, 17, 6), [0])[0]
+        assert file.url == (
+            "https://opendata.dwd.de/weather/nwp/icon-eu-eps/grib/06/u_10m/"
+            "icon-eu-eps_europe_icosahedral_single-level_2026051706_000_u_10m.grib2.bz2"
+        )
+
     def test_url_translates_wmo_shortname_to_dwd_path(self, mock_office):
         """WMO ``10u`` must map to DWD ``u_10m`` in both the path segment and
         the filename — the rest of the system only speaks WMO."""
