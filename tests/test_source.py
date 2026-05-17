@@ -493,6 +493,36 @@ class TestECMWFSourceS3Mirror:
         assert out.count(b"B") == 200
         assert b"Z" not in out
 
+    def test_falls_back_when_s3_index_present_but_body_missing(self, tmp_path, s3, mock_office):
+        """The .index file replicates to S3 before the .grib2 body does --
+        a real publication race we see on fresh runs. Without the fix, the
+        byterange path catches NoSuchKey on the index but propagates it
+        from each body range GET, exhausting ingester retries instead of
+        falling back to the ECMWF origin."""
+        ecmwf_bytes = b"x" * 200_000  # plausible ef/pf-shaped payload
+        def handler(request):
+            assert "data.ecmwf.int" in str(request.url)
+            return httpx.Response(200, content=ecmwf_bytes)
+
+        office = mock_office(handler=handler)
+        source = ECMWFSource(office=office, model="ifs", stream="enfo",
+                             member_types=["ef"], params=["2t"])
+        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
+        key = self._key(file)
+
+        # Index landed in S3 but body is still missing on the mirror.
+        s3.put_object(
+            Bucket="ecmwf-forecasts",
+            Key=key.replace(".grib2", ".index"),
+            Body=b'{"param": "2t", "_offset": 0, "_length": 100}\n',
+        )
+
+        target = tmp_path / "ef_000.grib2"
+        source.download(file, target)
+
+        # The httpx fallback served the body, not the absent S3 mirror.
+        assert target.read_bytes() == ecmwf_bytes
+
     def test_falls_back_to_ecmwf_when_s3_returns_404(self, tmp_path, s3, mock_office):
         """S3 mirror hasn't replicated yet (empty bucket → NoSuchKey) → fall
         back to httpx against data.ecmwf.int."""

@@ -94,22 +94,37 @@ def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> 
         total = sum(length for _, length in ranges)
         log.info("%s (%d ranges, %.1f MiB)", log_label, len(ranges), total / (1 << 20))
 
-        def fetch(part: tuple[int, int]) -> bytes:
+        def fetch(part: tuple[int, int]) -> bytes | None:
+            """Returns the range bytes, or None on NoSuchKey so the caller
+            can abandon the S3 path mid-fetch (the .index landed on the
+            mirror before the .grib2 body did -- a real publication race)."""
             off, length = part
-            r = _s3.get_object(
-                Bucket=S3_BUCKET, Key=key,
-                Range=f"bytes={off}-{off + length - 1}",
-            )
+            try:
+                r = _s3.get_object(
+                    Bucket=S3_BUCKET, Key=key,
+                    Range=f"bytes={off}-{off + length - 1}",
+                )
+            except ClientError as e:
+                if e.response["Error"]["Code"] == "NoSuchKey":
+                    return None
+                raise
             return r["Body"].read()
 
         # Stream each fetched range straight to .tmp as it completes —
         # bounds memory use (only ~S3_CONCURRENT_RANGES bodies in flight,
         # not the whole selection) and makes the partial file visible on
         # disk for the duration of a long download.
+        body_missing = False
         with open(tmp, "wb") as f, \
              concurrent.futures.ThreadPoolExecutor(max_workers=S3_CONCURRENT_RANGES) as pool:
             for body in pool.map(fetch, ranges):
+                if body is None:
+                    body_missing = True
+                    break
                 f.write(body)
+        if body_missing:
+            tmp.unlink(missing_ok=True)
+            return False
         tmp.replace(target)
         return True
     except Exception:
