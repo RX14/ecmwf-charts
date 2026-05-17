@@ -691,7 +691,7 @@ class TestIngester:
         real_source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["sp", "CAPE_INS"]},
         )
         # Stub the network: copy the AROME bulk-grib fixture as the download.
         real_source.download = lambda f, t: shutil.copy(FIXTURES / "arome_units.grib2", t)

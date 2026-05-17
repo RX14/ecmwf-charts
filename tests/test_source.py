@@ -1118,7 +1118,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["2t"]},
         )
         file = source.files_for_run(datetime(2026, 5, 1, 6), [3])[0]
         assert file.url == (
@@ -1131,7 +1131,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["2t"]},
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 9, 51])
         assert "__00H__" in files[0].url
@@ -1142,7 +1142,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1", "SP2"],
+            packages={"SP1": ["2t"], "SP2": ["sp"]},
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
         # 2 packages × 2 steps
@@ -1152,7 +1152,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1", "SP2"],
+            packages={"SP1": ["2t"], "SP2": ["sp"]},
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
         assert [(f.step, "SP1" if "SP1" in f.url else "SP2") for f in files] == [
@@ -1163,7 +1163,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1", "SP2"],
+            packages={"SP1": ["2t"], "SP2": ["sp"]},
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [3])
         paths = sorted(f.relative_path for f in files)
@@ -1173,7 +1173,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["2t"]},
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
         assert all(f.member_type == "fc" for f in files)
@@ -1182,7 +1182,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["2t"]},
         )
         assert source.stored_member_types == ["fc"]
 
@@ -1196,7 +1196,7 @@ class TestMeteoFranceDataGouvSourceDownload:
         source = MeteoFranceDataGouvSource(
             office=office,
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["2t"]},
         )
         file = source.files_for_run(datetime(2026, 5, 1, 0), [0])[0]
         target = tmp_path / file.relative_path
@@ -1209,7 +1209,7 @@ class TestMeteoFranceDataGouvSourceDownload:
         source = MeteoFranceDataGouvSource(
             office=office,
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"],
+            packages={"SP1": ["2t"]},
         )
         file = source.files_for_run(datetime(2026, 5, 1, 0), [0])[0]
         target = tmp_path / file.relative_path
@@ -1249,13 +1249,25 @@ class TestRemoteFileExpectedParams:
         expecteds = {f.expected_params for f in files}
         assert expecteds == {frozenset({"2t"}), frozenset({"2d"})}
 
-    def test_meteofrance_files_declare_full_source_params(self, mock_office):
-        """Each MF package is a bulk file containing many params; declare them
-        all so the ingester's filter and warning use the same set."""
+    def test_meteofrance_files_declare_only_their_packages_params(self, mock_office):
+        """Each MF package is a bulk file but only carries its own subset of
+        the source's params (SP1 is surface variables; SP2 is precip /
+        cloud / pressure; HP1 is pressure levels). The per-file
+        expected_params must reflect that subset -- declaring the union
+        triggers spurious mismatch warnings on every ingest."""
         source = MeteoFranceDataGouvSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages=["SP1"], params=["2t", "sp", "CAPE_INS"],
+            packages={
+                "SP1": ["2t", "10u", "10v"],
+                "SP2": ["sp", "CAPE_INS"],
+            },
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0])
-        assert files[0].expected_params == frozenset({"2t", "sp", "CAPE_INS"})
+        sp1 = next(f for f in files if "SP1" in f.url)
+        sp2 = next(f for f in files if "SP2" in f.url)
+        assert sp1.expected_params == frozenset({"2t", "10u", "10v"})
+        assert sp2.expected_params == frozenset({"sp", "CAPE_INS"})
+        # Union still surfaces as source.params so the reader can use it
+        # to compute native_params for the model.
+        assert set(source.params) == {"2t", "10u", "10v", "sp", "CAPE_INS"}
