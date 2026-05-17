@@ -1122,7 +1122,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         )
         file = source.files_for_run(datetime(2026, 5, 1, 6), [3])[0]
         assert file.url == (
-            "https://object.files.data.gouv.fr/meteofrance-pnt/pnt/"
+            "https://files.data.gouv.fr/meteofrance-pnt/pnt/"
             "2026-05-01T06:00:00Z/arome/001/SP1/"
             "arome__001__SP1__03H__2026-05-01T06:00:00Z.grib2"
         )

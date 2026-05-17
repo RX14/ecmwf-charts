@@ -16,7 +16,7 @@ from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
 
-MF_DATA_GOUV_BASE = "https://object.files.data.gouv.fr/meteofrance-pnt/pnt"
+MF_DATA_GOUV_BASE = "https://files.data.gouv.fr/meteofrance-pnt/pnt"
 
 
 _AROME_FRANCE_PARAMS = [

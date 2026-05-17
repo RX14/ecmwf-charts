@@ -74,7 +74,7 @@ def _fetch_plain(
     extra HEAD round-trip — size comes from the GET's Content-Length)."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
-        with http.stream("GET", url) as r:
+        with http.stream("GET", url, follow_redirects=True) as r:
             r.raise_for_status()
             if log_label is not None:
                 size_mib = int(r.headers.get("content-length", "0")) / (1 << 20)
