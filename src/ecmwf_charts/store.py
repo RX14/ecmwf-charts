@@ -74,7 +74,12 @@ class Store:
         self._create_tables()
 
     def _make_conn(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30)
+        # 600s busy-timeout: wait through pathologically-long iowait or
+        # cross-process lock contention before raising. Worth it because
+        # the writers are all our own threads — there's no third-party
+        # holding the lock indefinitely, just transient backpressure
+        # during heavy ingest bursts.
+        conn = sqlite3.connect(self.db_path, timeout=600)
         conn.row_factory = sqlite3.Row
         return conn
 
