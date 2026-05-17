@@ -319,7 +319,7 @@ function App() {
 
     const accum = new Map<string, Map<string, { times: number[]; values: number[] }>>()
     const units = new Map<string, string>()
-    const runMeta = new Map<string, { model: string; init_time: string | null; times: number[] }>()
+    const runMeta = new Map<string, { model: string; init_time: string | null; times: number[]; params: Set<string> }>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
 
@@ -342,6 +342,7 @@ function App() {
           }
         })
         for (const [run_id, meta] of runMeta) {
+          if (!meta.params.has(param)) continue
           traceList.push({
             run_id, model: meta.model, init_time: meta.init_time,
             member_type: '_anchor', member: 0,
@@ -363,8 +364,12 @@ function App() {
         units.set(p, info.unit)
         if (!accum.has(p)) accum.set(p, new Map())
       }
-      for (const [run_id, info] of Object.entries(payload.runs as Record<string, { model: string; init_time: string | null; valid_times: string[] }>)) {
-        runMeta.set(run_id, { model: info.model, init_time: info.init_time, times: info.valid_times.map(vt => new Date(vt + 'Z').getTime()) })
+      for (const [run_id, info] of Object.entries(payload.runs as Record<string, { model: string; init_time: string | null; valid_times: string[]; params: string[] }>)) {
+        runMeta.set(run_id, {
+          model: info.model, init_time: info.init_time,
+          times: info.valid_times.map(vt => new Date(vt + 'Z').getTime()),
+          params: new Set(info.params),
+        })
       }
       flush(false)
     })
