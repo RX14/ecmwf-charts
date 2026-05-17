@@ -14,6 +14,7 @@ import logging
 import math
 import time
 from dataclasses import dataclass
+from typing import Protocol
 from datetime import datetime
 from pathlib import Path
 
@@ -246,6 +247,25 @@ class StreamResult:
         self._stop_event.set()
 
 
+class StreamFn(Protocol):
+    """Native stream entry point. Reader._stream_native satisfies this;
+    the derivation middleware in derivation.py takes one to wrap."""
+
+    async def __call__(
+        self,
+        params: list[str],
+        lat: float,
+        lon: float,
+        runs: list[Run],
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> "StreamResult": ...
+
+    def stop(self):
+        self._stop_event.set()
+
+
 def _om_grid_and_data(reader: OmFileReader, param: str) -> tuple[str, OmFileReader]:
     """Extract grid ID and data variable from an OM file.
 
@@ -344,7 +364,34 @@ class Reader:
         since: datetime | None = None,
         until: datetime | None = None,
     ) -> StreamResult:
-        """Stream point data incrementally, polling for new steps until done."""
+        """Stream point data incrementally with derivation applied.
+
+        Derivation is the default at this boundary: callers receive
+        StepResults for any requested param the model serves natively OR
+        can be derived from natives via a recipe (e.g. AROME's 2d from
+        2t+2r). The native primitive is ``_stream_native``.
+        """
+        # Lazy import to break the static cycle (derivation imports
+        # reader's data classes; reader holds the public stream entry).
+        from ecmwf_charts.derivation import derived_stream
+        return await derived_stream(
+            self._stream_native, params, lat, lon, runs,
+            since=since, until=until,
+        )
+
+    async def _stream_native(
+        self,
+        params: list[str],
+        lat: float,
+        lon: float,
+        runs: list[Run],
+        *,
+        since: datetime | None = None,
+        until: datetime | None = None,
+    ) -> StreamResult:
+        """Native point data stream — fetches only registered OM files for
+        the given params, no derivation. The public ``stream`` wraps this
+        with the derivation middleware."""
         # Precompute expected set and grid for initial metadata
         nearest_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
         actual_lat, actual_lon = lat, lon

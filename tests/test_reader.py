@@ -614,26 +614,29 @@ class TestStream:
         assert len(points) > 0
 
     @pytest.mark.asyncio
-    async def test_stream_excludes_non_native_param_from_run(self, tmp_path):
-        """A run advertises only the params its model natively produces.
-        Requesting a param the model can't serve excludes it from the run's
-        expected.params and from expected_keys, so the stream terminates
-        instead of polling forever for files that will never arrive."""
+    async def test_stream_excludes_unservable_param_from_run(self, tmp_path):
+        """A run advertises only the params it can serve (native or
+        derivable). Requesting an unservable param excludes it from the
+        run's expected.params and from expected_keys, so the stream
+        terminates instead of polling forever for files that will never
+        arrive."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         arome_run = store.create_run("arome-france", INIT_TIME)
         reader = Reader(store)
-        # AROME has 2r natively but not 2d.
-        result = await reader.stream(["2d"], 48.86, 2.35, [arome_run])
-        assert "2d" not in result.expected[arome_run.id].params
+        # skt (surface temperature) is in PARAM_UNITS but no model
+        # publishes it natively and no recipe derives it.
+        result = await reader.stream(["skt"], 48.86, 2.35, [arome_run])
+        assert "skt" not in result.expected[arome_run.id].params
         points = await _collect(result.points)
         assert points == []
         store.close()
 
     @pytest.mark.asyncio
-    async def test_mixed_request_native_everywhere_yields_for_all(self, tmp_path):
-        """Two runs, request [2t, 2d]: 2t is native to both → both runs
-        yield it. 2d is native to aifs only → only aifs yields 2d. AROME
-        excluded from 2d's expected; aifs's expected.params contains both."""
+    async def test_mixed_request_yields_for_runs_that_serve_each_param(self, tmp_path):
+        """Two runs, request [2t, sp]: 2t is servable by both → both runs
+        yield it. sp is native to AROME only (AIFS has no surface pressure
+        param) → only AROME yields sp. AIFS excluded from sp's expected;
+        AROME's expected.params contains both."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         aifs_run = store.create_run("aifs", INIT_TIME)
         arome_run = store.create_run("arome-france", INIT_TIME)
@@ -641,20 +644,16 @@ class TestStream:
             aifs_run, VALID_TIMES[0], MemberType.CF, "https://test/cf_000",
             [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
         )
-        store.register_forecasts(
-            aifs_run, VALID_TIMES[0], MemberType.CF, "https://test/cf_000",
-            [("2d", OM_FIXTURE_DIR / "cf_2d_000.om")],
-        )
         reader = Reader(store)
 
         def mock_expected(run, since, until):
             return [VALID_TIMES[0]], ["cf"]
 
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
-            result = await reader.stream(["2t", "2d"], 48.86, 2.35, [aifs_run, arome_run])
-            assert set(result.expected[aifs_run.id].params) == {"2t", "2d"}
-            assert "2d" not in result.expected[arome_run.id].params
-            assert "2t" in result.expected[arome_run.id].params
+            result = await reader.stream(["2t", "sp"], 48.86, 2.35, [aifs_run, arome_run])
+            assert set(result.expected[arome_run.id].params) == {"2t", "sp"}
+            assert "sp" not in result.expected[aifs_run.id].params
+            assert "2t" in result.expected[aifs_run.id].params
         store.close()
 
     @pytest.mark.asyncio
