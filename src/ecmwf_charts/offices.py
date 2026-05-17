@@ -35,3 +35,20 @@ def expected_for_run(
         if office.handles(run.model):
             return office.expected_for_run(run, since, until)
     raise ValueError(f"no office handles model {run.model!r}")
+
+
+def native_params(model: str) -> set[str]:
+    """The params a model produces natively, unioned across all products
+    that serve it. The Reader uses this to filter (run, param) pairs out
+    of the expected set when a model can't satisfy a requested param --
+    without the filter, the stream would poll forever for files that
+    will never arrive. Raises like ``expected_for_run`` so model typos
+    surface loudly."""
+    for office in OFFICES:
+        if office.handles(model):
+            return {
+                p
+                for product in office.products if product.model == model
+                for p in product.source.params
+            }
+    raise ValueError(f"no office handles model {model!r}")

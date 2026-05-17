@@ -425,6 +425,32 @@ class TestExpectedForModel:
             expected_for_run(Run("typo-model", None), since=init, until=init)
 
 
+class TestNativeParams:
+    """native_params(model) returns the union of source.params across all
+    configs for that model — the params each model is expected to produce
+    natively."""
+
+    def test_unions_multiple_configs_for_same_model(self):
+        """icon-d2 has two configs (single + ens). Union of their source.params."""
+        from ecmwf_charts.offices import native_params
+        # Both configs use _ICON_D2_PARAMS; union equals the same set.
+        assert native_params("icon-d2") == {"2t", "2d", "10u", "10v", "tp", "tcc"}
+
+    def test_arome_france_returns_native_set(self):
+        """AROME's MeteoFranceDataGouvSource declares the 14 params from SP1+SP2."""
+        from ecmwf_charts.offices import native_params
+        ps = native_params("arome-france")
+        assert "2t" in ps and "2r" in ps and "sp" in ps and "CAPE_INS" in ps
+        assert "2d" not in ps  # AROME doesn't natively publish 2d
+        assert "tp" not in ps  # AROME publishes tirf/tsnowp/tgrp instead
+        assert "tcc" not in ps  # AROME publishes hcc/mcc/lcc
+
+    def test_raises_for_unknown_model(self):
+        from ecmwf_charts.offices import native_params
+        with pytest.raises(ValueError):
+            native_params("nonexistent-model")
+
+
 class TestChase:
     """The chase iterates files in source order. Per file, it polls HEAD up to
     `chase_file_timeout_seconds`; submits on 200, backburns otherwise. No

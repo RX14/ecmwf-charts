@@ -22,7 +22,7 @@ import numpy as np
 from omfiles import OmFileReader
 from scipy.spatial import cKDTree
 
-from ecmwf_charts.offices import expected_for_run
+from ecmwf_charts.offices import expected_for_run, native_params
 from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
@@ -230,6 +230,7 @@ class RunExpected:
     init_time: str | None
     valid_times: list[str]
     member_types: list[str]
+    params: list[str]
 
 
 class StreamResult:
@@ -370,10 +371,12 @@ class Reader:
             valid_times, member_types = expected_for_run(
                 run, since=run_since, until=until,
             )
+            run_native = native_params(run.model)
             expected[run.id] = RunExpected(
                 model=run.model,
                 init_time=run.init_time.isoformat() if run.init_time else None,
                 valid_times=valid_times, member_types=member_types,
+                params=[p for p in params if p in run_native],
             )
 
         # Filter runs to only those with known grids
@@ -385,7 +388,7 @@ class Reader:
             for run in runs
             for vt in expected[run.id].valid_times
             for mt in expected[run.id].member_types
-            for param in params
+            for param in expected[run.id].params
         }
 
         stop_event = asyncio.Event()

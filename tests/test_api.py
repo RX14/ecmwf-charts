@@ -170,3 +170,43 @@ class TestStream:
         events = _parse_sse(body)
         init = events[0][1]
         assert init["runs"][RUN_ID]["valid_times"] == VALID_TIMES[1:]
+
+    def test_init_payload_separates_global_units_from_per_run_params(self):
+        """The SSE init payload has two param surfaces with distinct roles:
+        - Top-level ``params`` maps every requested param to its display
+          unit. Used by the chart for axis labels regardless of which
+          run contributes the data.
+        - Per-run ``params`` lists which of the requested params that run
+          will actually yield. Used by the chart to decide which traces
+          to draw for which run.
+
+        Tested against the pure init-payload builder rather than over a
+        stream — TestClient and ASGITransport both buffer SSE responses to
+        completion, so partial-read mid-stream isn't possible. The builder
+        is the only logic specific to the init event; the SSE wrapping is
+        a one-line concern."""
+        from ecmwf_charts.api import _build_init_payload
+        from ecmwf_charts.reader import RunExpected, StreamResult
+        result = StreamResult(
+            lat=48.86, lon=2.35,
+            units={"2t": "°C", "2d": "°C"},
+            expected={
+                "aifs_run": RunExpected(
+                    model="aifs", init_time="2026-04-10T12:00:00",
+                    valid_times=[], member_types=["fc"],
+                    params=["2t", "2d"],
+                ),
+                "arome_run": RunExpected(
+                    model="arome-france", init_time="2026-05-01T06:00:00",
+                    valid_times=[], member_types=["fc"],
+                    params=["2t"],
+                ),
+            },
+            points=None, _stop_event=None,
+        )
+        payload = _build_init_payload(result)
+        assert set(payload["params"].keys()) == {"2t", "2d"}
+        assert payload["params"]["2t"]["unit"] == "°C"
+        assert payload["params"]["2d"]["unit"] == "°C"
+        assert set(payload["runs"]["aifs_run"]["params"]) == {"2t", "2d"}
+        assert payload["runs"]["arome_run"]["params"] == ["2t"]

@@ -111,6 +111,32 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data, default=_json_default)}\n\n"
 
 
+def _build_init_payload(result) -> dict:
+    """Construct the SSE init event payload from a StreamResult.
+
+    Two param surfaces, each with a distinct role for the chart:
+    - top-level `params`: requested → display unit (axis labels)
+    - per-run `params`: requested → only those this run yields (trace
+      filtering — e.g. don't draw an AROME line on a chart for a param
+      AROME doesn't natively produce).
+    """
+    return {
+        "lat": result.lat,
+        "lon": result.lon,
+        "params": {p: {"unit": u} for p, u in result.units.items()},
+        "runs": {
+            run_id: {
+                "model": re.model,
+                "init_time": re.init_time,
+                "valid_times": re.valid_times,
+                "member_types": re.member_types,
+                "params": re.params,
+            }
+            for run_id, re in result.expected.items()
+        },
+    }
+
+
 def make_app(store: Store) -> Starlette:
     reader = Reader(store)
 
@@ -157,20 +183,7 @@ def make_app(store: Store) -> Starlette:
 
         async def generate():
             try:
-                yield _sse("init", {
-                    "lat": result.lat,
-                    "lon": result.lon,
-                    "params": {p: {"unit": u} for p, u in result.units.items()},
-                    "runs": {
-                        run_id: {
-                            "model": re.model,
-                            "init_time": re.init_time,
-                            "valid_times": re.valid_times,
-                            "member_types": re.member_types,
-                        }
-                        for run_id, re in result.expected.items()
-                    },
-                })
+                yield _sse("init", _build_init_payload(result))
                 async for step in result.points:
                     yield _sse("step", asdict(step))
                 yield _sse("done", {})
