@@ -8,7 +8,6 @@ have a detect-poll phase.
 """
 
 import logging
-import os
 from dataclasses import dataclass, field
 
 import httpx
@@ -71,9 +70,7 @@ class _DWDOffice(Office):
             limits=self.scheduler_limits, timeout=self.scheduler_timeout,
         )
         event_source = DWDEventSource(async_http)
-        ingester = Ingester(
-            store, max_workers=int(os.environ.get("ECMWF_WORKERS", "4")),
-        )
+        ingester = Ingester(store, max_workers=self.ingester_workers)
         ingester.start()
         try:
             await self._dispatch_events(event_source, ingester, store)

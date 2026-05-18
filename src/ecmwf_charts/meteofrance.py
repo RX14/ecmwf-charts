@@ -430,9 +430,11 @@ class MeteoFrancePEArpegeSource:
 # -- Office runtime --
 
 class _MeteoFranceOffice(Office):
-    """Météo-France runtime entrypoint — inherits all Office defaults."""
+    """Météo-France runtime entrypoint."""
 
     name = "meteofrance"
+    downloader_limits = httpx.Limits(max_connections=8)
+    ingester_workers = 12
 
 
 MeteoFranceOffice = _MeteoFranceOffice()

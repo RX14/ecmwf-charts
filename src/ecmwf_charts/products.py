@@ -16,7 +16,6 @@ per-office modules (``ecmwf.py``, ``dwd.py``, ``meteofrance.py``);
 """
 
 import asyncio
-import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -81,6 +80,7 @@ class Office:
     downloader_timeout: httpx.Timeout = _DEFAULT_DOWNLOADER_TIMEOUT
     scheduler_limits: httpx.Limits = httpx.Limits(max_connections=1, keepalive_expiry=5.0)
     scheduler_timeout: httpx.Timeout = _DEFAULT_SCHEDULER_TIMEOUT
+    ingester_workers: int = 4
 
     def __init__(self):
         self._http: httpx.Client | None = None
@@ -166,9 +166,7 @@ class Office:
         async_http = httpx.AsyncClient(
             limits=self.scheduler_limits, timeout=self.scheduler_timeout,
         )
-        ingester = Ingester(
-            store, max_workers=int(os.environ.get("ECMWF_WORKERS", "4")),
-        )
+        ingester = Ingester(store, max_workers=self.ingester_workers)
         ingester.start()
         try:
             async with asyncio.TaskGroup() as tg:
