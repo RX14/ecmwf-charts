@@ -62,6 +62,8 @@ class _DWDOffice(Office):
     """
 
     name = "dwd"
+    downloader_limits = httpx.Limits(max_connections=8)
+    ingester_workers = 12
 
     async def run(self, store: Store) -> None:
         from ecmwf_charts.ingester import Ingester
