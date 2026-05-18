@@ -48,7 +48,6 @@ class RecordingSource:
                 files.append(RemoteFile(
                     url=f"http://fake/{mt}_{step:03d}.grib2",
                     relative_path=f"{mt}_{step:03d}.grib2",
-                    step=step,
                     member_type=mt,
                     expected_params=expected,
                 ))
@@ -56,7 +55,12 @@ class RecordingSource:
 
     def download(self, file, target):
         self.download_calls.append(file)
-        shutil.copy(FIXTURES / "cf_000.grib2", target)
+        # The ingester now reads step from each GRIB message, so the
+        # fixture must match the file's step or registered valid_times
+        # will collapse onto step 0. Pick by relative_path; if no
+        # matching fixture exists, the FileNotFoundError surfaces as a
+        # signal to add the fixture rather than fall back silently.
+        shutil.copy(FIXTURES / file.relative_path, target)
 
 
 def _make_config(source, steps=(0, 6)):
@@ -412,5 +416,48 @@ async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office
     # step-0 must be silently skipped.
     assert len(submitted) == 1
     assert submitted[0].file.relative_path == new_file.relative_path
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_dwd_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_office):
+    """DWD's reactive dispatcher constructs DownloadJobs with the
+    product's ``analysis_steps`` so the worker can decide per-message
+    whether to copy the OM to the analysis dir. Mirrors the scheduler-side
+    contract from ``test_chase_sets_analysis_steps_on_download_job``.
+    """
+    from types import SimpleNamespace
+    from ecmwf_charts.dwd.events import LogEvent
+    from ecmwf_charts.dwd.office import DWDProduct, _DWDOffice
+
+    init_time = datetime(2026, 4, 13, 0)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    office = mock_office()
+    source = DWDSource(
+        office=office, endpoint="icon-d2", member_type="fc", params=["2t"],
+    )
+
+    test_office = _DWDOffice()
+    test_office.products = [DWDProduct(
+        name="icon-d2-test", model="icon-d2", steps=[0], run_hours=[0],
+        source=source, analysis_steps=[0, 1, 2],
+    )]
+
+    submitted: list = []
+    fake_ingester = SimpleNamespace(submit=submitted.append)
+
+    file = source.files_for_run(init_time, [0])[0]
+    path = file.url.removeprefix("https://opendata.dwd.de/weather/")
+
+    async def fake_events():
+        yield LogEvent(epoch=1, size=1, path=path)
+
+    event_source = SimpleNamespace(events=fake_events)
+    await test_office._dispatch_events(event_source, fake_ingester, store)
+
+    assert len(submitted) == 1
+    assert submitted[0].analysis_steps == frozenset({0, 1, 2})
 
     store.close()

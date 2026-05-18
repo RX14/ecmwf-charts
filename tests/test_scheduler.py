@@ -45,7 +45,6 @@ class FakeSource:
                 files.append(RemoteFile(
                     url=f"http://fake/{mt}_{step:03d}.grib2",
                     relative_path=f"{mt}_{step:03d}.grib2",
-                    step=step,
                     member_type=mt,
                 ))
         return files
@@ -504,8 +503,10 @@ class TestChase:
         await scheduler._chase(run, files, dt(hour=11), stop)
 
         # Only step 6 files submitted (step 0 skipped)
-        submitted_steps = {c.args[0].file.step for c in mock_ingester.submit.call_args_list}
-        assert submitted_steps == {6}
+        submitted_paths = {
+            c.args[0].file.relative_path for c in mock_ingester.submit.call_args_list
+        }
+        assert submitted_paths == {"cf_006.grib2", "pf_006.grib2"}
 
         # HEAD only called for step 6 files (not step 0)
         head_urls = [c.args[0] for c in scheduler._head.call_args_list]
@@ -529,6 +530,36 @@ class TestChase:
         assert submitted == {"cf_000.grib2", "pf_000.grib2", "cf_006.grib2", "pf_006.grib2"}
         # No polling needed when all files are immediately available
         assert list(scheduler._sweep_backburner.call_args.args[1]) == []
+
+    @pytest.mark.asyncio
+    async def test_chase_sets_analysis_steps_on_download_job(
+        self, mock_store, mock_ingester,
+    ):
+        """Every DownloadJob submitted by the chase carries the product's
+        ``analysis_steps`` frozenset so the ingester can decide per-message-step
+        whether to copy the OM to the analysis dir. This is the only place the
+        product's analysis_steps reach the worker — the RemoteFile doesn't
+        carry it (it's per-product, not per-file)."""
+        config = make_config(
+            steps=[0, 6],
+            source=FakeSource(member_types=["fc"]),
+            analysis_steps=[0, 3],
+        )
+        scheduler = make_scheduler(mock_store, mock_ingester, config=config)
+        scheduler._head = AsyncMock(return_value=200)
+        scheduler._sweep_backburner = AsyncMock()
+
+        run = Run(model="test-model", init_time=dt(hour=0))
+        files = config.source.files_for_run(dt(hour=0), [0, 6])
+        stop = asyncio.Event()
+
+        await scheduler._chase(run, files, dt(hour=11), stop)
+
+        # Every submitted job carries the product's analysis_steps.
+        assert mock_ingester.submit.call_args_list, "expected at least one submitted job"
+        for c in mock_ingester.submit.call_args_list:
+            job = c.args[0]
+            assert job.analysis_steps == frozenset({0, 3})
 
     @pytest.mark.asyncio
     async def test_files_iterated_in_source_order(self, mock_store, mock_ingester):
@@ -652,20 +683,20 @@ class TestChase:
         await scheduler._chase(run, files, dt(hour=11), stop)
 
         submitted = {
-            (c.args[0].file.step, c.args[0].file.member_type)
+            c.args[0].file.relative_path
             for c in mock_ingester.submit.call_args_list
         }
         # Siblings and later files are unaffected by cf_000's exception
-        assert (0, "pf") in submitted
-        assert (6, "cf") in submitted
-        assert (6, "pf") in submitted
-        assert (0, "cf") not in submitted
+        assert "pf_000.grib2" in submitted
+        assert "cf_006.grib2" in submitted
+        assert "pf_006.grib2" in submitted
+        assert "cf_000.grib2" not in submitted
 
         backburned = {
-            (f.step, f.member_type)
+            f.relative_path
             for f in scheduler._sweep_backburner.call_args.args[1]
         }
-        assert backburned == {(0, "cf")}
+        assert backburned == {"cf_000.grib2"}
 
     @pytest.mark.asyncio
     async def test_429_treated_as_not_ready(self, mock_store, mock_ingester):
@@ -757,7 +788,7 @@ class TestSweepBackburner:
 
         file = RemoteFile(
             url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
-            step=0, member_type="cf",
+            member_type="cf",
         )
         await scheduler._sweep_backburner(run, [file], dt(hour=11), stop)
 
@@ -775,7 +806,7 @@ class TestSweepBackburner:
 
         file = RemoteFile(
             url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
-            step=0, member_type="cf",
+            member_type="cf",
         )
         await scheduler._sweep_backburner(run, [file], dt(hour=11), stop)
 

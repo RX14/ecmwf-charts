@@ -14,7 +14,7 @@ import eccodes
 import numpy as np
 
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
-STEPS = [0, 6, 12]
+STEPS = [0, 6, 12, 24]
 PF_MEMBERS = [1, 2, 3]
 EF_MEMBERS = [0, 1, 2, 3]  # member 0 = control (duplicate of FC)
 PARAMS = {"2d": 273.15, "2t": 283.15}  # base values in Kelvin
@@ -149,6 +149,20 @@ def main():
     ccsds_path = FIXTURE_DIR / "cf_000_ccsds.grib2"
     reencode_to_ccsds(FIXTURE_DIR / "cf_000.grib2", ccsds_path)
     print(f"wrote {ccsds_path} ({ccsds_path.stat().st_size} bytes)")
+
+    # Multi-step bundle: one file holding messages for every (step, param) so
+    # the ingester's bin-by-step path is exercised end-to-end. Matches the
+    # shape Météo-France's deterministic ARPEGE step-range packages emit:
+    # one .grib2 file covering a contiguous step range, one message per step
+    # per param. Pinned to its own step list (not STEPS) because the filename
+    # encodes the range and tests assert against those specific steps.
+    multistep_steps = [0, 6, 12]
+    multistep_path = FIXTURE_DIR / "cf_multistep_000H012H.grib2"
+    with open(multistep_path, "wb") as f:
+        for step in multistep_steps:
+            for param, base in PARAMS.items():
+                write_message(f, param, base, step)
+    print(f"wrote {multistep_path} ({multistep_path.stat().st_size} bytes)")
 
     # AROME-style fixture: sp (Pa) and CAPE_INS (m**2 s**-2) for unit-table tests.
     # CAPE_INS is a Météo-France local shortName, only resolvable under centre=lfpw.

@@ -356,7 +356,6 @@ class ECMWFSource:
                 files.append(RemoteFile(
                     url=ref.url,
                     relative_path=f"{mt}_{step:03d}.grib2",
-                    step=step,
                     member_type=mt,
                     expected_params=expected,
                 ))

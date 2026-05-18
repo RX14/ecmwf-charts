@@ -148,7 +148,6 @@ class _DWDSourceBase:
                 files.append(RemoteFile(
                     url=self._forecast_url(init_time, step, param),
                     relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
-                    step=step,
                     member_type=self.member_types[0],
                     expected_params=frozenset({param}),
                 ))
@@ -205,7 +204,6 @@ class DWDSource(_DWDSourceBase):
         file = RemoteFile(
             url=self._forecast_url(init_time, step, wmo),
             relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
-            step=step,
             member_type=self.member_types[0],
             expected_params=frozenset({wmo}),
         )
@@ -248,7 +246,6 @@ class DWDV1Source(_DWDSourceBase):
                     files.append(RemoteFile(
                         url=self._forecast_url(init_time, step, param),
                         relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
-                        step=step,
                         member_type=self.member_types[0],
                         expected_params=param_expected,
                     ))
@@ -257,7 +254,6 @@ class DWDV1Source(_DWDSourceBase):
                         files.append(RemoteFile(
                             url=self._forecast_url(init_time, step, param, member=m),
                             relative_path=f"{self.member_types[0]}_{param}_{step:03d}_m{m:02d}.grib2",
-                            step=step,
                             member_type=self.member_types[0],
                             member=m,
                             n_members=self._n_members,
@@ -322,7 +318,6 @@ class DWDV1Source(_DWDSourceBase):
             file = RemoteFile(
                 url=self._forecast_url(init_time, step, wmo, member=member),
                 relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}_m{member:02d}.grib2",
-                step=step,
                 member_type=self.member_types[0],
                 member=member,
                 n_members=self._n_members,
@@ -332,7 +327,6 @@ class DWDV1Source(_DWDSourceBase):
             file = RemoteFile(
                 url=self._forecast_url(init_time, step, wmo),
                 relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
-                step=step,
                 member_type=self.member_types[0],
                 expected_params=frozenset({wmo}),
             )

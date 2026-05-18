@@ -77,7 +77,6 @@ class MeteoFranceDataGouvSource:
                 files.append(RemoteFile(
                     url=self._forecast_url(init_time, step, package),
                     relative_path=f"{self.member_types[0]}_{package}_{step:03d}.grib2",
-                    step=step,
                     member_type=self.member_types[0],
                     expected_params=frozenset(package_params),
                 ))

@@ -290,13 +290,15 @@ class TestECMWFSourceUrls:
         files = source.files_for_run(datetime(2026, 4, 10, 12), [24])
         cf = next(f for f in files if f.member_type == "cf")
         assert cf.relative_path == "cf_024.grib2"
-        assert cf.step == 24
 
     def test_publication_order(self, mock_office):
         source = ECMWFSource(mock_office(), "aifs-ens", "enfo", ["cf", "pf"], ["2t"])
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0, 6])
-        order = [(f.step, f.member_type) for f in files]
-        assert order == [(0, "cf"), (0, "pf"), (6, "cf"), (6, "pf")]
+        order = [(f.relative_path, f.member_type) for f in files]
+        assert order == [
+            ("cf_000.grib2", "cf"), ("pf_000.grib2", "pf"),
+            ("cf_006.grib2", "cf"), ("pf_006.grib2", "pf"),
+        ]
 
     def test_stream_per_hour(self, mock_office):
         source = ECMWFSource(mock_office(), "ifs", {0: "oper", 6: "scda"}, ["fc"], ["2t"])
@@ -664,7 +666,12 @@ class TestDWDSourceUrls:
         source = DWDSource(mock_office(), "icon-d2", "fc", ["2t", "2d", "tp"])
         files = source.files_for_run(datetime(2026, 4, 13, 0), [0, 1, 2])
         # Expect step 0 × 3 params, then step 1 × 3 params, then step 2.
-        assert [f.step for f in files] == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+        # Relative path encodes step; ordering reflects the iteration shape.
+        steps_in_relative_path = [
+            int(f.relative_path.rsplit("_", 1)[-1].removesuffix(".grib2"))
+            for f in files
+        ]
+        assert steps_in_relative_path == [0, 0, 0, 1, 1, 1, 2, 2, 2]
         # Within a step, params appear in config order (URL path has /<dwd>/).
         assert [f.url for f in files[:3]] == [
             "https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/t_2m/"
@@ -732,7 +739,7 @@ class TestDWDSourcePathToRemoteFile:
         match = source.path_to_remote_file(path)
         assert isinstance(match, LogMatch)
         assert match.init_time == datetime(2026, 4, 13, 0)
-        assert match.file.step == 6
+        assert match.file.relative_path == "fc_2t_006.grib2"
         assert match.file.member_type == "fc"
         assert match.file.expected_params == frozenset({"2t"})
 
@@ -748,7 +755,7 @@ class TestDWDSourcePathToRemoteFile:
         assert match is not None
         assert match.init_time == datetime(2026, 4, 13, 12)
         assert match.file.member_type == "pf"
-        assert match.file.step == 0
+        assert match.file.relative_path == "pf_2t_000.grib2"
 
     def test_returns_none_for_wrong_endpoint(self, mock_office):
         """A source for icon-d2 must not claim icon-d2-eps paths and vice
@@ -916,7 +923,12 @@ class TestDWDV1SourceUrls:
     def test_publication_order(self, mock_office):
         source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t", "2d"])
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0, 1])
-        assert [f.step for f in files] == [0, 0, 1, 1]
+        # Step embedded in relative_path; ordering is step-major then param.
+        steps = [
+            int(f.relative_path.rsplit("_", 1)[-1].removesuffix(".grib2"))
+            for f in files
+        ]
+        assert steps == [0, 0, 1, 1]
 
     def test_relative_path(self, mock_office):
         source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
@@ -1045,7 +1057,7 @@ class TestDWDV1SourcePathToRemoteFile:
         match = source.path_to_remote_file(path)
         assert isinstance(match, LogMatch)
         assert match.init_time == datetime(2026, 4, 13, 0)
-        assert match.file.step == 6
+        assert match.file.relative_path == "fc_2t_006.grib2"
 
     def test_parses_valid_deterministic_path(self, mock_office):
         from ecmwf_charts.dwd.sources import LogMatch
@@ -1054,7 +1066,7 @@ class TestDWDV1SourcePathToRemoteFile:
         match = source.path_to_remote_file(path)
         assert isinstance(match, LogMatch)
         assert match.init_time == datetime(2026, 4, 13, 0)
-        assert match.file.step == 6
+        assert match.file.relative_path == "fc_2t_006.grib2"
         assert match.file.member_type == "fc"
         assert match.file.member is None
         assert match.file.n_members is None
@@ -1070,7 +1082,7 @@ class TestDWDV1SourcePathToRemoteFile:
         match = source.path_to_remote_file(path)
         assert match is not None
         assert match.init_time == datetime(2026, 4, 13, 0)
-        assert match.file.step == 6
+        assert match.file.relative_path == "pf_2t_006_m07.grib2"
         assert match.file.member == 7
         assert match.file.n_members == 20
         assert match.file.member_type == "pf"
@@ -1226,7 +1238,12 @@ class TestMeteoFranceDataGouvSourceUrls:
             packages={"SP1": ["2t"], "SP2": ["sp"]},
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
-        assert [(f.step, "SP1" if "SP1" in f.url else "SP2") for f in files] == [
+        # Step embedded in url (e.g. __00H__, __01H__); ordering is
+        # step-major then package.
+        import re
+        def step(url):
+            return int(re.search(r"__(\d+)H__", url).group(1))
+        assert [(step(f.url), "SP1" if "SP1" in f.url else "SP2") for f in files] == [
             (0, "SP1"), (0, "SP2"), (1, "SP1"), (1, "SP2"),
         ]
 

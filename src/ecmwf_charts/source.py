@@ -26,14 +26,19 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class RemoteFile:
-    """One file to download from a forecast run."""
+    """One file to download from a forecast run.
+
+    No ``step`` field: a file can carry one step (most sources) or many
+    (Météo-France's multi-step deterministic packages), and the ingester
+    reads step from each GRIB message at conversion time. Analysis-dir
+    routing is decided per-message-step against ``DownloadJob.analysis_steps``
+    rather than via a per-file flag, for the same reason.
+    """
     url: str
     relative_path: str   # under {model}/{init_time:%Y-%m-%d-%Hz}/
-    step: int
     member_type: str
     member: int | None = None   # ensemble member number (1-based), None for det
     n_members: int | None = None  # expected total members, None for det
-    analysis: bool = False        # copy to analysis dir on ingest
     # The params this specific file is expected to contain — bulk grib files
     # (ECMWF, MF) declare the source's full set; per-param sources (DWD)
     # declare just {their one param}. Drives the ingester's mismatch warning

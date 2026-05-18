@@ -112,6 +112,7 @@ class _DWDOffice(Office):
                 run = store.create_run(product.model, match.init_time)
                 ingester.submit(DownloadJob(
                     run=run, file=match.file, source=product.source,
+                    analysis_steps=frozenset(product.analysis_steps),
                 ))
                 break
 

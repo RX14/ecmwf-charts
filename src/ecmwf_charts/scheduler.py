@@ -87,15 +87,6 @@ class Scheduler:
         if not files:
             return
 
-        # Mark files whose steps should be stored as analysis
-        if self.config.analysis_steps:
-            from dataclasses import replace
-            analysis = set(self.config.analysis_steps)
-            files = [
-                replace(f, analysis=True) if f.step in analysis else f
-                for f in files
-            ]
-
         run = self.store.create_run(self.config.model, init_time)
 
         if not self.store.is_source_registered(files[0].url):
@@ -197,6 +188,7 @@ class Scheduler:
                               self.config.name, file.relative_path)
                     self.ingester.submit(DownloadJob(
                         run=run, file=file, source=self.config.source,
+                        analysis_steps=frozenset(self.config.analysis_steps),
                     ))
                     submitted = True
                     break
@@ -241,6 +233,7 @@ class Scheduler:
                              self.config.name, file.relative_path)
                     self.ingester.submit(DownloadJob(
                         run=run, file=file, source=self.config.source,
+                        analysis_steps=frozenset(self.config.analysis_steps),
                     ))
                 else:
                     still_missing.append(file)
