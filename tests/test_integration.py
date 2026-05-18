@@ -20,7 +20,7 @@ from ecmwf_charts.ingester import Ingester
 from ecmwf_charts.reader import Reader
 from ecmwf_charts.products import ProductConfig
 from ecmwf_charts.scheduler import Scheduler
-from ecmwf_charts.dwd import DWDSource
+from ecmwf_charts.dwd import DWDSource, DWDV1Source
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
 
@@ -459,5 +459,355 @@ async def test_dwd_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_o
 
     assert len(submitted) == 1
     assert submitted[0].analysis_steps == frozenset({0, 1, 2})
+
+    store.close()
+
+
+# -- Per-source: end-to-end analysis recording --
+#
+# Each source class implements a different download mechanism (DWD bz2,
+# DWD v1 plain, MF Arome plain, MF Arpege step-ranges, ECMWF S3). The
+# dispatch path that hands ``analysis_steps`` to the ingester differs too
+# (alda.log for DWD, Scheduler for ECMWF/MF). A regression at any of
+# those seams could leave analysis silently un-recorded for one model
+# without affecting the others -- that's exactly what happened between
+# 2026-05-16 and 2026-05-18 when the DWD alda.log dispatch landed without
+# wiring analysis. Each test drives one source through its real dispatch
+# path and asserts the analysis OM and 'an' row appear.
+
+
+async def _poll_for_analysis(store, model, param, timeout_s=2.0):
+    """Spin-wait until an analysis row for (model, param) appears, or
+    raise after timeout. Avoids fixed sleeps in async ingester paths."""
+    analysis_run = store.analysis_run(model)
+    for _ in range(int(timeout_s / 0.01)):
+        await asyncio.sleep(0.01)
+        if store.get_forecasts(analysis_run, param):
+            return analysis_run
+    raise AssertionError(
+        f"no analysis row for {model}/{param} after {timeout_s}s",
+    )
+
+
+@pytest.mark.asyncio
+async def test_dwd_source_saves_analysis_end_to_end(tmp_path, mock_office):
+    """DWDSource (icon-d2 et al.) -- alda.log dispatch path. The bug that
+    motivated this test class went undetected for 53h because the dispatch
+    silently passed ``analysis_steps=frozenset()`` while everything else
+    worked."""
+    from ecmwf_charts.dwd.events import DWDEventSource
+    from ecmwf_charts.dwd.office import DWDProduct, _DWDOffice
+
+    init_time = datetime(2026, 4, 13, 0)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    target_path = (
+        "nwp/icon-d2/grib/00/t_2m/"
+        "icon-d2_germany_icosahedral_single-level_2026041300_000_2d_t_2m.grib2.bz2"
+    )
+    alda_log_body = f"1000|123|{target_path}\n".encode()
+
+    def handler(request):
+        path = request.url.path
+        if path == "/weather/alda.log":
+            return httpx.Response(200, content=alda_log_body)
+        if path == "/weather/alda.log.1":
+            return httpx.Response(200, content=b"")
+        if path.endswith(".grib2.bz2"):
+            return httpx.Response(200, content=_ICON_D2_BZ2)
+        return httpx.Response(404)
+
+    office = mock_office(handler=handler)
+    source = DWDSource(
+        office=office, endpoint="icon-d2", member_type="fc", params=["2t"],
+    )
+    test_office = _DWDOffice()
+    test_office.products = [DWDProduct(
+        name="icon-d2-test", model="icon-d2",
+        steps=[0], run_hours=[0], source=source,
+        analysis_steps=[0],
+    )]
+
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    event_source = DWDEventSource(
+        async_http, clock=lambda: datetime(2026, 4, 13, 12),
+    )
+    ingester = Ingester(store, max_workers=1)
+    ingester.start()
+
+    try:
+        task = asyncio.create_task(
+            test_office._dispatch_events(event_source, ingester, store),
+        )
+        analysis_run = await _poll_for_analysis(store, "icon-d2", "2t")
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, BaseException):
+            pass
+        ingester._queue.join()
+    finally:
+        ingester.stop()
+        await async_http.aclose()
+
+    rows = store.get_forecasts(analysis_run, "2t")
+    assert len(rows) == 1
+    assert rows[0].valid_time == init_time.isoformat()
+    assert rows[0].member_type == MemberType.AN
+    assert rows[0].file_path.exists()
+    assert rows[0].file_path == (
+        store.data_dir / "icon-d2" / "analysis" / f"{init_time.isoformat()}_2t.om"
+    )
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_dwdv1_source_saves_analysis_end_to_end(tmp_path, mock_office):
+    """DWDV1Source (icon-d2-ruc) -- same dispatch as DWDSource but distinct
+    URL parsing and uncompressed downloads."""
+    from ecmwf_charts.dwd.events import DWDEventSource
+    from ecmwf_charts.dwd.office import DWDProduct, _DWDOffice
+
+    init_time = datetime(2026, 4, 13, 0)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    target_path = "v1/m/icon-d2-ruc/p/T_2M/r/2026-04-13T00:00/s/PT000H00M.grib2"
+    alda_log_body = f"1000|123|{target_path}\n".encode()
+    grib_bytes = (FIXTURES / "icon-d2" / "fc_2t_000.grib2").read_bytes()
+
+    def handler(request):
+        path = request.url.path
+        if path == "/weather/alda.log":
+            return httpx.Response(200, content=alda_log_body)
+        if path == "/weather/alda.log.1":
+            return httpx.Response(200, content=b"")
+        if path.endswith(".grib2"):
+            return httpx.Response(200, content=grib_bytes)
+        return httpx.Response(404)
+
+    office = mock_office(handler=handler)
+    source = DWDV1Source(
+        office=office, endpoint="icon-d2-ruc", member_type="fc", params=["2t"],
+    )
+    test_office = _DWDOffice()
+    test_office.products = [DWDProduct(
+        name="icon-d2-ruc-test", model="icon-d2-ruc",
+        steps=[0], run_hours=[0], source=source,
+        analysis_steps=[0],
+    )]
+
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    event_source = DWDEventSource(
+        async_http, clock=lambda: datetime(2026, 4, 13, 12),
+    )
+    ingester = Ingester(store, max_workers=1)
+    ingester.start()
+
+    try:
+        task = asyncio.create_task(
+            test_office._dispatch_events(event_source, ingester, store),
+        )
+        analysis_run = await _poll_for_analysis(store, "icon-d2-ruc", "2t")
+        task.cancel()
+        try:
+            await task
+        except (asyncio.CancelledError, BaseException):
+            pass
+        ingester._queue.join()
+    finally:
+        ingester.stop()
+        await async_http.aclose()
+
+    rows = store.get_forecasts(analysis_run, "2t")
+    assert len(rows) == 1
+    assert rows[0].valid_time == init_time.isoformat()
+    assert rows[0].member_type == MemberType.AN
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_meteofrance_arome_source_saves_analysis_end_to_end(tmp_path, mock_office):
+    """MeteoFranceAromeSource -- Scheduler dispatch + plain httpx download."""
+    from ecmwf_charts.meteofrance import MeteoFranceAromeSource
+
+    init_time = datetime(2026, 4, 10, 0)
+    now = datetime(2026, 4, 10, 8)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    grib_bytes = (FIXTURES / "cf_000.grib2").read_bytes()
+
+    def handler(request):
+        if request.url.path.endswith(".grib2"):
+            return httpx.Response(200, content=grib_bytes)
+        return httpx.Response(404)
+
+    office = mock_office(handler=handler)
+    source = MeteoFranceAromeSource(
+        office=office, endpoint="arome", subgroup="001",
+        member_type="fc", packages={"SP1": ["2t"]},
+    )
+    config = ProductConfig(
+        name="arome-test", model="arome-france",
+        steps=[0], run_hours=[0],
+        earliest_release_minutes=300,
+        initial_detect_interval_seconds=300,
+        detect_interval_seconds=300,
+        chase_file_timeout_seconds=180,
+        source=source,
+        analysis_steps=[0],
+    )
+
+    ingester = Ingester(store, max_workers=1)
+    ingester.start()
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    scheduler = Scheduler(store, ingester, config, http=async_http, clock=lambda: now)
+    stop = asyncio.Event()
+
+    try:
+        await scheduler._process_run(init_time, stop)
+        ingester._queue.join()
+    finally:
+        ingester.stop()
+        await async_http.aclose()
+
+    analysis_run = store.analysis_run("arome-france")
+    rows = store.get_forecasts(analysis_run, "2t")
+    assert len(rows) == 1
+    assert rows[0].valid_time == init_time.isoformat()
+    assert rows[0].member_type == MemberType.AN
+    assert rows[0].file_path == (
+        store.data_dir / "arome-france" / "analysis" / f"{init_time.isoformat()}_2t.om"
+    )
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_meteofrance_arpege_source_saves_analysis_end_to_end(tmp_path, mock_office):
+    """MeteoFranceArpegeSource -- multi-step bundle. Analysis decision is
+    per-message-step against ``job.analysis_steps``: a single download yields
+    multiple analysis valid_times."""
+    from ecmwf_charts.meteofrance import MeteoFranceArpegeSource
+
+    init_time = datetime(2026, 4, 10, 0)
+    now = datetime(2026, 4, 10, 8)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    grib_bytes = (FIXTURES / "cf_multistep_000H012H.grib2").read_bytes()
+
+    def handler(request):
+        if request.url.path.endswith(".grib2"):
+            return httpx.Response(200, content=grib_bytes)
+        return httpx.Response(404)
+
+    office = mock_office(handler=handler)
+    source = MeteoFranceArpegeSource(
+        office=office, endpoint="arpege", subgroup="001",
+        member_type="fc",
+        packages={"SP1": ["2t"]},
+        step_ranges=((0, 12),),
+    )
+    config = ProductConfig(
+        name="arpege-test", model="arpege-eurat01",
+        steps=[0, 6, 12], run_hours=[0],
+        earliest_release_minutes=300,
+        initial_detect_interval_seconds=300,
+        detect_interval_seconds=300,
+        chase_file_timeout_seconds=180,
+        source=source,
+        analysis_steps=[0, 6],
+    )
+
+    ingester = Ingester(store, max_workers=1)
+    ingester.start()
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    scheduler = Scheduler(store, ingester, config, http=async_http, clock=lambda: now)
+    stop = asyncio.Event()
+
+    try:
+        await scheduler._process_run(init_time, stop)
+        ingester._queue.join()
+    finally:
+        ingester.stop()
+        await async_http.aclose()
+
+    analysis_run = store.analysis_run("arpege-eurat01")
+    rows = sorted(store.get_forecasts(analysis_run, "2t"), key=lambda r: r.valid_time)
+    assert [r.valid_time for r in rows] == [
+        "2026-04-10T00:00:00",  # step 0
+        "2026-04-10T06:00:00",  # step 6
+    ]
+    assert all(r.member_type == MemberType.AN for r in rows)
+    # Step 12 is in the file but excluded from analysis_steps -- it must
+    # be a forecast row only, not under the analysis run.
+    forecast_run = store.list_runs(model="arpege-eurat01", init_time=init_time)[0]
+    forecast_vts = sorted(r.valid_time for r in store.get_forecasts(forecast_run, "2t"))
+    assert "2026-04-10T12:00:00" in forecast_vts
+
+    store.close()
+
+
+@pytest.mark.asyncio
+async def test_ecmwf_source_saves_analysis_end_to_end(tmp_path, mock_office, s3):
+    """ECMWFSource -- Scheduler dispatch + S3 download via moto."""
+    from ecmwf_charts.ecmwf import ECMWFSource, ECMWF_BASE
+
+    init_time = datetime(2026, 4, 10, 12)
+    now = datetime(2026, 4, 10, 18)
+    store = Store(tmp_path / "test.db", tmp_path / "gribs")
+
+    office = mock_office()  # office.http unused -- S3 path wins
+    source = ECMWFSource(
+        office=office, model="ifs", stream="oper",
+        member_types=["cf"], params=["2t"],
+    )
+
+    # Populate moto with the GRIB bytes at the key the source will derive.
+    files = source.files_for_run(init_time, [0])
+    s3_key = files[0].url.removeprefix(f"{ECMWF_BASE}/")
+    s3.put_object(
+        Bucket="ecmwf-forecasts", Key=s3_key,
+        Body=(FIXTURES / "cf_000.grib2").read_bytes(),
+    )
+
+    config = ProductConfig(
+        name="ifs-test", model="ifs",
+        steps=[0], run_hours=[12],
+        earliest_release_minutes=300,
+        initial_detect_interval_seconds=300,
+        detect_interval_seconds=300,
+        chase_file_timeout_seconds=180,
+        source=source,
+        analysis_steps=[0],
+    )
+
+    def head_only(request):
+        # Scheduler issues HEAD against data.ecmwf.int to detect availability;
+        # download itself goes through S3 (moto). 200 unconditionally.
+        return httpx.Response(200)
+
+    ingester = Ingester(store, max_workers=1)
+    ingester.start()
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(head_only))
+    scheduler = Scheduler(store, ingester, config, http=async_http, clock=lambda: now)
+    stop = asyncio.Event()
+
+    try:
+        await scheduler._process_run(init_time, stop)
+        ingester._queue.join()
+    finally:
+        ingester.stop()
+        await async_http.aclose()
+
+    analysis_run = store.analysis_run("ifs")
+    rows = store.get_forecasts(analysis_run, "2t")
+    assert len(rows) == 1
+    assert rows[0].valid_time == init_time.isoformat()
+    assert rows[0].member_type == MemberType.AN
+    assert rows[0].file_path == (
+        store.data_dir / "ifs" / "analysis" / f"{init_time.isoformat()}_2t.om"
+    )
 
     store.close()
