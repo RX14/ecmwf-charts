@@ -205,75 +205,24 @@ class MeteoFranceArpegeSource:
 MF_PE_BASE = "https://meteofrance-pe.s3.rbx.io.cloud.ovh.net/prod/data"
 
 
-# Minimal sections 5-8 substituted for the real data-representation +
-# bitmap + data + terminator. Section 5 declares simple-packing (template
-# 0) with zero data points and zero bits per value, so eccodes' eager
-# template-field parse finds nothing to validate against section 7.
-# Section 6 declares no bitmap (255). Section 7 is empty (just the
-# 5-byte header). Section 8 is the GRIB2 terminator "7777".
-#
-# Without this substitution, eccodes parses the real section 5 (MF's
-# "grid_second_order" template 50002) and tries to validate that its
-# promised groupWidths bits fit in section 7. Section 7 is truncated
-# in the metadata-only envelope, so eccodes spams ``ECCODES ERROR :
-# Creating (dataValues)groupWidths ... over message boundary`` warnings
-# via fprintf(stderr) -- which floods production logs because the C
-# library bypasses Python-level stderr capture.
-_FAKE_SECTION_5 = (
-    struct.pack(">I", 21)         # length
-    + bytes([5])                  # section number
-    + struct.pack(">I", 0)        # numberOfDataPoints = 0
-    + struct.pack(">H", 0)        # template number = 0 (simple packing)
-    + struct.pack(">f", 0.0)      # reference value (IEEE float32)
-    + struct.pack(">h", 0)        # binary scale factor
-    + struct.pack(">h", 0)        # decimal scale factor
-    + bytes([0])                  # bits per value
-    + bytes([0])                  # type of original (0 = float)
-)
-_FAKE_SECTION_6 = (
-    struct.pack(">I", 6)          # length
-    + bytes([6])                  # section number
-    + bytes([255])                # bitMapIndicator = 255 (no bitmap)
-)
-_FAKE_SECTION_7 = struct.pack(">I", 5) + bytes([7])  # empty data section
-_GRIB_TERMINATOR = b"7777"
+def _pad_for_eccodes(header_buf: bytes) -> bytes:
+    """Pad the message's header bytes with zeros up to its declared
+    total_length, append the "7777" terminator. eccodes can then parse
+    the metadata (shortName, number, etc.) from sections 1..4 -- which
+    are intact in the header_buf prefix -- without complaining that
+    section 5's template-field offsets extend past the message
+    boundary. The zeros never get decoded because the walker only
+    asks for keys backed by section 4.
 
-
-def _truncate_for_eccodes(header_buf: bytes) -> bytes | None:
-    """Build a self-contained GRIB envelope from a message's
-    sections-0..4 prefix so eccodes can parse the metadata
-    (shortName, number, etc.) without fetching the data section.
-
-    Walks the variable-length section length prefixes from offset 16
-    until section 5 (data representation) is found. Replaces sections
-    5-7 with self-consistent stubs that declare zero data, plus the
-    "7777" terminator. Patches the section-0 total_length field to
-    the new (much shorter) size.
-
-    Returns None if section 5 isn't reached within ``header_buf`` --
-    the caller's read window was too small. (For PE-ARPEGE the
-    sections-0..4 prefix is ~146 bytes; the walker requests 256.)
+    The alternative (hand-crafting a minimal substitute section 5)
+    was more code with no real saving: ~700 KB of zeros per parse
+    flows through Python's allocator and is immediately reclaimed,
+    network latency dominates parse cost by 10000x, and 4 concurrent
+    walkers peak at ~3 MB of pad buffer combined.
     """
-    p = 16
-    section_5_start = None
-    while p < len(header_buf) - 4:
-        if header_buf[p:p + 4] == b"7777":
-            break
-        seclen = struct.unpack(">I", header_buf[p:p + 4])[0]
-        secnum = header_buf[p + 4]
-        if secnum == 5:
-            section_5_start = p
-            break
-        p += seclen
-    if section_5_start is None:
-        return None
-    prefix = bytearray(header_buf[:section_5_start])
-    fake_suffix = (
-        _FAKE_SECTION_5 + _FAKE_SECTION_6 + _FAKE_SECTION_7 + _GRIB_TERMINATOR
-    )
-    new_total_length = section_5_start + len(fake_suffix)
-    prefix[8:16] = struct.pack(">Q", new_total_length)
-    return bytes(prefix) + fake_suffix
+    total_length = struct.unpack(">Q", header_buf[8:16])[0]
+    pad_len = total_length - len(header_buf) - 4  # -4 for the "7777" terminator
+    return header_buf + b"\x00" * pad_len + b"7777"
 
 
 class MeteoFrancePEArpegeSource:
@@ -461,14 +410,11 @@ class MeteoFrancePEArpegeSource:
 
     @staticmethod
     def _message_wanted(header_buf: bytes, wanted_params: set[str]) -> bool:
-        """Parse the message's metadata via the truncation trick and
-        decide whether to fetch its body. Returns False for any of:
-        param not in wanted_params, member == 0 (the control, served
-        separately), or the truncation parser couldn't find section 7
-        within the header window."""
-        fake_msg = _truncate_for_eccodes(header_buf)
-        if fake_msg is None:
-            return False
+        """Parse the message's metadata via the zero-pad trick and
+        decide whether to fetch its body. Returns False if the param
+        isn't in wanted_params or the member is 0 (the control is
+        served by the deterministic config)."""
+        fake_msg = _pad_for_eccodes(header_buf)
         mid = eccodes.codes_new_from_message(fake_msg)
         try:
             param = eccodes.codes_get(mid, "shortName")
