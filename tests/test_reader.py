@@ -283,6 +283,33 @@ class TestRegularGrid:
         assert slices[0].start == 0
         assert lat == 29.5
 
+    def test_arpege_eurat01_resolves_in_domain_point(self):
+        """ARPEGE 0.1° EURAT01: 72N-20N × 32W-42E, north-first scan (positive
+        dlat). Paris is well inside the domain; the nearest cell must
+        reflect the actual location."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        grid = GRID_REGISTRY["arpege_eurat01"]
+        _, lat, lon = grid.nearest(48.86, 2.35)
+        assert abs(lat - 48.86) < 0.1
+        assert abs(lon - 2.35) < 0.1
+
+    def test_arpege_eurat01_resolves_at_northern_boundary(self):
+        """lat=72 is the north edge → row 0 (north-first scan)."""
+        from ecmwf_charts.reader import GRID_REGISTRY
+        grid = GRID_REGISTRY["arpege_eurat01"]
+        slices, lat, _ = grid.nearest(72.0, 0.0)
+        assert slices[0].start == 0
+        assert lat == 72.0
+
+    def test_arpege_eurat01_raises_for_out_of_lon_domain(self):
+        """Boston (-71°E) is west of the 32W western boundary — outside the
+        EURAT01 domain. The grid must refuse to resolve."""
+        import pytest
+        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
+        grid = GRID_REGISTRY["arpege_eurat01"]
+        with pytest.raises(OutOfDomainError):
+            grid.nearest(42.36, -71.06)
+
     def test_icon_eu_resolves_at_northern_boundary(self):
         """lat=70.5 is the north edge → row nj-1."""
         from ecmwf_charts.reader import GRID_REGISTRY

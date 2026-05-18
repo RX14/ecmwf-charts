@@ -114,6 +114,19 @@ def _convert_to_om(
                     # drops any extras in bulk grib files.
                     continue
                 units = eccodes.codes_get(msgid, "units")
+                # Accumulated precip: the GRIB stores the integral over
+                # the accumulation window in kg/m², but eccodes reports
+                # the parameter's base "rate" label (kg m**-2 s**-1).
+                # When typeOfStatisticalProcessing=1 (accumulation), the
+                # value is mass per area regardless of the label, so
+                # treat the unit as kg m**-2 for conversion.
+                if units == "kg m**-2 s**-1":
+                    try:
+                        stat = eccodes.codes_get(msgid, "typeOfStatisticalProcessing")
+                    except eccodes.KeyValueNotFoundError:
+                        stat = None
+                    if stat == 1:
+                        units = "kg m**-2"
                 if units not in _UNIT_CONVERSIONS:
                     raise ValueError(
                         f"Unknown GRIB unit '{units}' for param {param} in {grib_path}"

@@ -1190,7 +1190,7 @@ class TestDWDV1SourcePathToRemoteFile:
 
 # -- MeteoFranceAromeSource --
 
-from ecmwf_charts.meteofrance import MeteoFranceAromeSource
+from ecmwf_charts.meteofrance import MeteoFranceAromeSource, MeteoFranceArpegeSource
 
 
 class TestMeteoFranceAromeSourceUrls:
@@ -1307,6 +1307,143 @@ class TestMeteoFranceAromeSourceDownload:
 
         assert not target.exists()
         assert not target.with_suffix(target.suffix + ".tmp").exists()
+
+
+class TestMeteoFranceArpegeSourceUrls:
+    """Météo-France deterministic ARPEGE publishes step-range packages:
+    one .grib2 file per (package, step-range), bundling 12 forecast hours
+    of every param in the package. The source's job is to map each
+    requested step to its containing range and emit one RemoteFile per
+    (range, package) -- no duplicates, no per-step files."""
+
+    def test_url_pattern_for_first_range(self, mock_office):
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"]},
+        )
+        # Step 5 falls in range 000H012H.
+        files = source.files_for_run(datetime(2026, 5, 18, 6), [5])
+        assert len(files) == 1
+        assert files[0].url == (
+            "https://files.data.gouv.fr/meteofrance-pnt/pnt/"
+            "2026-05-18T06:00:00Z/arpege/01/SP1/"
+            "arpege__01__SP1__000H012H__2026-05-18T06:00:00Z.grib2"
+        )
+
+    def test_step_resolves_to_correct_range(self, mock_office):
+        """Several requested steps in the same range collapse to one file --
+        the range is the natural unit, not the step. ARPEGE 0.1° has 9
+        ranges spanning 0..102h."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"]},
+        )
+        # Steps 0, 5, 12 all live in 000H012H -> 1 file.
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 5, 12])
+        assert len(files) == 1
+        assert "__000H012H__" in files[0].url
+
+    def test_steps_across_two_ranges_yield_two_files(self, mock_office):
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"]},
+        )
+        # Step 12 is in 000H012H, step 13 is in 013H024H.
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [12, 13])
+        ranges = sorted(f.url.split("__")[-2] for f in files)
+        assert ranges == ["000H012H", "013H024H"]
+
+    def test_full_step_horizon_covers_nine_ranges(self, mock_office):
+        """All 103 steps (0..102) map to exactly 9 ranges, one file per
+        range per package."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"], "SP2": ["sp"]},
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), list(range(103)))
+        assert len(files) == 9 * 2  # 9 ranges × 2 packages
+
+    def test_last_range_is_short(self, mock_office):
+        """The 9th range covers only 097..102 (6 steps) rather than 12.
+        Step 102 is the final step ARPEGE publishes."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"]},
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [102])
+        assert len(files) == 1
+        assert "__097H102H__" in files[0].url
+
+    def test_publication_order_range_first_package_second(self, mock_office):
+        """Files come back range-major, package-within-range -- matches
+        the scheduler's sequential cursor expectation that adjacent files
+        in the list are temporally close in publication order."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"], "SP2": ["sp"]},
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 13])
+        import re
+        def range_label(url):
+            return re.search(r"__(\d+H\d+H)__", url).group(1)
+        pkg_of = lambda url: "SP1" if "SP1" in url else "SP2"
+        labels = [(range_label(f.url), pkg_of(f.url)) for f in files]
+        assert labels == [
+            ("000H012H", "SP1"), ("000H012H", "SP2"),
+            ("013H024H", "SP1"), ("013H024H", "SP2"),
+        ]
+
+    def test_relative_path_encodes_range_and_package(self, mock_office):
+        """relative_path must be unique per RemoteFile so the scheduler's
+        target-on-disk path doesn't collide across (range, package)."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"], "SP2": ["sp"]},
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [13])
+        paths = sorted(f.relative_path for f in files)
+        assert paths == ["fc_SP1_013H024H.grib2", "fc_SP2_013H024H.grib2"]
+
+    def test_per_package_expected_params(self, mock_office):
+        """Each RemoteFile carries only its own package's params; the
+        ingester's per-file expected_params filter then drops the rest
+        from the bulk-grib package."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t", "2r"], "SP2": ["lcc"]},
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0])
+        sp1 = next(f for f in files if "SP1" in f.url)
+        sp2 = next(f for f in files if "SP2" in f.url)
+        assert sp1.expected_params == frozenset({"2t", "2r"})
+        assert sp2.expected_params == frozenset({"lcc"})
+
+    def test_source_params_union_of_packages(self, mock_office):
+        """Source.params is the flat union -- the reader uses this for
+        native_params(model). Per-package subsets live on each RemoteFile,
+        not here."""
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t", "2r"], "SP2": ["lcc", "mcc"]},
+        )
+        assert sorted(source.params) == ["2r", "2t", "lcc", "mcc"]
+
+    def test_stored_member_types_passthrough(self, mock_office):
+        source = MeteoFranceArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="01", member_type="fc",
+            packages={"SP1": ["2t"]},
+        )
+        assert source.stored_member_types == ["fc"]
 
 
 # -- Per-file expected_params --

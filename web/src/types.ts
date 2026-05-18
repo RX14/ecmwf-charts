@@ -40,6 +40,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-EU', apiModels: ['icon-eu'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
+  { label: 'ARPEGE', apiModels: ['arpege'] },
   { label: 'AROME', apiModels: ['arome-france'] },
 ]
 
@@ -59,6 +60,7 @@ export const MODEL_COLORS: Record<string, string> = {
   'ICON-EU': '#65a30d',     // lime/olive — green family with ICON-D2 but distinct
   'ICON-D2': '#059669',
   'ICON-D2-RUC': '#7c3aed',
+  ARPEGE: '#a14d65',        // dusty rose — same family as AROME but muted
   AROME: '#e11d48',
 }
 

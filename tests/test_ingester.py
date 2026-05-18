@@ -282,6 +282,63 @@ class TestGribVerification:
         assert not any("Expected member 0" in m for m in caplog.messages)
 
 
+class TestAccumulatedRateUnit:
+    """ARPEGE-family precip components (e.g. ``crr``) carry the WMO
+    base-unit label ``kg m**-2 s**-1`` (a rate), but their actual GRIB
+    value is the time-integral over the accumulation window in kg/m².
+    The ingester must read typeOfStatisticalProcessing=1 and override
+    the unit to ``kg m**-2`` so the values land in the OM as mm of
+    accumulated precipitation. Otherwise the ingester would fail with
+    an "Unknown GRIB unit" error and the precip components would never
+    reach the store."""
+
+    def _build_accumulated_crr(self, tmp_path):
+        """Synthesise a single GRIB message: shortName=crr, accumulation
+        template (PDT 8), typeOfStatProc=1, value 5.0 kg/m² over the
+        0..12h window. shortName is set BEFORE switching templates so
+        eccodes preserves the discipline/category/number triplet."""
+        import eccodes
+        import numpy as np
+        path = tmp_path / "accum_crr.grib2"
+        msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+        eccodes.codes_set(msgid, "shortName", "crr")
+        # AROME 0.01° EURW1S100 grid so it's recognised by GRID_REGISTRY.
+        eccodes.codes_set(msgid, "Ni", 2801)
+        eccodes.codes_set(msgid, "Nj", 1791)
+        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", 55.4)
+        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 348.0)
+        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 37.5)
+        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 16.0)
+        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.01)
+        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.01)
+        # Accumulation template after shortName so the triplet survives.
+        eccodes.codes_set(msgid, "productDefinitionTemplateNumber", 8)
+        eccodes.codes_set(msgid, "typeOfStatisticalProcessing", 1)
+        eccodes.codes_set(msgid, "indicatorOfUnitForTimeRange", 1)
+        eccodes.codes_set(msgid, "lengthOfTimeRange", 12)
+        eccodes.codes_set_values(msgid, np.full(2801 * 1791, 5.0, dtype=np.float64))
+        with open(path, "wb") as f:
+            eccodes.codes_write(msgid, f)
+        eccodes.codes_release(msgid)
+        return path
+
+    def test_accumulated_kg_per_m2_s_treated_as_mm(self, tmp_path):
+        """A value of 5.0 (kg/m² over the accumulation window) should
+        land in the OM as 5.0 mm, not be rejected as an unknown unit
+        and not be scaled as if it were a rate."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        import numpy as np
+        grib = self._build_accumulated_crr(tmp_path)
+        _, result = _convert_to_om(grib, tmp_path, "fc", expected_params={"crr"})
+        om_path = next(path for p, _, path in result if p == "crr")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "mm"
+        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        assert abs(val - 5.0) < 0.5  # OM scale_factor 10 for mm gives ~0.1 precision
+
+
 class TestParamVerification:
     """Param mismatch detection in _download."""
 
@@ -373,6 +430,35 @@ class TestIdentifyGrid:
             msgid = eccodes.codes_grib_new_from_file(f)
             try:
                 assert _identify_grid(msgid) == "dwd_icon_eu"
+            finally:
+                eccodes.codes_release(msgid)
+
+    def test_arpege_eurat01_grid_resolves(self, tmp_path):
+        """ARPEGE 0.1° EURAT01: 741x521 north-first regular lat-lon with
+        lon0 in 0-360 convention (328.0 = -32.0). _identify_grid must
+        recognise this layout as ``arpege_eurat01``."""
+        import eccodes
+        from ecmwf_charts.ingester import _identify_grid
+        path = tmp_path / "arpege-shaped.grib2"
+        msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+        eccodes.codes_set(msgid, "Ni", 741)
+        eccodes.codes_set(msgid, "Nj", 521)
+        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", 72.0)
+        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 328.0)
+        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 20.0)
+        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 42.0)
+        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.1)
+        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.1)
+        eccodes.codes_set(msgid, "scanningMode", 0)  # north-first
+        eccodes.codes_set_values(msgid, [0.0] * (741 * 521))
+        with open(path, "wb") as f:
+            eccodes.codes_write(msgid, f)
+        eccodes.codes_release(msgid)
+
+        with open(path, "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            try:
+                assert _identify_grid(msgid) == "arpege_eurat01"
             finally:
                 eccodes.codes_release(msgid)
 

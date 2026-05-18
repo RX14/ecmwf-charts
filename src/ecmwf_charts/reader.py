@@ -82,6 +82,10 @@ GRID_REGISTRY: dict[str, RegularGrid] = {
     # variant on opendata). Scans south-first → negative dlat with lat0
     # at the southern edge.
     "dwd_icon_eu":            RegularGrid(ni=1377, nj=657, lat0=29.5, lon0=336.5, dlat=-0.0625, dlon=0.0625),
+    # ARPEGE 0.1° EURAT01: 72N-20N x 32W-42E, north-first scan. lon0 in
+    # 0-360 convention (328 = -32). Same grid used by deterministic
+    # ARPEGE and PE-ARPEGE.
+    "arpege_eurat01":         RegularGrid(ni=741, nj=521, lat0=72.0, lon0=328.0, dlat=0.1, dlon=0.1),
 }
 
 # Grid ID for shipped unstructured grids (uuid → model directory name).
@@ -106,6 +110,7 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "icon-eu":      "dwd_icon_eu",
     "icon-eu-eps":  "ae487d28fe2e11e4af85e50a2a56a360",
     "arome-france": "meteofrance_eurw1s100",
+    "arpege":       "arpege_eurat01",
 }
 
 
@@ -117,6 +122,8 @@ PARAM_UNITS = {
     "10u": "m/s", "10v": "m/s",
     "max_10efg": "m/s", "max_10nfg": "m/s",
     "tp": "mm", "tirf": "mm", "tsnowp": "mm", "tgrp": "mm",
+    # ARPEGE precip components (accumulated kg/m² → mm at ingest)
+    "crr": "mm", "lsrr": "mm", "csfwe": "mm", "lsfwe": "mm",
     "tcc": "%", "hcc": "%", "mcc": "%", "lcc": "%",
     "sp": "hPa",
     "CAPE_INS": "J/kg",
