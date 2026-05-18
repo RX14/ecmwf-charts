@@ -1190,7 +1190,11 @@ class TestDWDV1SourcePathToRemoteFile:
 
 # -- MeteoFranceAromeSource --
 
-from ecmwf_charts.meteofrance import MeteoFranceAromeSource, MeteoFranceArpegeSource
+from ecmwf_charts.meteofrance import (
+    MeteoFranceAromeSource,
+    MeteoFranceArpegeSource,
+    MeteoFrancePEArpegeSource,
+)
 
 
 class TestMeteoFranceAromeSourceUrls:
@@ -1444,6 +1448,326 @@ class TestMeteoFranceArpegeSourceUrls:
             packages={"SP1": ["2t"]},
         )
         assert source.stored_member_types == ["fc"]
+
+
+class TestMeteoFrancePEArpegeSourceUrls:
+    """PE-ARPEGE publishes per-step ensemble bundles on a different
+    backend (meteofrance-pe S3) with a flat ``arpege/eurat01/{run}/``
+    layout: one .grib file per step, every step contains all 35
+    members. files_for_run emits one RemoteFile per step; the per-file
+    expected_params declares the params present in that step's file
+    (full set for full steps, just ``10u``/``10v`` for the thin
+    intermediate steps after hour 48)."""
+
+    def test_url_pattern(self, mock_office):
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 6), [5])
+        assert files[0].url == (
+            "https://meteofrance-pe.s3.rbx.io.cloud.ovh.net/prod/data/"
+            "arpege/eurat01/202605180600/arpege_eurat01_202605180600_05:00.grib"
+        )
+
+    def test_step_zero_padded_below_100(self, mock_office):
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 5, 48])
+        assert "_00:00.grib" in files[0].url
+        assert "_05:00.grib" in files[1].url
+        assert "_48:00.grib" in files[2].url
+
+    def test_step_three_digits_above_99(self, mock_office):
+        """Steps 100..102 break out of two-digit padding -- MF's filename
+        uses minimum-2-but-not-truncating format so 100 stays "100".
+        Step 100 is a thin step (not a multiple of 3) so we declare
+        thin_params to keep it in the file list."""
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t"], thin_params=["10u"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [100, 102])
+        assert "_100:00.grib" in files[0].url
+        assert "_102:00.grib" in files[1].url
+
+    def test_one_file_per_step(self, mock_office):
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t"], thin_params=["10u"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 49, 51])
+        assert len(files) == 3
+
+    def test_full_step_expected_params(self, mock_office):
+        """Steps 0..48 and every-3rd-step after that carry the full param
+        set; the RemoteFile declares them so the ingester filter passes
+        them through."""
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t", "lcc", "crr"],
+            thin_params=["10u", "10v"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 48, 51])
+        for f in files:
+            assert f.expected_params == frozenset({"2t", "lcc", "crr"})
+
+    def test_thin_step_expected_params(self, mock_office):
+        """Steps 49, 50, 52, 53, ... are MF's thin shape: only ``10u``,
+        ``10v``, ``prmsl`` are present in the file. The RemoteFile
+        declares just the subset of thin_params we care about (typically
+        wind only) so the ingester filter drops the rest."""
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t", "lcc", "crr"],
+            thin_params=["10u", "10v"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [49, 50, 52, 53])
+        for f in files:
+            assert f.expected_params == frozenset({"10u", "10v"})
+
+    def test_member_type_stamped(self, mock_office):
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t"],
+        )
+        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 49, 51])
+        assert all(f.member_type == "pf" for f in files)
+
+    def test_source_params_union(self, mock_office):
+        """``Source.params`` -- the flat union the reader uses for
+        native_params(model) -- is full ∪ thin."""
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t", "lcc"],
+            thin_params=["10u", "10v"],
+        )
+        assert sorted(source.params) == ["10u", "10v", "2t", "lcc"]
+
+    def test_stored_member_types_passthrough(self, mock_office):
+        source = MeteoFrancePEArpegeSource(
+            office=mock_office(),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=["2t"],
+        )
+        assert source.stored_member_types == ["pf"]
+
+
+def _read_messages(grib_path):
+    """Yield (shortName, member) for each message in a GRIB file -- the
+    surface we assert against when verifying the walker's output."""
+    with open(grib_path, "rb") as f:
+        while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
+            try:
+                param = eccodes.codes_get(msgid, "shortName")
+                try:
+                    member = eccodes.codes_get(msgid, "number")
+                except eccodes.KeyValueNotFoundError:
+                    member = 0
+                yield param, member
+            finally:
+                eccodes.codes_release(msgid)
+
+
+def _range_handler(
+    file_bytes,
+    *,
+    force_status=None,
+    omit_content_range=False,
+    corrupt_at=None,
+    fail_after_n_calls=None,
+):
+    """httpx MockTransport handler that serves byte ranges from
+    ``file_bytes`` with optional pathology injection. Each test picks
+    the failure mode it wants.
+
+    Args:
+        force_status: if set, always return this status code instead of 206
+        omit_content_range: return 206 but no Content-Range header
+        corrupt_at: dict[int, bytes] -- if request start offset is a key,
+            return these bytes instead of the real slice (used to inject
+            non-GRIB-magic at offset 0 for the lost-sync test)
+        fail_after_n_calls: raise httpx.ConnectError after this many
+            successful calls (used for mid-walk failure test)
+    """
+    import re
+    call_count = [0]
+
+    def handler(request):
+        call_count[0] += 1
+        if fail_after_n_calls is not None and call_count[0] > fail_after_n_calls:
+            raise httpx.ConnectError("simulated mid-walk failure")
+        rng = request.headers.get("Range", "")
+        m = re.match(r"bytes=(\d+)-(\d+)", rng)
+        if not m:
+            return httpx.Response(200, content=file_bytes)
+        start, end = int(m.group(1)), int(m.group(2))
+        end = min(end, len(file_bytes) - 1)
+        sliced = file_bytes[start:end + 1]
+        if corrupt_at is not None and start in corrupt_at:
+            sliced = corrupt_at[start]
+            end = start + len(sliced) - 1
+        status = force_status if force_status is not None else 206
+        headers = {}
+        if status == 206 and not omit_content_range:
+            headers["Content-Range"] = f"bytes {start}-{end}/{len(file_bytes)}"
+        return httpx.Response(status, content=sliced, headers=headers)
+
+    return handler
+
+
+class TestMeteoFrancePEArpegeSourceDownload:
+    """The byterange walker: sequential range GETs over the remote .grib
+    file, parsing each message's section-0 length + section-4 metadata
+    via the truncation trick, fetching only the messages whose
+    (shortName, number) match the per-file expected_params and have
+    member > 0 (the control comes via the deterministic config). Tests
+    use ef_000.grib2 as a stand-in PE bundle: members 0..3 × params
+    2t, 2d -- so we can exercise member-0 exclusion and per-param
+    filtering against a known message set."""
+
+    EF_FIXTURE_BYTES = (FIXTURES / "ef_000.grib2").read_bytes()
+
+    def _make_source(self, mock_office, handler, *, full_params=("2t",)):
+        return MeteoFrancePEArpegeSource(
+            office=mock_office(handler=handler),
+            endpoint="arpege", subgroup="eurat01", member_type="pf",
+            full_params=list(full_params),
+        )
+
+    def _file_and_target(self, source, tmp_path):
+        file = source.files_for_run(datetime(2026, 5, 18, 0), [0])[0]
+        return file, tmp_path / file.relative_path
+
+    def test_extracts_only_wanted_param_and_members_above_zero(self, tmp_path, mock_office):
+        """ef_000 has 2t and 2d × members 0..3 (8 messages). Asking
+        for {2t} should produce 3 messages: 2t × members 1, 2, 3.
+        Member 0 (the control) is dropped because PE_ARPEGE doesn't
+        store it; the deterministic config covers that role."""
+        source = self._make_source(
+            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
+            full_params=["2t"],
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        source.download(file, target)
+
+        messages = list(_read_messages(target))
+        assert sorted(messages) == [("2t", 1), ("2t", 2), ("2t", 3)]
+
+    def test_multiple_wanted_params_each_excludes_member_0(self, tmp_path, mock_office):
+        """Asking for {2t, 2d} extracts both params, each across
+        members 1, 2, 3 -- the member-0 exclusion applies per-message
+        regardless of which param it is."""
+        source = self._make_source(
+            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
+            full_params=["2t", "2d"],
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        source.download(file, target)
+
+        messages = list(_read_messages(target))
+        assert sorted(messages) == [
+            ("2d", 1), ("2d", 2), ("2d", 3),
+            ("2t", 1), ("2t", 2), ("2t", 3),
+        ]
+
+    def test_no_wanted_params_yields_empty_target(self, tmp_path, mock_office):
+        """If expected_params doesn't intersect any param in the file,
+        the walker still completes (no messages match the filter) and
+        produces an empty target file. Atomicity is preserved: tmp ->
+        target rename happens once the walk finishes cleanly."""
+        source = self._make_source(
+            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
+            full_params=["nonexistent"],
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        source.download(file, target)
+
+        assert target.exists()
+        assert target.stat().st_size == 0
+
+    def test_200_ok_raises_without_buffering_body(self, tmp_path, mock_office):
+        """If the backend ignores the Range header and returns 200 with
+        the full body, the walker must raise immediately on status
+        check -- BEFORE reading the body -- so we don't OOM on a
+        multi-GB file. Implementation uses http.stream() to inspect
+        status/headers ahead of body read; this test pins that contract."""
+        source = self._make_source(
+            mock_office,
+            _range_handler(self.EF_FIXTURE_BYTES, force_status=200),
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        with pytest.raises(ValueError, match="206"):
+            source.download(file, target)
+        assert not target.exists()
+        assert list(target.parent.glob("*.tmp")) == []
+
+    def test_missing_content_range_raises(self, tmp_path, mock_office):
+        """A 206 response without a Content-Range header is malformed:
+        we need that header to know the file's total size and bound
+        the walk."""
+        source = self._make_source(
+            mock_office,
+            _range_handler(self.EF_FIXTURE_BYTES, omit_content_range=True),
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        with pytest.raises(ValueError, match="Content-Range"):
+            source.download(file, target)
+        assert not target.exists()
+        assert list(target.parent.glob("*.tmp")) == []
+
+    def test_lost_grib_sync_raises(self, tmp_path, mock_office):
+        """If the first range GET doesn't start with GRIB magic, the
+        walker has lost sync (corrupt/wrong file) and raises rather
+        than hopelessly advancing through random bytes."""
+        source = self._make_source(
+            mock_office,
+            _range_handler(
+                self.EF_FIXTURE_BYTES,
+                corrupt_at={0: b"NOPE" + b"\x00" * 252},
+            ),
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        with pytest.raises(ValueError, match="Lost GRIB sync"):
+            source.download(file, target)
+        assert not target.exists()
+        assert list(target.parent.glob("*.tmp")) == []
+
+    def test_mid_walk_failure_cleans_tmp(self, tmp_path, mock_office):
+        """A failure mid-walk (after some messages have been written
+        to .tmp) must leave the target absent and no .tmp file behind
+        -- the atomic-write contract."""
+        source = self._make_source(
+            mock_office,
+            _range_handler(self.EF_FIXTURE_BYTES, fail_after_n_calls=3),
+            full_params=["2t", "2d"],
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        with pytest.raises(httpx.ConnectError):
+            source.download(file, target)
+        assert not target.exists()
+        assert list(target.parent.glob("*.tmp")) == []
+
+    def test_successful_walk_leaves_no_tmp(self, tmp_path, mock_office):
+        """The happy-path counterpart to the cleanup test: a successful
+        download leaves target on disk and no tmp file alongside."""
+        source = self._make_source(
+            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
+        )
+        file, target = self._file_and_target(source, tmp_path)
+        source.download(file, target)
+        assert target.exists()
+        assert list(target.parent.glob("*.tmp")) == []
 
 
 # -- Per-file expected_params --

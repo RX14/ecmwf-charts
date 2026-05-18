@@ -29,10 +29,10 @@ def test_dwd_office_lists_all_icon_products_by_name():
     ]
 
 
-def test_meteofrance_office_lists_two_products_by_name():
+def test_meteofrance_office_lists_three_products_by_name():
     from ecmwf_charts.meteofrance import MeteoFranceOffice
     names = sorted(p.name for p in MeteoFranceOffice.products)
-    assert names == ["arome-france", "arpege-eurat01"]
+    assert names == ["arome-france", "arpege-eurat01", "pe-arpege-eurat01"]
 
 
 def test_meteofrance_office_handles_arpege_eurat01_model():
@@ -43,6 +43,20 @@ def test_meteofrance_office_handles_arpege_eurat01_model():
     # ARPEGE-EURAT01 config declares the surface-package native set.
     assert {"2t", "2r", "10u", "10v", "crr", "lsrr", "csfwe", "lsfwe",
             "lcc", "mcc", "hcc"}.issubset(set(src.params))
+
+
+def test_meteofrance_office_serves_arpege_eurat01_with_pf_member_type():
+    """PE_ARPEGE_EURAT01 contributes pf data under the shared
+    ``arpege-eurat01`` model. Both configs sit under one model name so
+    the chart shows a single ARPEGE-EU trace that bundles fc (from the
+    deterministic config) and pf (from PE) -- AIFS/IFS pattern."""
+    from ecmwf_charts.meteofrance import MeteoFranceOffice
+    member_types = sorted({
+        mt for p in MeteoFranceOffice.products
+        if p.model == "arpege-eurat01"
+        for mt in p.source.stored_member_types
+    })
+    assert member_types == ["fc", "pf"]
 
 
 def test_offices_module_aggregates_all_three():
