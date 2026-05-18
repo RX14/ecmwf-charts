@@ -1188,17 +1188,17 @@ class TestDWDV1SourcePathToRemoteFile:
         assert match.file.member == 20
 
 
-# -- MeteoFranceDataGouvSource --
+# -- MeteoFranceAromeSource --
 
-from ecmwf_charts.meteofrance import MeteoFranceDataGouvSource
+from ecmwf_charts.meteofrance import MeteoFranceAromeSource
 
 
-class TestMeteoFranceDataGouvSourceUrls:
+class TestMeteoFranceAromeSourceUrls:
     """Météo-France data.gouv.fr bulk-download URL scheme: ISO timestamps with
     Z suffix, double-underscore separators, fixed-width step in HH form."""
 
     def test_url_pattern(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"]},
@@ -1211,7 +1211,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         )
 
     def test_step_zero_padded_to_two_digits(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"]},
@@ -1222,7 +1222,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         assert "__51H__" in files[2].url
 
     def test_one_file_per_package_per_step(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"], "SP2": ["sp"]},
@@ -1232,7 +1232,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         assert len(files) == 4
 
     def test_publication_order_step_first_package_second(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"], "SP2": ["sp"]},
@@ -1248,7 +1248,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         ]
 
     def test_relative_path_includes_package(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"], "SP2": ["sp"]},
@@ -1258,7 +1258,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         assert paths == ["fc_SP1_003.grib2", "fc_SP2_003.grib2"]
 
     def test_member_type_stamped(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"]},
@@ -1267,7 +1267,7 @@ class TestMeteoFranceDataGouvSourceUrls:
         assert all(f.member_type == "fc" for f in files)
 
     def test_stored_member_types_passthrough(self, mock_office):
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"]},
@@ -1275,13 +1275,13 @@ class TestMeteoFranceDataGouvSourceUrls:
         assert source.stored_member_types == ["fc"]
 
 
-class TestMeteoFranceDataGouvSourceDownload:
+class TestMeteoFranceAromeSourceDownload:
     """End-to-end download via _fetch_plain: atomic write, tmp cleanup."""
 
     def test_download_writes_target(self, tmp_path, mock_office):
         content = b"GRIB...fake..."
         office = mock_office(handler=lambda r: httpx.Response(200, content=content))
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=office,
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"]},
@@ -1294,7 +1294,7 @@ class TestMeteoFranceDataGouvSourceDownload:
 
     def test_tmp_cleaned_on_error(self, tmp_path, mock_office):
         office = mock_office(handler=lambda r: httpx.Response(500))
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=office,
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["2t"]},
@@ -1343,7 +1343,7 @@ class TestRemoteFileExpectedParams:
         cloud / pressure; HP1 is pressure levels). The per-file
         expected_params must reflect that subset -- declaring the union
         triggers spurious mismatch warnings on every ingest."""
-        source = MeteoFranceDataGouvSource(
+        source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={

@@ -1,10 +1,12 @@
-"""Météo-France open data Source — MeteoFranceDataGouvSource for AROME-France
-served via data.gouv.fr's bulk-package scheme.
+"""Météo-France open data Sources — one Source class per product.
 
-A "package" (e.g. SP1, SP2) bundles many params at one step into a single
-GRIB file. Filtering to the params we actually ingest happens at conversion
-time via the ingester's expected_params defense; the download itself is a
-single unfiltered streaming GET per package.
+``MeteoFranceAromeSource`` covers AROME-France: per-step bulk-package
+GRIBs served from data.gouv.fr.
+
+A "package" (e.g. SP1, SP2) bundles many params at one step into a
+single GRIB file. Filtering to the params we ingest happens at
+conversion time via the ingester's expected_params defense; the
+download itself is a single unfiltered streaming GET per package.
 """
 
 from datetime import datetime
@@ -32,7 +34,7 @@ _AROME_FRANCE_PACKAGES = {
 }
 
 
-class MeteoFranceDataGouvSource:
+class MeteoFranceAromeSource:
     """Météo-France open data via data.gouv.fr — bulk GRIB per (step, package).
 
     A "package" (e.g. SP1, SP2) bundles its declared subset of the model's
@@ -115,7 +117,7 @@ AROME_FRANCE = ProductConfig(
     initial_detect_interval_seconds=60,
     detect_interval_seconds=300,
     chase_file_timeout_seconds=300,
-    source=MeteoFranceDataGouvSource(
+    source=MeteoFranceAromeSource(
         office=MeteoFranceOffice,
         endpoint="arome", subgroup="001", member_type="fc",
     ),

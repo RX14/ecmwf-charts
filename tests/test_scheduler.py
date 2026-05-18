@@ -463,7 +463,7 @@ class TestNativeParams:
         assert native_params("icon-d2") == {"2t", "2d", "10u", "10v", "tp", "tcc"}
 
     def test_arome_france_returns_native_set(self):
-        """AROME's MeteoFranceDataGouvSource declares the 14 params from SP1+SP2."""
+        """AROME's MeteoFranceAromeSource declares the 14 params from SP1+SP2."""
         from ecmwf_charts.offices import native_params
         ps = native_params("arome-france")
         assert "2t" in ps and "2r" in ps and "sp" in ps and "CAPE_INS" in ps

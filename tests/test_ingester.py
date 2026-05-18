@@ -749,12 +749,12 @@ class TestIngester:
         assert "analysis" in str(analysis_forecasts[0].file_path)
 
     def test_ingests_with_real_meteofrance_source(self, store, ingester, mock_office):
-        """Ingester must handle a real MeteoFranceDataGouvSource through the
+        """Ingester must handle a real MeteoFranceAromeSource through the
         full convert pipeline — exercises the source protocol contract that
         `.params` exists for downstream filtering."""
-        from ecmwf_charts.meteofrance import MeteoFranceDataGouvSource
+        from ecmwf_charts.meteofrance import MeteoFranceAromeSource
 
-        real_source = MeteoFranceDataGouvSource(
+        real_source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
             packages={"SP1": ["sp", "CAPE_INS"]},
