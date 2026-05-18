@@ -68,10 +68,10 @@ def _random_overlap_tcc(values: dict[str, list[float | None]]) -> list[float | N
     return out
 
 
-def _sum_tp(values: dict[str, list[float | None]]) -> list[float | None]:
+def _sum_tp_arome(values: dict[str, list[float | None]]) -> list[float | None]:
     """Total precipitation = rain + snow + graupel (all mm), elementwise.
-    Definitional sum for AROME, which publishes the components separately
-    instead of a combined tp field."""
+    Definitional sum for AROME, which publishes precipitation by
+    hydrometeor type (rain/snow/graupel)."""
     rain = values["tirf"]
     snow = values["tsnowp"]
     graupel = values["tgrp"]
@@ -84,11 +84,45 @@ def _sum_tp(values: dict[str, list[float | None]]) -> list[float | None]:
     return out
 
 
-RECIPES: dict[str, Recipe] = {
-    "2d":  Recipe(deps=["2t", "2r"],                compute=_bolton_2d),
-    "tcc": Recipe(deps=["lcc", "mcc", "hcc"],       compute=_random_overlap_tcc),
-    "tp":  Recipe(deps=["tirf", "tsnowp", "tgrp"],  compute=_sum_tp),
+def _sum_tp_arpege(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Total precipitation for ARPEGE-family models, which partition
+    differently: by source-process and hydrometeor (convective/large-scale
+    × rain/snow). Sum of the 2x2 split equals total accumulated precip."""
+    crr = values["crr"]
+    lsrr = values["lsrr"]
+    csfwe = values["csfwe"]
+    lsfwe = values["lsfwe"]
+    out: list[float | None] = []
+    for cr, lr, cs, ls in zip(crr, lsrr, csfwe, lsfwe):
+        if cr is None or lr is None or cs is None or ls is None:
+            out.append(None)
+            continue
+        out.append(cr + lr + cs + ls)
+    return out
+
+
+# Recipes keyed by output param. Multiple variants share one output
+# when different models partition the same physical quantity differently
+# (e.g. AROME splits precip by hydrometeor, ARPEGE by source-process).
+# ``_match_recipe`` picks the first variant whose deps are all native to
+# a given model, so adding a third model's variant is a pure append.
+RECIPES: dict[str, list[Recipe]] = {
+    "2d":  [Recipe(deps=["2t", "2r"],                          compute=_bolton_2d)],
+    "tcc": [Recipe(deps=["lcc", "mcc", "hcc"],                 compute=_random_overlap_tcc)],
+    "tp":  [
+        Recipe(deps=["tirf", "tsnowp", "tgrp"],                compute=_sum_tp_arome),
+        Recipe(deps=["crr", "lsrr", "csfwe", "lsfwe"],         compute=_sum_tp_arpege),
+    ],
 }
+
+
+def _match_recipe(output_param: str, natives: set[str]) -> Recipe | None:
+    """Return the first recipe for ``output_param`` whose deps are
+    a subset of the given natives, or None if no variant matches."""
+    for recipe in RECIPES.get(output_param, ()):
+        if set(recipe.deps).issubset(natives):
+            return recipe
+    return None
 
 
 def servable_params(model: str) -> set[str]:
@@ -100,8 +134,8 @@ def servable_params(model: str) -> set[str]:
     Raises like ``native_params`` if no office handles the model."""
     natives = native_params(model)
     derivable = {
-        p for p, recipe in RECIPES.items()
-        if set(recipe.deps).issubset(natives)
+        p for p in RECIPES
+        if _match_recipe(p, natives) is not None
     }
     return natives | derivable
 
@@ -135,24 +169,27 @@ async def derived_stream(
     Reader instance) keeps the dependency a one-way edge from derivation
     to reader's data classes, and lets tests pass a stub stream directly.
     """
-    # Per-run routing: (direct_set, derived_set). Computed per run because
-    # native_params differs across models (AROME 2d is derived, AIFS 2d is
-    # direct), so the same request resolves differently per run.
-    routing: dict[str, tuple[set[str], set[str]]] = {}
+    # Per-run routing: (direct_set, {derived_param: chosen_recipe}).
+    # Computed per run because native_params differs across models (AROME
+    # 2d is derived, AIFS 2d is direct), so the same request resolves
+    # differently per run -- and within derived params the chosen recipe
+    # variant depends on which dep set the model's natives match.
+    routing: dict[str, tuple[set[str], dict[str, Recipe]]] = {}
     inner_fetch: set[str] = set()
     for run in runs:
         natives = native_params(run.model)
         direct = {p for p in params if p in natives}
-        derived = {
-            p for p in params
-            if p not in natives
-            and p in RECIPES
-            and set(RECIPES[p].deps).issubset(natives)
-        }
-        routing[run.id] = (direct, derived)
+        derived_recipes: dict[str, Recipe] = {}
+        for p in params:
+            if p in natives:
+                continue
+            recipe = _match_recipe(p, natives)
+            if recipe is not None:
+                derived_recipes[p] = recipe
+        routing[run.id] = (direct, derived_recipes)
         inner_fetch |= direct
-        for p in derived:
-            inner_fetch |= set(RECIPES[p].deps)
+        for recipe in derived_recipes.values():
+            inner_fetch |= set(recipe.deps)
 
     inner = await inner_stream(
         sorted(inner_fetch), lat, lon, runs,
@@ -163,8 +200,8 @@ async def derived_stream(
     # filtered to what each run can actually serve (direct or derived).
     new_expected: dict[str, RunExpected] = {}
     for run_id, re in inner.expected.items():
-        direct, derived = routing.get(run_id, (set(), set()))
-        servable_here = sorted(direct | derived)
+        direct, derived_recipes = routing.get(run_id, (set(), {}))
+        servable_here = sorted(direct | derived_recipes.keys())
         new_expected[run_id] = RunExpected(
             model=re.model,
             init_time=re.init_time,
@@ -184,17 +221,16 @@ async def derived_stream(
         buf: dict[tuple[str, str, str], dict[str, list]] = {}
         async for sr in inner.points:
             key = (sr.run_id, sr.valid_time, sr.member_type)
-            direct, derived = routing.get(sr.run_id, (set(), set()))
+            direct, derived_recipes = routing.get(sr.run_id, (set(), {}))
 
             if sr.param in direct:
                 yield sr
 
             buf.setdefault(key, {})[sr.param] = sr.values
 
-            for derived_p in derived:
+            for derived_p, recipe in derived_recipes.items():
                 if derived_p in buf[key]:
                     continue  # already emitted at this key
-                recipe = RECIPES[derived_p]
                 if all(d in buf[key] for d in recipe.deps):
                     dep_values = {d: buf[key][d] for d in recipe.deps}
                     derived_values = recipe.compute(dep_values)

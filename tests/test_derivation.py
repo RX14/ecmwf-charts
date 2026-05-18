@@ -25,7 +25,7 @@ class TestBolton2d:
     """Td = 243.5γ / (17.67 − γ), γ = ln(RH/100) + 17.67·T/(T+243.5)."""
 
     def _compute(self, t, rh):
-        recipe = RECIPES["2d"]
+        recipe = RECIPES["2d"][0]
         result = recipe.compute({"2t": [t], "2r": [rh]})
         return result[0]
 
@@ -60,7 +60,7 @@ class TestBolton2d:
     def test_per_member_array_handled(self):
         """compute operates elementwise over the per-member arrays at one
         (vt, mt) point."""
-        result = RECIPES["2d"].compute({
+        result = RECIPES["2d"][0].compute({
             "2t": [20.0, 10.0, None],
             "2r": [50.0, 80.0, 60.0],
         })
@@ -74,7 +74,7 @@ class TestRandomOverlapTcc:
     """TCC = 1 − (1−L)(1−M)(1−H), values in % (0–100)."""
 
     def _compute(self, l, m, h):
-        result = RECIPES["tcc"].compute({"lcc": [l], "mcc": [m], "hcc": [h]})
+        result = RECIPES["tcc"][0].compute({"lcc": [l], "mcc": [m], "hcc": [h]})
         return result[0]
 
     def test_all_clear_means_zero(self):
@@ -97,10 +97,17 @@ class TestRandomOverlapTcc:
 # -- Sum (tp = tirf + tsnowp + tgrp) --
 
 class TestSumTp:
-    """tp = liquid + snow + graupel, all in mm. Definitional sum, exact."""
+    """tp = liquid + snow + graupel, all in mm. Definitional sum, exact.
+    AROME-flavoured variant -- ARPEGE-flavour gets its own class below."""
 
     def _compute(self, rain, snow, graupel):
-        result = RECIPES["tp"].compute(
+        # Pick the variant whose deps match AROME's component shape;
+        # robust to ordering changes in the recipe list.
+        recipe = next(
+            r for r in RECIPES["tp"]
+            if set(r.deps) == {"tirf", "tsnowp", "tgrp"}
+        )
+        result = recipe.compute(
             {"tirf": [rain], "tsnowp": [snow], "tgrp": [graupel]},
         )
         return result[0]
@@ -115,6 +122,51 @@ class TestSumTp:
         """If any component is None at a step, the total is unknown."""
         assert self._compute(None, 1.0, 0.5) is None
         assert self._compute(1.0, None, 0.5) is None
+
+
+class TestSumTpArpege:
+    """Météo-France ARPEGE products partition precipitation differently
+    from AROME — 4 components: convective vs large-scale, rain vs snow
+    (crr, lsrr, csfwe, lsfwe). Their sum is the same physical total
+    precipitation; the tp recipe set must include a variant matching
+    this dep shape so both AROME and ARPEGE-family models derive tp
+    consistently."""
+
+    def _recipe(self):
+        # The tp recipe set picks the variant whose deps match. Locate
+        # the ARPEGE-shape variant by exact dep set rather than index
+        # to keep the test robust to ordering changes.
+        candidates = [
+            r for r in RECIPES["tp"]
+            if set(r.deps) == {"crr", "lsrr", "csfwe", "lsfwe"}
+        ]
+        assert len(candidates) == 1, (
+            f"expected exactly one tp variant for ARPEGE components, "
+            f"got {candidates}"
+        )
+        return candidates[0]
+
+    def test_simple_sum_of_four(self):
+        out = self._recipe().compute({
+            "crr":   [1.0], "lsrr":  [2.0],
+            "csfwe": [0.5], "lsfwe": [0.3],
+        })
+        assert out == [3.8]
+
+    def test_zero_all_yields_zero(self):
+        out = self._recipe().compute({
+            "crr":   [0.0], "lsrr":  [0.0],
+            "csfwe": [0.0], "lsfwe": [0.0],
+        })
+        assert out == [0.0]
+
+    def test_propagates_none(self):
+        """If any component is None at a step, the total is unknown."""
+        out = self._recipe().compute({
+            "crr":   [None], "lsrr":  [1.0],
+            "csfwe": [0.5],  "lsfwe": [0.3],
+        })
+        assert out == [None]
 
 
 # -- servable_params helper --
