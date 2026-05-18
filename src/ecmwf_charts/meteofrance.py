@@ -469,7 +469,7 @@ ARPEGE_EURAT01 = ProductConfig(
     earliest_release_minutes={0: 160, 6: 213, 12: 142, 18: 214},
     initial_detect_interval_seconds=60,
     detect_interval_seconds=60,
-    chase_file_timeout_seconds=300,
+    chase_file_timeout_seconds=900,
     source=MeteoFranceArpegeSource(
         office=MeteoFranceOffice,
         endpoint="arpege", subgroup="01", member_type="fc",
