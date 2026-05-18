@@ -228,9 +228,9 @@ AROME_FRANCE = ProductConfig(
 # Deterministic ARPEGE 0.1° EURAT01: all 4 cycles publish 0..102h
 # hourly via 9 step-range packages. Lowest first-file time observed
 # per cycle, minus 10 min for margin.
-ARPEGE = ProductConfig(
-    name="arpege",
-    model="arpege",
+ARPEGE_EURAT01 = ProductConfig(
+    name="arpege-eurat01",
+    model="arpege-eurat01",
     steps=list(range(0, 103)),
     run_hours=[0, 6, 12, 18],
     earliest_release_minutes={0: 160, 6: 213, 12: 142, 18: 214},
@@ -247,4 +247,4 @@ ARPEGE = ProductConfig(
     analysis_steps=[0, 1, 2, 3, 4, 5],
 )
 
-MeteoFranceOffice.products = [AROME_FRANCE, ARPEGE]
+MeteoFranceOffice.products = [AROME_FRANCE, ARPEGE_EURAT01]

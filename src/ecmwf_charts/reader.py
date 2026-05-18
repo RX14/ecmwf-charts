@@ -110,7 +110,7 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "icon-eu":      "dwd_icon_eu",
     "icon-eu-eps":  "ae487d28fe2e11e4af85e50a2a56a360",
     "arome-france": "meteofrance_eurw1s100",
-    "arpege":       "arpege_eurat01",
+    "arpege-eurat01": "arpege_eurat01",
 }
 
 

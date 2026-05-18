@@ -32,15 +32,15 @@ def test_dwd_office_lists_all_icon_products_by_name():
 def test_meteofrance_office_lists_two_products_by_name():
     from ecmwf_charts.meteofrance import MeteoFranceOffice
     names = sorted(p.name for p in MeteoFranceOffice.products)
-    assert names == ["arome-france", "arpege"]
+    assert names == ["arome-france", "arpege-eurat01"]
 
 
-def test_meteofrance_office_handles_arpege_model():
+def test_meteofrance_office_handles_arpege_eurat01_model():
     from ecmwf_charts.meteofrance import MeteoFranceOffice
-    assert MeteoFranceOffice.handles("arpege")
-    src = MeteoFranceOffice.source_for_model("arpege")
+    assert MeteoFranceOffice.handles("arpege-eurat01")
+    src = MeteoFranceOffice.source_for_model("arpege-eurat01")
     assert src is not None
-    # ARPEGE config declares the surface-package native set.
+    # ARPEGE-EURAT01 config declares the surface-package native set.
     assert {"2t", "2r", "10u", "10v", "crr", "lsrr", "csfwe", "lsfwe",
             "lcc", "mcc", "hcc"}.issubset(set(src.params))
 
