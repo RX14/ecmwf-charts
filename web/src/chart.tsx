@@ -1107,16 +1107,21 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Rec
   const uData = allData[uKey], vData = allData[vKey]
   if (!uData || !vData) return
 
-  const pfU = uData.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
-  const pfV = vData.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
-  if (pfU.length < 2) return
+  // All non-anchor traces contribute to the rose — including the
+  // deterministic ``cf``/``fc`` trace. Early in a run when only the
+  // control member has landed, the rose shows one direction at full
+  // intensity; as ensemble members arrive sectors fill in. This
+  // degrades gracefully rather than blanking out below the chart.
+  const wantedU = uData.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
+  const wantedV = vData.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
+  if (!wantedU.length) return
 
   const byTime = new Map<number, { u: number; v: number }[]>()
 
   const vMap = new Map<string, Trace>()
-  for (const t of pfV) vMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
+  for (const t of wantedV) vMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
 
-  for (const ut of pfU) {
+  for (const ut of wantedU) {
     const vt = vMap.get(`${ut.run_id}:${ut.member_type}:${ut.member}`)
     if (!vt) continue
     const len = Math.min(ut.times.length, vt.times.length)
@@ -1134,6 +1139,10 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Rec
   if (!coordSys) return
   const rect = coordSys.getRect()
 
+  // Pin the canvas to the 50-px row reservation that ``stripHeights``
+  // accounts for. Without this it picks up the HTML canvas-default
+  // 150px and overlaps whatever strip sits below.
+  canvas.style.height = '50px'
   canvas.width = canvas.offsetWidth
   canvas.height = canvas.offsetHeight
   const ctx = canvas.getContext('2d')!
