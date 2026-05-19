@@ -10,7 +10,7 @@ L.Icon.Default.mergeOptions({ iconUrl: markerIcon, iconRetinaUrl: markerIcon2x, 
 import 'material-symbols/outlined.css'
 import { Dropdown } from './dropdown.js'
 import { Chart, DensityScale } from './chart.js'
-import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS } from './types.js'
+import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData } from './types.js'
 import type { WindUnit, PrecipMode } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
 
@@ -18,13 +18,10 @@ const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/a
 const DEFAULT_LAT = 52.515
 const DEFAULT_LON = 13.564
 
-const MULTI_PARAMS: Record<string, string[]> = {
-  meteogram: ['2t', '2d', '10u', '10v', 'tp', 'tcc'],
-  wind: ['10u', '10v'],
-}
-
-function paramsToFetch(key: string): string[] {
-  return MULTI_PARAMS[key] ?? [key]
+function paramsForKey(key: string): string[] {
+  const config = PARAMS.find(p => p.key === key)
+  if (!config) return [key]
+  return paramsToFetch(config)
 }
 
 function groupForLabel(label: string) {
@@ -303,7 +300,7 @@ function App() {
   function startStream(key: string, model: string, initTime: string) {
     const rids = runIdsForSelection(state.runs, model, initTime)
     if (!rids.length) return
-    const params = paramsToFetch(state.param)
+    const params = paramsForKey(state.param)
 
     const analysisRid = analysisRunId(state.runs, model)
 
@@ -431,7 +428,7 @@ function App() {
     return <div className="loading">Loading...</div>
   }
 
-  const primaryKey = paramsToFetch(state.param)[0]
+  const primaryKey = paramsForKey(state.param)[0]
   const primaryData = currentEntry?.data[primaryKey] ?? null
   const allData = currentEntry?.data ?? null
   const compareData = prevEntry?.data[primaryKey] ?? null
@@ -454,7 +451,7 @@ function App() {
       </nav>
 
       <header className="chart-header">
-        {paramConfig.chartType === 'wind' ? (
+        {hasWindData(paramConfig) ? (
           <select
             className="label-select"
             value={state.windUnit}
@@ -462,7 +459,7 @@ function App() {
           >
             {WIND_UNITS.map(u => <option key={u.key} value={u.key}>{u.label}</option>)}
           </select>
-        ) : paramConfig.chartType === 'precip' ? (
+        ) : paramConfig.centerpiece.kind === 'precip' ? (
           <select
             className="label-select"
             value={state.precipMode}
@@ -509,8 +506,8 @@ function App() {
       </main>
 
       <footer className="chart-footer">
-        {(paramConfig.chartType === 'meteogram' || paramConfig.chartType === 'precip' ||
-          (paramConfig.chartType === 'plume' && state.shading !== 'off')) ? (
+        {(paramConfig.centerpiece.kind === 'filled-plume' || paramConfig.centerpiece.kind === 'precip' ||
+          (paramConfig.centerpiece.kind === 'plume' && state.shading !== 'off')) ? (
           <DensityScale />
         ) : <span />}
         <div className="footer-center">
@@ -549,7 +546,7 @@ function App() {
         <select
           className="label-select"
           value={state.shading}
-          disabled={paramConfig.chartType === 'precip' || paramConfig.chartType === 'meteogram'}
+          disabled={paramConfig.centerpiece.kind === 'precip' || paramConfig.centerpiece.kind === 'filled-plume'}
           onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
         >
           <option value="off">Shading off</option>

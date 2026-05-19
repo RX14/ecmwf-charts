@@ -22,10 +22,26 @@ export interface ParamData {
   traces: Trace[]
 }
 
+// Chart composition: each tab is a centerpiece + an ordered list of
+// strips rendered below. The chart code dispatches on these tagged
+// unions rather than on a chartType enum, so new tabs are config-only.
+
+export type Centerpiece =
+  | { kind: 'filled-plume'; top: string; bot: string }   // t/Td meteogram-style
+  | { kind: 'plume'; param: string }                      // single-param ensemble plume
+  | { kind: 'precip'; param: string }                     // accumulated/rate variants
+
+export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind'
+
+export type Strip =
+  | { kind: 'scalar'; param: string; ramp: ScalarRamp }
+  | { kind: 'wind-rose'; u: string; v: string }
+
 export interface ParamConfig {
   key: string
   label: string
-  chartType: 'plume' | 'meteogram' | 'wind' | 'precip'
+  centerpiece: Centerpiece
+  strips: Strip[]
 }
 
 export interface ModelGroup {
@@ -65,10 +81,56 @@ export const MODEL_COLORS: Record<string, string> = {
 }
 
 export const PARAMS: ParamConfig[] = [
-  { key: 'meteogram', label: 'Meteogram', chartType: 'meteogram' },
-  { key: '2t', label: '2m Temperature', chartType: 'plume' },
-  { key: '2d', label: '2m Dewpoint', chartType: 'plume' },
-  { key: 'wind', label: '10m Wind', chartType: 'wind' },
-  { key: 'tp', label: 'Total Precipitation', chartType: 'precip' },
-  { key: 'tcc', label: 'Total Cloud Cover', chartType: 'plume' },
+  {
+    key: 'meteogram', label: 'Meteogram',
+    centerpiece: { kind: 'filled-plume', top: '2t', bot: '2d' },
+    strips: [
+      { kind: 'scalar', param: '10si', ramp: 'wind' },
+      { kind: 'scalar', param: 'tp',   ramp: 'precip' },
+      { kind: 'scalar', param: 'tcc',  ramp: 'cloud' },
+    ],
+  },
+  { key: '2t',  label: '2m Temperature', centerpiece: { kind: 'plume', param: '2t' },  strips: [] },
+  { key: '2d',  label: '2m Dewpoint',    centerpiece: { kind: 'plume', param: '2d' },  strips: [] },
+  {
+    key: 'wind', label: '10m Wind',
+    centerpiece: { kind: 'plume', param: '10si' },
+    strips: [{ kind: 'wind-rose', u: '10u', v: '10v' }],
+  },
+  { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp' }, strips: [] },
+  { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
 ]
+
+export function hasWindData(config: ParamConfig): boolean {
+  if (config.centerpiece.kind === 'plume' && isWindSpeedParam(config.centerpiece.param)) return true
+  return config.strips.some(s => s.kind === 'wind-rose' || (s.kind === 'scalar' && s.ramp === 'wind'))
+}
+
+function isWindSpeedParam(p: string): boolean {
+  // Surface ``10si`` and pressure-level ``ws@<L>hPa`` are the canonical
+  // wind-speed codes; both display in m/s and want the unit selector.
+  return p === '10si' || /^ws@\d+hPa$/.test(p)
+}
+
+export function paramsToFetch(config: ParamConfig): string[] {
+  const params = new Set<string>()
+  switch (config.centerpiece.kind) {
+    case 'filled-plume':
+      params.add(config.centerpiece.top)
+      params.add(config.centerpiece.bot)
+      break
+    case 'plume':
+    case 'precip':
+      params.add(config.centerpiece.param)
+      break
+  }
+  for (const strip of config.strips) {
+    if (strip.kind === 'scalar') {
+      params.add(strip.param)
+    } else if (strip.kind === 'wind-rose') {
+      params.add(strip.u)
+      params.add(strip.v)
+    }
+  }
+  return [...params]
+}

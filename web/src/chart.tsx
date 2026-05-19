@@ -11,7 +11,7 @@ import SunCalc from 'suncalc3'
 use([LineChart, GridComponent, TooltipComponent, MarkAreaComponent, CanvasRenderer])
 
 type ECOption = ComposeOption<LineSeriesOption | GridComponentOption | TooltipComponentOption | MarkAreaComponentOption>
-import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode } from './types.js'
+import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode, Strip } from './types.js'
 import { WIND_UNITS } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
@@ -656,22 +656,23 @@ function renderContour(canvas: HTMLCanvasElement, chart: ECharts, data: ParamDat
   console.log(`Contour: ${(performance.now() - t0).toFixed(0)}ms (${nX} steps)`)
 }
 
-function buildMeteogramSeries(
+function buildFilledPlumeSeries(
   allData: Record<string, ParamData>,
   compareAllData: Record<string, ParamData> | null,
+  cp: { top: string; bot: string },
 ): LineSeriesOption[] {
   const datasets: ParamData[] = []
-  for (const key of ['2t', '2d']) {
+  for (const key of [cp.top, cp.bot]) {
     if (allData[key]) datasets.push(allData[key])
     if (compareAllData?.[key]) datasets.push(compareAllData[key])
   }
   return datasets.flatMap(d => invisibleSeries(d))
 }
 
-function renderMeteogram(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>) {
+function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>, topKey: string, botKey: string) {
   const t0 = performance.now()
-  const tempData = allData['2t']
-  const dewData = allData['2d']
+  const tempData = allData[topKey]
+  const dewData = allData[botKey]
   if (!tempData || !dewData) return
 
   // Match traces by (run_id, member_type, member)
@@ -1027,33 +1028,56 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
   console.log(`Precip: ${(performance.now() - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
 
-function deriveWindSpeed(allData: Record<string, ParamData>, windUnit: WindUnit): ParamData {
-  const uData = allData['10u'], vData = allData['10v']
+function applyWindUnit(data: ParamData, windUnit: WindUnit): ParamData {
+  // Wind-speed params (``10si``, ``ws@<L>hPa``) arrive from the backend
+  // in m/s; the chart's wind-unit selector picks a display unit, and
+  // this transform scales the values + relabels the unit string. No-op
+  // when the selected unit is m/s.
   const factor = WIND_UNITS.find(u => u.key === windUnit)?.factor ?? 1
-  if (!uData || !vData) return { param: 'wind_speed', unit: windUnit, lat: 0, lon: 0, traces: [] }
-
-  const vMap = new Map<string, Trace>()
-  for (const t of vData.traces) {
-    vMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
+  if (factor === 1 && data.unit === windUnit) return data
+  return {
+    ...data, unit: windUnit,
+    traces: data.traces.map(t => ({ ...t, values: t.values.map(v => v * factor) })),
   }
-
-  const traces: Trace[] = []
-  for (const ut of uData.traces) {
-    const vt = vMap.get(`${ut.run_id}:${ut.member_type}:${ut.member}`)
-    if (!vt) continue
-    const len = Math.min(ut.times.length, vt.times.length)
-    traces.push({
-      run_id: ut.run_id, model: ut.model, init_time: ut.init_time,
-      member_type: ut.member_type, member: ut.member,
-      times: ut.times.slice(0, len),
-      values: ut.values.slice(0, len).map((u, i) => Math.sqrt(u * u + vt.values[i] * vt.values[i]) * factor),
-    })
-  }
-  return { param: 'wind_speed', unit: windUnit, lat: uData.lat, lon: uData.lon, traces }
 }
 
-function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>) {
-  const uData = allData['10u'], vData = allData['10v']
+function renderStripCanvas(
+  strip: Strip,
+  canvas: HTMLCanvasElement,
+  chart: ECharts,
+  allData: Record<string, ParamData>,
+  windUnit: WindUnit,
+  xMin: number, xMax: number, dataLeft: number, dataW: number,
+) {
+  if (strip.kind === 'wind-rose') {
+    renderWindRoses(canvas, chart, allData, strip.u, strip.v)
+    return
+  }
+  // scalar strip — dispatch on the colour ramp; precip-ramp implies
+  // rate transform (mm accumulated → mm/h instantaneous).
+  const pd = allData[strip.param]
+  if (!pd) { canvas.width = 0; canvas.height = 0; return }
+  const scale = strip.ramp === 'precip' ? PRECIP_SCALE
+              : strip.ramp === 'cloud'  ? CLOUD_SCALE
+              :                           WIND_SCALE
+  const transform = strip.ramp === 'precip'
+    ? (t: Trace) => precipRate(t.values, t.times)
+    : strip.ramp === 'wind' && strip.param.match(/^(10si|ws@\d+hPa)$/)
+    ? (t: Trace) => {
+        const factor = WIND_UNITS.find(u => u.key === windUnit)?.factor ?? 1
+        return t.values.map(v => v * factor)
+      }
+    : (t: Trace) => t.values
+  const realTraces = pd.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
+                              .map(t => ({ ...t, values: transform(t) }))
+  const an = pd.traces.find(t => t.member_type === 'an')
+  const anTransformed = an ? { ...an, values: transform(an) } : undefined
+  renderMemberStrip(canvas, chart, realTraces, xMin, xMax, dataLeft, dataW,
+                    scale, strip.ramp === 'precip', anTransformed)
+}
+
+function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>, uKey: string, vKey: string) {
+  const uData = allData[uKey], vData = allData[vKey]
   if (!uData || !vData) return
 
   const pfU = uData.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
@@ -1160,9 +1184,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
   const containerRef = useRef<HTMLDivElement>(null)
   const densityRef = useRef<HTMLCanvasElement>(null)
   const roseRef = useRef<HTMLCanvasElement>(null)
-  const windStripRef = useRef<HTMLCanvasElement>(null)
-  const precipStripRef = useRef<HTMLCanvasElement>(null)
-  const cloudStripRef = useRef<HTMLCanvasElement>(null)
+  const stripRefs = useRef<(HTMLCanvasElement | null)[]>([])
   const chartRef = useRef<ECharts | null>(null)
   const [resizeKey, setResizeKey] = useState(0)
 
@@ -1183,18 +1205,22 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
   useEffect(() => {
     if (!chartRef.current || !data.traces.length) return
 
-    const isWind = config.chartType === 'wind'
-    const isMeteogram = config.chartType === 'meteogram'
-    const isPrecip = config.chartType === 'precip'
-    const isPlume = !isMeteogram && !isPrecip
+    const isFilledPlume = config.centerpiece.kind === 'filled-plume'
+    const isPrecip = config.centerpiece.kind === 'precip'
+    const isPlume = config.centerpiece.kind === 'plume'
+    const isWindSpeedPlume = config.centerpiece.kind === 'plume' && /^(10si|ws@\d+hPa)$/.test(config.centerpiece.param)
+    // Roses still render below the chart for tabs whose only strip is a
+    // wind-rose. Inline-rose-as-strip lands with the synoptic page.
+    const hasRoseStrip = config.strips.some(s => s.kind === 'wind-rose')
     const precipTransform = isPrecip
       ? precipMode === 'rate'
         ? (t: Trace) => precipRate(t.values, t.times)
         : (t: Trace) => t.values  // accumulated: raw values
       : undefined
 
-    // For wind chart, derive speed from u/v components
-    const chartData = isWind ? deriveWindSpeed(allData, windUnit) : data
+    // Wind-speed centerpiece applies the user's display-unit factor to
+    // the (m/s-native) values; everything else is pass-through.
+    const chartData = isWindSpeedPlume ? applyWindUnit(data, windUnit) : data
 
     // Compute x extent from all traces including anchors
     let xMin = Infinity, xMax = -Infinity
@@ -1210,14 +1236,14 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     }
     const nights = nightBands(xMin, xMax, chartData.lat, chartData.lon)
 
-    const series: LineSeriesOption[] = isMeteogram
-      ? buildMeteogramSeries(allData, compareAllData)
+    const series: LineSeriesOption[] = config.centerpiece.kind === 'filled-plume'
+      ? buildFilledPlumeSeries(allData, compareAllData, config.centerpiece)
       : isPrecip
       ? invisibleSeries(chartData, precipTransform)
       : buildPlumeSeries(chartData)
 
     // Invisible compare series for axis scaling when toggling
-    if (compareData && !isMeteogram) {
+    if (compareData && !isFilledPlume) {
       series.push(...invisibleSeries(compareData, precipTransform))
     }
 
@@ -1235,70 +1261,80 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         data: nights.map(([a, b]) => [{ xAxis: a }, { xAxis: b }]),
       }
       series.push({ type: 'line', data: [], markArea: nightMarkArea } as LineSeriesOption)
-      if (isMeteogram) {
-        series.push({ type: 'line', data: [], xAxisIndex: 1, yAxisIndex: 1, markArea: nightMarkArea } as LineSeriesOption)
-        series.push({ type: 'line', data: [], xAxisIndex: 2, yAxisIndex: 2, markArea: nightMarkArea } as LineSeriesOption)
-        series.push({ type: 'line', data: [], xAxisIndex: 3, yAxisIndex: 3, markArea: nightMarkArea } as LineSeriesOption)
+      // Night shading replicated into each strip grid.
+      if (isFilledPlume) {
+        for (let i = 0; i < config.strips.length; i++) {
+          series.push({ type: 'line', data: [], xAxisIndex: i + 1, yAxisIndex: i + 1, markArea: nightMarkArea } as LineSeriesOption)
+        }
       }
     }
 
-    // Meteogram multi-grid: compute strip heights from trace counts (max of current + compare)
-    let windStripH = 0, precipStripH = 0, cloudStripH = 0
-    if (isMeteogram) {
+    // Multi-grid layout: one grid per strip below the centerpiece.
+    // Strip heights scale with the trace count of the strip's source param.
+    // Wind-rose strips reserve a fixed ~50px row; the rose canvas paints
+    // absolute over that slot.
+    const stripHeights: number[] = []
+    if (isFilledPlume) {
       const stripH = (traces: Trace[]) => {
         const real = traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
         const fcN = real.filter(t => t.member_type === 'fc' || t.member_type === 'cf').length
         const ensN = real.filter(t => t.member_type !== 'fc' && t.member_type !== 'cf').length
         return (fcN ? 4 : 0) + ensN * (ensN < 25 ? 2 : 1)
       }
-      for (const src of [allData, compareAllData]) {
-        if (!src) continue
-        if (src['10u'] && src['10v']) {
-          windStripH = Math.max(windStripH, stripH(deriveWindSpeed(src, 'km/h').traces))
+      for (const strip of config.strips) {
+        if (strip.kind === 'wind-rose') {
+          stripHeights.push(50)
+          continue
         }
-        if (src['tp']) precipStripH = Math.max(precipStripH, stripH(src['tp'].traces))
-        if (src['tcc']) cloudStripH = Math.max(cloudStripH, stripH(src['tcc'].traces))
+        let h = 0
+        for (const src of [allData, compareAllData]) {
+          if (!src) continue
+          const t = src[strip.param]?.traces
+          if (t?.length) h = Math.max(h, stripH(t))
+        }
+        stripHeights.push(h)
       }
-      // Invisible series on strip grids for x-axis range + axisPointer snapping
-      for (const src of [allData, compareAllData]) {
-        if (!src) continue
-        if (src['10u'] && src['10v']) {
-          const ws = deriveWindSpeed(src, 'km/h')
-          series.push(...invisibleSeries(ws).map(s => ({ ...s, xAxisIndex: 1, yAxisIndex: 1, silent: false })))
+      // Invisible series on each strip grid for x-axis range + axisPointer snapping.
+      config.strips.forEach((strip, i) => {
+        if (strip.kind !== 'scalar') return
+        for (const src of [allData, compareAllData]) {
+          if (!src) continue
+          const pd = src[strip.param]
+          if (pd) {
+            series.push(...invisibleSeries(pd).map(s => ({ ...s, xAxisIndex: i + 1, yAxisIndex: i + 1, silent: false })))
+          }
         }
-        if (src['tp']) {
-          series.push(...invisibleSeries(src['tp']).map(s => ({ ...s, xAxisIndex: 2, yAxisIndex: 2, silent: false })))
-        }
-        if (src['tcc']) {
-          series.push(...invisibleSeries(src['tcc']).map(s => ({ ...s, xAxisIndex: 3, yAxisIndex: 3, silent: false })))
-        }
-      }
+      })
     }
+    const totalStripH = stripHeights.reduce((a, b) => a + b, 0)
     const setOptStart = performance.now()
     chartRef.current.setOption({
       animation: false,
       useUTC: false,
       backgroundColor: 'transparent',
-      grid: isMeteogram ? [
-        { left: 25, right: 20, top: 10, bottom: windStripH + precipStripH + cloudStripH + 30 },
-        { left: 25, right: 20, height: windStripH, bottom: precipStripH + cloudStripH + 30 },
-        { left: 25, right: 20, height: precipStripH, bottom: cloudStripH + 30 },
-        { left: 25, right: 20, height: cloudStripH, bottom: 30 },
+      grid: isFilledPlume ? [
+        { left: 25, right: 20, top: 10, bottom: totalStripH + 30 },
+        ...stripHeights.map((h, i) => ({
+          left: 25, right: 20, height: h,
+          bottom: stripHeights.slice(i + 1).reduce((a, b) => a + b, 0) + 30,
+        })),
       ] : { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
-      xAxis: isMeteogram ? [
+      xAxis: isFilledPlume ? [
         { type: 'time' as const, gridIndex: 0, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false } },
-        { type: 'time' as const, gridIndex: 1, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } },
-        { type: 'time' as const, gridIndex: 2, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } },
-        { type: 'time' as const, gridIndex: 3, splitLine: { show: false } },
+        ...stripHeights.map((_h, i) => {
+          const isLast = i === stripHeights.length - 1
+          return {
+            type: 'time' as const, gridIndex: i + 1, splitLine: { show: false },
+            ...(isLast ? {} : { axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } }),
+          }
+        }),
       ] : {
         type: 'time' as const,
         splitLine: { show: false },
       },
-      yAxis: isMeteogram ? [
+      yAxis: isFilledPlume ? [
         { type: 'value' as const, gridIndex: 0, name: chartData.unit, nameLocation: 'middle' as const, nameGap: 40, splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } } },
-        { type: 'value' as const, gridIndex: 1, show: false },
-        { type: 'value' as const, gridIndex: 2, show: false },
-        { type: 'value' as const, gridIndex: 3, show: false },
+        ...stripHeights.map((_h, i) => ({ type: 'value' as const, gridIndex: i + 1, show: false })),
       ] : {
         type: 'value' as const,
         name: isPrecip ? (precipMode === 'rate' ? 'mm/h' : 'mm') : chartData.unit,
@@ -1306,7 +1342,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         nameGap: 40,
         splitLine: { lineStyle: { color: (isPlume || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
       },
-      ...(isMeteogram ? { axisPointer: { link: [{ xAxisIndex: [0, 1, 2, 3] }] } } : {}),
+      ...(isFilledPlume ? { axisPointer: { link: [{ xAxisIndex: Array.from({ length: stripHeights.length + 1 }, (_, i) => i) }] } } : {}),
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'line' },
@@ -1331,11 +1367,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           const fmt = (s: { p10: number; p50: number; p90: number }, unit: string) =>
             `<b>${s.p50.toFixed(1)}</b> (${s.p10.toFixed(1)} – ${s.p90.toFixed(1)})${fmtUnit(unit)}`
 
-          if (isMeteogram) {
-            const tStats = ensembleStats(allData['2t'].traces, axisTime)
-            const dStats = allData['2d'] ? ensembleStats(allData['2d'].traces, axisTime) : null
-            const tUnit = allData['2t'].unit || ''
-            const dUnit = allData['2d']?.unit || ''
+          if (config.centerpiece.kind === 'filled-plume') {
+            const { top, bot } = config.centerpiece
+            const tStats = allData[top] ? ensembleStats(allData[top].traces, axisTime) : null
+            const dStats = allData[bot] ? ensembleStats(allData[bot].traces, axisTime) : null
+            const tUnit = allData[top]?.unit || ''
+            const dUnit = allData[bot]?.unit || ''
             const lines = [time]
             if (tStats) lines.push(`T&nbsp;&nbsp;${fmt(tStats, tUnit)}`)
             if (dStats) lines.push(`Td&nbsp;${fmt(dStats, dUnit)}`)
@@ -1357,15 +1394,15 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
 
     console.log(`setOption: ${(performance.now() - setOptStart).toFixed(0)}ms (${series.length} series)`)
 
-    // Render density overlay
+    // Centerpiece density overlay
     if (isPlume && densityRef.current && shading === 'kde') {
       renderDensity(densityRef.current, chartRef.current, chartData)
     } else if (isPlume && densityRef.current && shading === 'contour') {
       renderContour(densityRef.current, chartRef.current, chartData)
     } else if (isPlume && densityRef.current && shading === 'adaptive') {
       renderAdaptiveContour(densityRef.current, chartRef.current, chartData)
-    } else if (isMeteogram && densityRef.current) {
-      renderMeteogram(densityRef.current, chartRef.current, allData)
+    } else if (config.centerpiece.kind === 'filled-plume' && densityRef.current) {
+      renderFilledPlume(densityRef.current, chartRef.current, allData, config.centerpiece.top, config.centerpiece.bot)
     } else if (isPrecip && densityRef.current) {
       renderPrecip(densityRef.current, chartRef.current, chartData, precipMode)
     } else if (densityRef.current) {
@@ -1373,22 +1410,26 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
     }
 
-    // Render wind roses below chart
-    if (isWind && roseRef.current) {
-      renderWindRoses(roseRef.current, chartRef.current, allData)
+    // Wind roses below chart for tabs whose only strip is a wind-rose
+    // (the legacy ``wind`` tab). Inline-rose-in-strip-stack TODO.
+    if (hasRoseStrip && !isFilledPlume && roseRef.current) {
+      const rose = config.strips.find(s => s.kind === 'wind-rose') as { u: string; v: string }
+      renderWindRoses(roseRef.current, chartRef.current, allData, rose.u, rose.v)
     } else if (roseRef.current) {
       roseRef.current.width = 0; roseRef.current.height = 0
     }
 
-    // Render meteogram secondary strips (wind speed + precip) into grid 1 / grid 2
-    if (isMeteogram && chartRef.current) {
+    // Render strip canvases — each strip's canvas is absolutely
+    // positioned over its grid's y so it visually occupies the right
+    // band in the chart. Strip count is config-driven.
+    if (isFilledPlume && chartRef.current && config.centerpiece.kind === 'filled-plume') {
       const getGridRect = (idx: number) =>
         (chartRef.current as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', idx)?.coordinateSystem?.getRect()
 
-      const tempTraces = allData['2t']?.traces ?? []
-      if (tempTraces.length) {
+      const topTraces = allData[config.centerpiece.top]?.traces ?? []
+      if (topTraces.length) {
         let mXMin = Infinity, mXMax = -Infinity
-        for (const t of tempTraces) {
+        for (const t of topTraces) {
           for (const ms of t.times) {
             if (ms < mXMin) mXMin = ms
             if (ms > mXMax) mXMax = ms
@@ -1398,55 +1439,37 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         const mDataRight = Math.round(chartRef.current.convertToPixel('grid', [mXMax, 0])[0])
         const mDataW = mDataRight - mDataLeft
 
-        // Wind speed strip — positioned at grid 1
-        const windRect = getGridRect(1)
-        if (windStripRef.current && windRect && allData['10u'] && allData['10v']) {
-          windStripRef.current.style.top = `${windRect.y}px`
-          const windSpeed = deriveWindSpeed(allData, 'km/h')
-          const windAn = windSpeed.traces.find(t => t.member_type === 'an')
-          renderMemberStrip(windStripRef.current, chartRef.current,
-            windSpeed.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an'), mXMin, mXMax, mDataLeft, mDataW, WIND_SCALE, false, windAn)
-        }
-
-        // Precip strip — positioned at grid 2
-        const precipRect = getGridRect(2)
-        if (precipStripRef.current && precipRect && allData['tp']) {
-          precipStripRef.current.style.top = `${precipRect.y}px`
-          const tpTraces = allData['tp'].traces
-          const precipAn = tpTraces.find(t => t.member_type === 'an')
-          const precipAnRate = precipAn ? { ...precipAn, values: precipRate(precipAn.values, precipAn.times) } : undefined
-          const precipTraces = tpTraces
-            .filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
-            .map(t => ({ ...t, values: precipRate(t.values, t.times) }))
-          renderMemberStrip(precipStripRef.current, chartRef.current,
-            precipTraces, mXMin, mXMax, mDataLeft, mDataW, PRECIP_SCALE, true, precipAnRate)
-        }
-
-        // Cloud cover strip — positioned at grid 3
-        const cloudRect = getGridRect(3)
-        if (cloudStripRef.current && cloudRect && allData['tcc']) {
-          cloudStripRef.current.style.top = `${cloudRect.y}px`
-          const tccAn = allData['tcc'].traces.find(t => t.member_type === 'an')
-          renderMemberStrip(cloudStripRef.current, chartRef.current,
-            allData['tcc'].traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an'), mXMin, mXMax, mDataLeft, mDataW, CLOUD_SCALE, false, tccAn)
-        }
+        config.strips.forEach((strip, i) => {
+          const canvas = stripRefs.current[i]
+          const rect = getGridRect(i + 1)
+          if (!canvas || !rect) return
+          canvas.style.top = `${rect.y}px`
+          renderStripCanvas(strip, canvas, chartRef.current!, allData, windUnit,
+                            mXMin, mXMax, mDataLeft, mDataW)
+        })
       }
     } else {
-      if (windStripRef.current) { windStripRef.current.width = 0; windStripRef.current.height = 0 }
-      if (precipStripRef.current) { precipStripRef.current.width = 0; precipStripRef.current.height = 0 }
-      if (cloudStripRef.current) { cloudStripRef.current.width = 0; cloudStripRef.current.height = 0 }
+      for (const canvas of stripRefs.current) {
+        if (canvas) { canvas.width = 0; canvas.height = 0 }
+      }
     }
   }, [data, config, shading, windUnit, precipMode, compareData, allData, compareAllData, resizeKey])
 
-  const showRoses = config.chartType === 'wind'
+  // Wind roses BELOW the chart (legacy wind-tab layout) when the only
+  // strip is a rose. Inline-rose-in-strip-stack lands later.
+  const showRoses = config.strips.some(s => s.kind === 'wind-rose') && config.centerpiece.kind !== 'filled-plume'
 
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column' }}>
       <div style={{ flex: 1, minHeight: 0, position: 'relative' }}>
         <canvas ref={densityRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
-        <canvas ref={windStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
-        <canvas ref={precipStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
-        <canvas ref={cloudStripRef} style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }} />
+        {config.strips.map((_strip, i) => (
+          <canvas
+            key={i}
+            ref={el => { stripRefs.current[i] = el }}
+            style={{ position: 'absolute', left: 0, width: '100%', pointerEvents: 'none' }}
+          />
+        ))}
         <div ref={containerRef} style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }} />
       </div>
       {showRoses && (
