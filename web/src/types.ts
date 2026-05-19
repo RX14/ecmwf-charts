@@ -31,7 +31,7 @@ export type Centerpiece =
   | { kind: 'plume'; param: string }                      // single-param ensemble plume
   | { kind: 'precip'; param: string }                     // accumulated/rate variants
 
-export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind'
+export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind' | 'wind-pl' | 'moisture'
 
 export type Strip =
   | { kind: 'scalar'; param: string; ramp: ScalarRamp }
@@ -99,11 +99,26 @@ export const PARAMS: ParamConfig[] = [
   },
   { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
+  {
+    key: 'synoptic', label: '850 hPa',
+    centerpiece: { kind: 'filled-plume', top: 't@850hPa', bot: 'd@850hPa' },
+    strips: [
+      { kind: 'scalar', param: 'ws@850hPa', ramp: 'wind-pl' },
+      { kind: 'wind-rose', u: 'u@850hPa', v: 'v@850hPa' },
+      // Column moisture: tcwv is IFS-only; AIFS publishes tcw (vapour
+      // + condensate, ~percent looser). Strip alternatives across the
+      // two land in a follow-up; for now this shows for IFS only.
+      { kind: 'scalar', param: 'tcwv', ramp: 'moisture' },
+    ],
+  },
 ]
 
 export function hasWindData(config: ParamConfig): boolean {
-  if (config.centerpiece.kind === 'plume' && isWindSpeedParam(config.centerpiece.param)) return true
-  return config.strips.some(s => s.kind === 'wind-rose' || (s.kind === 'scalar' && s.ramp === 'wind'))
+  // The wind unit selector only changes the centerpiece's display
+  // unit. Strips have their own internal km/h scale and don't react
+  // to the selector — so a chart that only has wind in a strip
+  // shouldn't surface the selector at all.
+  return config.centerpiece.kind === 'plume' && isWindSpeedParam(config.centerpiece.param)
 }
 
 function isWindSpeedParam(p: string): boolean {

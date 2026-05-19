@@ -111,11 +111,37 @@ const PRECIP_SCALE: [number, number, number, number][] = [
   [100,  212, 212, 212],
 ]
 
+// Pressure-level wind (km/h). Calibrated for the 20-180 km/h range
+// that dominates 850 hPa weather, with headroom for 200+ km/h jet
+// streaks. Same colour family as the surface scale so it reads as
+// "wind" at a glance, just shifted toward higher magnitudes.
+const PL_WIND_SCALE: [number, number, number, number][] = [
+  [  0.0, 255, 255, 255],  // calm — white
+  [ 20.0, 200, 230, 255],  // 5.5 m/s — pale cyan
+  [ 40.0, 100, 200, 255],  // 11 m/s — cyan
+  [ 70.0,   0, 200, 100],  // 19 m/s — green
+  [110.0, 255, 200,   0],  // 31 m/s — yellow-orange
+  [160.0, 255, 100,   0],  // 44 m/s — orange-red
+  [220.0, 255,   0, 150],  // 61 m/s — magenta
+  [320.0, 150,  50, 220],  // 89 m/s — purple (rare jet)
+]
+
 // Cloud cover (%): clear=white, overcast=grey
 const CLOUD_SCALE: [number, number, number, number][] = [
   [  0, 255, 255, 255],
   [ 50, 210, 210, 210],
   [100, 120, 120, 120],
+]
+// Column water vapour (mm). Typical mid-latitude range 5-30; tropical
+// up to ~60. Same blue family as precip but calibrated for the
+// instantaneous-column-loading magnitudes, not rate-of-fall.
+const MOISTURE_SCALE: [number, number, number, number][] = [
+  [ 0,   255, 255, 255],
+  [10,   200, 230, 255],
+  [20,   100, 180, 255],
+  [30,    30, 130, 230],
+  [45,     0,  80, 180],
+  [60,     0,  40, 130],
 ]
 
 function scaleColor(value: number, scale: [number, number, number, number][]): [number, number, number, number] {
@@ -1046,27 +1072,28 @@ function renderStripCanvas(
   canvas: HTMLCanvasElement,
   chart: ECharts,
   allData: Record<string, ParamData>,
-  windUnit: WindUnit,
   xMin: number, xMax: number, dataLeft: number, dataW: number,
 ) {
   if (strip.kind === 'wind-rose') {
     renderWindRoses(canvas, chart, allData, strip.u, strip.v)
     return
   }
-  // scalar strip — dispatch on the colour ramp; precip-ramp implies
-  // rate transform (mm accumulated → mm/h instantaneous).
+  // scalar strip — dispatch on the colour ramp. Wind ramps convert
+  // m/s → km/h (the scale's native unit) regardless of the centerpiece's
+  // wind-unit selection: strip scales are display-internal and the
+  // selector only governs the main plume.
   const pd = allData[strip.param]
   if (!pd) { canvas.width = 0; canvas.height = 0; return }
-  const scale = strip.ramp === 'precip' ? PRECIP_SCALE
-              : strip.ramp === 'cloud'  ? CLOUD_SCALE
-              :                           WIND_SCALE
+  const scale = strip.ramp === 'precip'   ? PRECIP_SCALE
+              : strip.ramp === 'cloud'    ? CLOUD_SCALE
+              : strip.ramp === 'moisture' ? MOISTURE_SCALE
+              : strip.ramp === 'wind-pl'  ? PL_WIND_SCALE
+              :                             WIND_SCALE
+  const KMH_FACTOR = 3.6
   const transform = strip.ramp === 'precip'
     ? (t: Trace) => precipRate(t.values, t.times)
-    : strip.ramp === 'wind' && strip.param.match(/^(10si|ws@\d+hPa)$/)
-    ? (t: Trace) => {
-        const factor = WIND_UNITS.find(u => u.key === windUnit)?.factor ?? 1
-        return t.values.map(v => v * factor)
-      }
+    : (strip.ramp === 'wind' || strip.ramp === 'wind-pl')
+    ? (t: Trace) => t.values.map(v => v * KMH_FACTOR)
     : (t: Trace) => t.values
   const realTraces = pd.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
                               .map(t => ({ ...t, values: transform(t) }))
@@ -1444,7 +1471,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           const rect = getGridRect(i + 1)
           if (!canvas || !rect) return
           canvas.style.top = `${rect.y}px`
-          renderStripCanvas(strip, canvas, chartRef.current!, allData, windUnit,
+          renderStripCanvas(strip, canvas, chartRef.current!, allData,
                             mXMin, mXMax, mDataLeft, mDataW)
         })
       }
