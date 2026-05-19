@@ -55,6 +55,7 @@ def fake_source(side_effect=None, params=None):
 
     source = MagicMock()
     source.download.side_effect = side_effect or default_download
+    source.dedup_url.side_effect = lambda url: url
     source.params = params if params is not None else list(_AIFS_FIXTURE_PARAMS)
     return source
 
@@ -399,6 +400,7 @@ class TestParamVerification:
         run = make_run(store)
         # File declares 3 expected params, but cf_000 only has 2t + 2d.
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d", "nonexistent"]
         source.download.side_effect = lambda file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
         file = make_file(step=0, expected_params={"2t", "2d", "nonexistent"})
@@ -411,6 +413,7 @@ class TestParamVerification:
         run = make_run(store)
         # Default fake_source copies cf_000.grib2 which has 2t, 2d
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = lambda file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
         ingester.submit(make_job(run, step=0, source=source))
@@ -717,6 +720,7 @@ class TestIngester:
         run = make_run(store)
 
         fail_source = MagicMock()
+        fail_source.dedup_url.side_effect = lambda u: u
         fail_source.params = ["2t", "2d"]
         fail_source.download.side_effect = ConnectionError("down")
 
@@ -745,6 +749,7 @@ class TestIngester:
             shutil.copy(FIXTURES / "cf_000.grib2", target)
 
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = fail_then_succeed
 
@@ -767,6 +772,7 @@ class TestIngester:
             raise httpx.ConnectError("connection refused")
 
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = always_fail
 
@@ -789,6 +795,7 @@ class TestIngester:
             )
 
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = always_fail
 
@@ -813,6 +820,7 @@ class TestIngester:
             shutil.copy(FIXTURES / "cf_000.grib2", target)
 
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = fail_then_succeed
 
@@ -834,6 +842,7 @@ class TestIngester:
             raise httpx.ReadError("peer closed connection")
 
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = always_fail
 
@@ -935,6 +944,7 @@ class TestIngester:
             shutil.copy(FIXTURES / "cf_multistep_000H012H.grib2", target)
 
         source = MagicMock()
+        source.dedup_url.side_effect = lambda u: u
         source.params = list(_AIFS_FIXTURE_PARAMS)
         source.download.side_effect = deliver_multistep
 

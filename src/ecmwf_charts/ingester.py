@@ -332,7 +332,7 @@ class Ingester:
                 self._queue.task_done()
 
     def _download(self, job: DownloadJob) -> None:
-        if self.store.is_source_registered(job.file.url):
+        if self.store.is_source_registered(job.source.dedup_url(job.file.url)):
             log.debug("[%s] Already registered, skipping %s", job.run.model, job.file.relative_path)
             return
 
@@ -419,16 +419,16 @@ class Ingester:
                     shutil.copyfile(om_path, analysis_path)
                     analysis_step_files.append((param, analysis_path))
 
+            dedup = job.source.dedup_url(job.file.url)
             self.store.register_forecasts(
-                job.run, valid_time, mt,
-                job.file.url, step_files,
+                job.run, valid_time, mt, dedup, step_files,
             )
             if analysis_step_files:
                 if analysis_run is None:
                     analysis_run = self.store.analysis_run(job.run.model)
                 self.store.register_forecasts(
                     analysis_run, valid_time, MemberType.AN,
-                    job.file.url, analysis_step_files,
+                    dedup, analysis_step_files,
                 )
                 total_analysis += len(analysis_step_files)
 

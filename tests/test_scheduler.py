@@ -52,6 +52,9 @@ class FakeSource:
     def download(self, file, target):
         pass
 
+    def dedup_url(self, url):
+        return url
+
 
 def make_config(**overrides):
     defaults = dict(

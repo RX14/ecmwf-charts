@@ -87,6 +87,7 @@ def rebuild(store: Store):
 
         steps = sorted(set(step for _, step, _, _ in om_files))
         urls = _url_lookup(model, init_time, steps)
+        source = _source_for_model(model)
 
         # Group by (valid_time, member_type, source_url) for atomic registration
         from collections import defaultdict
@@ -101,7 +102,7 @@ def rebuild(store: Store):
                 if f"_{step:03d}." in rel_path and f"_{param}_" in rel_path:
                     url = u
                     break
-            groups[(valid_time, mt, url)].append((param, path))
+            groups[(valid_time, mt, source.dedup_url(url))].append((param, path))
 
         for (valid_time, mt, url), param_files in groups.items():
             store.register_forecasts(run, valid_time, mt, url, param_files)

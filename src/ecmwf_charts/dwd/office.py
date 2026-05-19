@@ -106,7 +106,7 @@ class _DWDOffice(Office):
                 match = product.source.path_to_remote_file(event.path)
                 if match is None:
                     continue
-                if store.is_source_registered(match.file.url):
+                if store.is_source_registered(product.source.dedup_url(match.file.url)):
                     break  # already ingested earlier; don't submit
                 run = store.create_run(product.model, match.init_time)
                 ingester.submit(DownloadJob(

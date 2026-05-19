@@ -62,6 +62,9 @@ class RecordingSource:
         # signal to add the fixture rather than fall back silently.
         shutil.copy(FIXTURES / file.relative_path, target)
 
+    def dedup_url(self, url):
+        return url
+
 
 def _make_config(source, steps=(0, 6)):
     return ProductConfig(

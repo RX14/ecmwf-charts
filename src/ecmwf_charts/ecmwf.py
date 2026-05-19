@@ -379,6 +379,9 @@ class ECMWFSource:
                 ))
         return files
 
+    def dedup_url(self, url: str) -> str:
+        return url
+
     def download(self, file: RemoteFile, target: Path) -> None:
         """Try the S3 mirror first (fast on a server in Europe, offloads
         ECMWF's origin); fall back to data.ecmwf.int when S3 hasn't

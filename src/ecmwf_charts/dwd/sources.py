@@ -159,6 +159,9 @@ class _DWDSourceBase:
     def download(self, file: RemoteFile, target: Path) -> None:
         raise NotImplementedError
 
+    def dedup_url(self, url: str) -> str:
+        return url
+
 
 class DWDSource(_DWDSourceBase):
     """Legacy DWD URL scheme — bz2-compressed, flat directory per run hour."""
@@ -263,6 +266,14 @@ class DWDV1Source(_DWDSourceBase):
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
+
+    def dedup_url(self, url: str) -> str:
+        """Collapse the ``/e/NN/`` member segment so all N member URLs
+        of one ensemble bucket share the same dedup key. The store sees
+        one row per bucket regardless of which member's arrival
+        triggered the final conversion — replay of any member's
+        alda.log entry then matches and skips."""
+        return re.sub(r"/e/\d+/", "/e/*/", url)
 
     def _forecast_url(
         self, init_time: datetime, step: int, param: str, *, member: int | None = None,

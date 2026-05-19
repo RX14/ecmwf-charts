@@ -89,7 +89,7 @@ class Scheduler:
 
         run = self.store.create_run(self.config.model, init_time)
 
-        if not self.store.is_source_registered(files[0].url):
+        if not self.store.is_source_registered(self.config.source.dedup_url(files[0].url)):
             log.info("[%s] Detecting %s run", self.config.name, init_time.strftime("%Y-%m-%d %Hz"))
             if not await self._detect(files[0].url, dl, stop):
                 return
@@ -163,7 +163,7 @@ class Scheduler:
             if stop.is_set() or self.clock() > dl:
                 break
 
-            if self.store.is_source_registered(file.url):
+            if self.store.is_source_registered(self.config.source.dedup_url(file.url)):
                 log.debug("[%s] Already registered, skipping %s",
                           self.config.name, file.relative_path)
                 continue

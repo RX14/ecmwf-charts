@@ -69,6 +69,16 @@ class Source(Protocol):
 
     def download(self, file: RemoteFile, target: Path) -> None: ...
 
+    def dedup_url(self, url: str) -> str:
+        """Normalise a download URL to its dedup-bucket identity. The
+        store's ``source_url`` column is used only as a dedup key —
+        not for re-fetch or display — so per-member URLs that all land
+        in the same bucket (DWDV1 ensembles, where each member is its
+        own URL but the bucket converts as one) collapse to a shared
+        identity. Default: identity. Sources whose URL shape needs
+        collapsing override."""
+        ...
+
 
 def _fetch_plain(
     http: httpx.Client, url: str, target: Path,

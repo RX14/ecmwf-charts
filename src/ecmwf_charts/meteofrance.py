@@ -101,6 +101,9 @@ class MeteoFranceAromeSource:
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
 
+    def dedup_url(self, url: str) -> str:
+        return url
+
 
 # ARPEGE 0.1° EURAT01 step-range layout (the 9 ranges MF publishes
 # uniformly across all four cycles). Each range covers 12 forecast
@@ -197,6 +200,9 @@ class MeteoFranceArpegeSource:
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
+
+    def dedup_url(self, url: str) -> str:
+        return url
 
 
 # Direct OVH backend for PE-ARPEGE -- no data.gouv.fr redirector exists
@@ -407,6 +413,9 @@ class MeteoFrancePEArpegeSource:
                     )
                 total_size = int(m.group(1))
             return r.read(), total_size
+
+    def dedup_url(self, url: str) -> str:
+        return url
 
     @staticmethod
     def _message_wanted(header_buf: bytes, wanted_params: set[str]) -> bool:
