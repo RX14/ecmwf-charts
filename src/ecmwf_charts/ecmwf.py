@@ -441,15 +441,16 @@ ECMWFOffice = _ECMWFOffice()
 
 _ECMWF_PARAMS = [
     "2t", "2d", "10u", "10v", "tp", "tcc",
-    "t@850hPa", "u@850hPa", "v@850hPa",
+    "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa",
 ]
-# IFS publishes dew point ``d`` at PL → Td850 falls out for free, and
-# total column water vapour ``tcwv`` for column moisture. AIFS only
-# publishes specific humidity ``q`` at PL (Td850 via Magnus-inversion)
-# and total column water ``tcw`` (vapor+condensate, the only column
-# moisture AIFS exposes — a few percent looser than tcwv).
-_IFS_PARAMS = _ECMWF_PARAMS + ["d@850hPa", "tcwv"]
-_AIFS_PARAMS = _ECMWF_PARAMS + ["q@850hPa", "tcw"]
+# IFS and AIFS only diverge on column moisture: IFS has total column
+# water vapour ``tcwv``; AIFS exposes only total column water ``tcw``
+# (vapour + condensate, a few percent looser). Both publish ``q``
+# (specific humidity) at PL — Td850 is Magnus-derived from q + t for
+# both. (ECMWF's PL shortName ``d`` is divergence in the WMO table,
+# not dew point — neither feed has a native dewpoint-at-PL field.)
+_IFS_PARAMS = _ECMWF_PARAMS + ["tcwv"]
+_AIFS_PARAMS = _ECMWF_PARAMS + ["tcw"]
 
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))

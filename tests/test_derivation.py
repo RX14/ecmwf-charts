@@ -71,13 +71,13 @@ class TestBolton2d:
 # -- Random-overlap TCC --
 
 class TestDewpointFromQAt850:
-    """``d@850hPa = magnus_inverse(q@850hPa, t@850hPa, p=850)``. AIFS-side
+    """``dpt@850hPa = magnus_inverse(q@850hPa, t@850hPa, p=850)``. AIFS-side
     derivation — IFS publishes d at PL directly so this recipe doesn't
     fire there. Reference values from metpy's
     ``dewpoint_from_specific_humidity``."""
 
     def _compute(self, t_c, q_gkg):
-        recipe = RECIPES["d@850hPa"][0]
+        recipe = RECIPES["dpt@850hPa"][0]
         return recipe.compute({
             "t@850hPa": [t_c], "q@850hPa": [q_gkg],
         })[0]
@@ -113,14 +113,14 @@ class TestDewpointFromQAt850:
 
 
 class TestWetBulbPotentialFromTDAt850:
-    """``thw@850hPa = davies_jones(bolton_thetae(t@850hPa, d@850hPa, p=850))``.
+    """``thw@850hPa = davies_jones(bolton_thetae(t@850hPa, dpt@850hPa, p=850))``.
     Reference values from metpy's ``wet_bulb_potential_temperature``.
     Bolton 1980 θ_e + Davies-Jones 2008 θ_w inversion."""
 
     def _compute(self, t_c, td_c):
         recipe = RECIPES["thw@850hPa"][0]
         return recipe.compute({
-            "t@850hPa": [t_c], "d@850hPa": [td_c],
+            "t@850hPa": [t_c], "dpt@850hPa": [td_c],
         })[0]
 
     @pytest.mark.parametrize("t,td,expected", [
@@ -287,13 +287,13 @@ class TestServableParams:
     def test_aifs_chains_d_and_thw_from_q_t(self):
         """AIFS natively serves 2d, tp, tcc plus the synoptic-page PL set
         (t/u/v/q at 850 hPa and tcw). On top, chained derivation adds
-        ``d@850hPa`` (from q+t) and ``thw@850hPa`` (from t+derived d).
-        The thw recipe declares deps on ``d@850hPa``, which isn't native
+        ``dpt@850hPa`` (from q+t) and ``thw@850hPa`` (from t+derived d).
+        The thw recipe declares deps on ``dpt@850hPa``, which isn't native
         to AIFS — the fixpoint catches it because d is itself derivable."""
         assert servable_params("aifs") == {
             "2t", "2d", "10u", "10v", "tp", "tcc",
             "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "tcw",
-            "d@850hPa",
+            "dpt@850hPa",
             "thw@850hPa",
             "10si",
             "ws@850hPa",
@@ -505,7 +505,7 @@ class TestDerivedStreamEmission:
 
     @pytest.mark.asyncio
     async def test_chained_derivation_fires_in_dependency_order(self):
-        """AIFS requests ``thw@850hPa``. AIFS has no native ``d@850hPa``,
+        """AIFS requests ``thw@850hPa``. AIFS has no native ``dpt@850hPa``,
         so the wrapper must resolve the chain: d derived from q+t, then
         thw derived from t+d. Inner stream gets the leaves (q+t), the
         wrapper composes d in the buffer and feeds it to thw."""
@@ -537,7 +537,7 @@ class TestDerivedStreamEmission:
 
     @pytest.mark.asyncio
     async def test_chained_intermediate_emitted_when_explicitly_requested(self):
-        """If the client requests both ``d@850hPa`` and ``thw@850hPa``
+        """If the client requests both ``dpt@850hPa`` and ``thw@850hPa``
         on AIFS, the intermediate stops being an intermediate — it's a
         first-class request and must be yielded too."""
         aifs = _aifs_run()
@@ -557,11 +557,11 @@ class TestDerivedStreamEmission:
             )},
         )
         result = await derived_stream(
-            inner, ["d@850hPa", "thw@850hPa"], 0.0, 0.0, [aifs],
+            inner, ["dpt@850hPa", "thw@850hPa"], 0.0, 0.0, [aifs],
         )
         points = await _collect(result.points)
         params = sorted(p.param for p in points)
-        assert params == ["d@850hPa", "thw@850hPa"]
+        assert params == ["dpt@850hPa", "thw@850hPa"]
 
     @pytest.mark.asyncio
     async def test_chained_expected_excludes_intermediate(self):

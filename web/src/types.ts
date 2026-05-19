@@ -101,7 +101,7 @@ export const PARAMS: ParamConfig[] = [
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
   {
     key: 'synoptic', label: '850 hPa',
-    centerpiece: { kind: 'filled-plume', top: 't@850hPa', bot: 'd@850hPa' },
+    centerpiece: { kind: 'filled-plume', top: 't@850hPa', bot: 'dpt@850hPa' },
     strips: [
       { kind: 'scalar', param: 'ws@850hPa', ramp: 'wind-pl' },
       { kind: 'wind-rose', u: 'u@850hPa', v: 'v@850hPa' },

@@ -96,7 +96,7 @@ def _bolton_thetae_k(t_k: float, td_k: float, p_hpa: float) -> float:
     return theta * math.exp((3036.0 / t_lcl - 1.78) * r * (1.0 + 0.448 * r))
 
 
-def _d_from_q_t_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
+def _dpt_from_q_t_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
     """Dewpoint at 850 hPa from specific humidity (g/kg) + temperature (°C).
     Convert q to vapor pressure via mixing ratio, then Bolton 1980 inverse:
     Td = 243.5γ / (17.67 − γ),  γ = ln(e / 6.112)."""
@@ -133,12 +133,12 @@ def _wind_speed(u_key: str, v_key: str):
     return compute
 
 
-def _thw_from_t_d_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
+def _thw_from_t_dpt_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
     """Wet-bulb potential temperature at 850 hPa from t + Td (both °C).
     Compute θ_e via Bolton 1980, then bisect to find the saturated parcel
     at 1000 hPa with the same θ_e — that temperature is θ_w."""
     ts = values["t@850hPa"]
-    tds = values["d@850hPa"]
+    tds = values["dpt@850hPa"]
     out: list[float | None] = []
     for t_c, td_c in zip(ts, tds):
         if t_c is None or td_c is None:
@@ -188,8 +188,8 @@ RECIPES: dict[str, list[Recipe]] = {
         Recipe(deps=["tirf", "tsnowp", "tgrp"],                compute=_sum_tp_arome),
         Recipe(deps=["crr", "lsrr", "csfwe", "lsfwe"],         compute=_sum_tp_arpege),
     ],
-    "d@850hPa":   [Recipe(deps=["q@850hPa", "t@850hPa"],       compute=_d_from_q_t_at_850)],
-    "thw@850hPa": [Recipe(deps=["t@850hPa", "d@850hPa"],       compute=_thw_from_t_d_at_850)],
+    "dpt@850hPa":   [Recipe(deps=["q@850hPa", "t@850hPa"],       compute=_dpt_from_q_t_at_850)],
+    "thw@850hPa": [Recipe(deps=["t@850hPa", "dpt@850hPa"],       compute=_thw_from_t_dpt_at_850)],
     "10si":       [Recipe(deps=["10u", "10v"],                 compute=_wind_speed("10u", "10v"))],
     "ws@850hPa":  [Recipe(deps=["u@850hPa", "v@850hPa"],       compute=_wind_speed("u@850hPa", "v@850hPa"))],
 }
