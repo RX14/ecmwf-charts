@@ -14,6 +14,7 @@ takes a model and returns natives ∪ recipes whose deps are all native.
 """
 
 import asyncio
+import math
 from dataclasses import dataclass
 from datetime import datetime
 from math import log
@@ -84,6 +85,62 @@ def _sum_tp_arome(values: dict[str, list[float | None]]) -> list[float | None]:
     return out
 
 
+def _bolton_thetae_k(t_k: float, td_k: float, p_hpa: float) -> float:
+    """Bolton 1980 equivalent potential temperature θ_e (K).
+    Eq 21 for T_LCL from T, T_d; eq 38 for θ_e."""
+    t_lcl = 1.0 / (1.0 / (td_k - 56.0) + math.log(t_k / td_k) / 800.0) + 56.0
+    td_c = td_k - 273.15
+    e = 6.112 * math.exp(17.67 * td_c / (td_c + 243.5))
+    r = 0.622 * e / (p_hpa - e)
+    theta = t_k * (1000.0 / p_hpa) ** 0.2854
+    return theta * math.exp((3036.0 / t_lcl - 1.78) * r * (1.0 + 0.448 * r))
+
+
+def _d_from_q_t_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Dewpoint at 850 hPa from specific humidity (g/kg) + temperature (°C).
+    Convert q to vapor pressure via mixing ratio, then Bolton 1980 inverse:
+    Td = 243.5γ / (17.67 − γ),  γ = ln(e / 6.112)."""
+    ts = values["t@850hPa"]
+    qs = values["q@850hPa"]
+    out: list[float | None] = []
+    for t, q_g in zip(ts, qs):
+        if t is None or q_g is None or q_g <= 0:
+            out.append(None)
+            continue
+        q = q_g / 1000.0  # g/kg → kg/kg
+        w = q / (1.0 - q)
+        e_hpa = 850.0 * w / (0.622 + w)
+        gamma = math.log(e_hpa / 6.112)
+        out.append(243.5 * gamma / (17.67 - gamma))
+    return out
+
+
+def _thw_from_t_d_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Wet-bulb potential temperature at 850 hPa from t + Td (both °C).
+    Compute θ_e via Bolton 1980, then bisect to find the saturated parcel
+    at 1000 hPa with the same θ_e — that temperature is θ_w."""
+    ts = values["t@850hPa"]
+    tds = values["d@850hPa"]
+    out: list[float | None] = []
+    for t_c, td_c in zip(ts, tds):
+        if t_c is None or td_c is None:
+            out.append(None)
+            continue
+        target = _bolton_thetae_k(t_c + 273.15, td_c + 273.15, 850.0)
+        # Bisection: θ_w of a saturated parcel monotonically increases with T
+        lo, hi = -80.0, 60.0
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            mid_k = mid + 273.15
+            test = _bolton_thetae_k(mid_k, mid_k, 1000.0)
+            if test < target:
+                lo = mid
+            else:
+                hi = mid
+        out.append(0.5 * (lo + hi))
+    return out
+
+
 def _sum_tp_arpege(values: dict[str, list[float | None]]) -> list[float | None]:
     """Total precipitation for ARPEGE-family models, which partition
     differently: by source-process and hydrometeor (convective/large-scale
@@ -113,6 +170,8 @@ RECIPES: dict[str, list[Recipe]] = {
         Recipe(deps=["tirf", "tsnowp", "tgrp"],                compute=_sum_tp_arome),
         Recipe(deps=["crr", "lsrr", "csfwe", "lsfwe"],         compute=_sum_tp_arpege),
     ],
+    "d@850hPa":   [Recipe(deps=["q@850hPa", "t@850hPa"],       compute=_d_from_q_t_at_850)],
+    "thw@850hPa": [Recipe(deps=["t@850hPa", "d@850hPa"],       compute=_thw_from_t_d_at_850)],
 }
 
 
@@ -127,17 +186,23 @@ def _match_recipe(output_param: str, natives: set[str]) -> Recipe | None:
 
 def servable_params(model: str) -> set[str]:
     """What the reader can serve for this model: native params plus any
-    derivable from them via RECIPES. Used by the reader to build per-run
-    expected sets; the SSE init event surfaces this so the chart knows
-    which models contribute to which charts.
+    derivable from them via RECIPES, including chains (recipes whose
+    deps are themselves derived). Fixpoint expansion: keep adding any
+    recipe whose deps are now in the servable set, until no more get
+    added.
 
     Raises like ``native_params`` if no office handles the model."""
-    natives = native_params(model)
-    derivable = {
-        p for p in RECIPES
-        if _match_recipe(p, natives) is not None
-    }
-    return natives | derivable
+    servable = set(native_params(model))
+    changed = True
+    while changed:
+        changed = False
+        for output in RECIPES:
+            if output in servable:
+                continue
+            if _match_recipe(output, servable) is not None:
+                servable.add(output)
+                changed = True
+    return servable
 
 
 async def derived_stream(
@@ -174,22 +239,44 @@ async def derived_stream(
     # 2d is derived, AIFS 2d is direct), so the same request resolves
     # differently per run -- and within derived params the chosen recipe
     # variant depends on which dep set the model's natives match.
+    # Chains: a recipe whose deps include another derived param resolves
+    # via depth-first recursion, inserting intermediates into
+    # derived_recipes before their consumers so the dict iteration order
+    # matches dependency order.
     routing: dict[str, tuple[set[str], dict[str, Recipe]]] = {}
     inner_fetch: set[str] = set()
     for run in runs:
         natives = native_params(run.model)
+        servable = servable_params(run.model)
         direct = {p for p in params if p in natives}
         derived_recipes: dict[str, Recipe] = {}
+
+        def _resolve(p: str) -> bool:
+            if p in natives or p in derived_recipes:
+                return True
+            if p not in servable:
+                return False
+            for variant in RECIPES.get(p, ()):
+                if not all(d in natives or d in servable for d in variant.deps):
+                    continue
+                # Insert chained deps first so the dict iterates them
+                # before their consumer in the emission loop.
+                for d in variant.deps:
+                    if d not in natives:
+                        _resolve(d)
+                derived_recipes[p] = variant
+                return True
+            return False
+
         for p in params:
-            if p in natives:
-                continue
-            recipe = _match_recipe(p, natives)
-            if recipe is not None:
-                derived_recipes[p] = recipe
+            if p not in direct:
+                _resolve(p)
         routing[run.id] = (direct, derived_recipes)
         inner_fetch |= direct
         for recipe in derived_recipes.values():
-            inner_fetch |= set(recipe.deps)
+            # The inner stream only knows how to fetch natives; the rest
+            # of the chain materialises in the buffer from the recipe.
+            inner_fetch |= {d for d in recipe.deps if d in natives}
 
     inner = await inner_stream(
         sorted(inner_fetch), lat, lon, runs,
@@ -198,10 +285,14 @@ async def derived_stream(
 
     # Rewrite expected per-run params to reflect the client's request,
     # filtered to what each run can actually serve (direct or derived).
+    # Chained intermediates (derived params the client didn't ask for,
+    # only included to feed another derivation) are NOT advertised — the
+    # client sees the same surface as if chaining weren't a thing.
+    requested = set(params)
     new_expected: dict[str, RunExpected] = {}
     for run_id, re in inner.expected.items():
         direct, derived_recipes = routing.get(run_id, (set(), {}))
-        servable_here = sorted(direct | derived_recipes.keys())
+        servable_here = sorted(direct | (set(derived_recipes) & requested))
         new_expected[run_id] = RunExpected(
             model=re.model,
             init_time=re.init_time,
@@ -218,6 +309,8 @@ async def derived_stream(
         # Buffer per (run_id, vt, mt) -> {param: per-member values}. Holds
         # native StepResult values until a recipe's deps are all present,
         # then emits the derived StepResult. Native passes through eagerly.
+        # Chained intermediates land in the buffer but aren't yielded —
+        # only params the client actually requested cross the boundary.
         buf: dict[tuple[str, str, str], dict[str, list]] = {}
         async for sr in inner.points:
             key = (sr.run_id, sr.valid_time, sr.member_type)
@@ -228,21 +321,30 @@ async def derived_stream(
 
             buf.setdefault(key, {})[sr.param] = sr.values
 
-            for derived_p, recipe in derived_recipes.items():
-                if derived_p in buf[key]:
-                    continue  # already emitted at this key
-                if all(d in buf[key] for d in recipe.deps):
+            # Fixpoint: a derived param's emission can unlock further
+            # derivations whose deps now include the just-computed value.
+            # Keep iterating until no new param fires.
+            changed = True
+            while changed:
+                changed = False
+                for derived_p, recipe in derived_recipes.items():
+                    if derived_p in buf[key]:
+                        continue
+                    if not all(d in buf[key] for d in recipe.deps):
+                        continue
                     dep_values = {d: buf[key][d] for d in recipe.deps}
                     derived_values = recipe.compute(dep_values)
-                    buf[key][derived_p] = derived_values  # mark emitted
-                    yield StepResult(
-                        run_id=sr.run_id,
-                        model=sr.model,
-                        valid_time=sr.valid_time,
-                        member_type=sr.member_type,
-                        param=derived_p,
-                        values=derived_values,
-                    )
+                    buf[key][derived_p] = derived_values
+                    changed = True
+                    if derived_p in requested:
+                        yield StepResult(
+                            run_id=sr.run_id,
+                            model=sr.model,
+                            valid_time=sr.valid_time,
+                            member_type=sr.member_type,
+                            param=derived_p,
+                            values=derived_values,
+                        )
 
     return StreamResult(
         lat=inner.lat,

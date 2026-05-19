@@ -30,7 +30,7 @@ _UNIT_TO_LEVELTYPE = {
 # display unit; the leveltype is always ``isobaricInhPa`` for these and
 # the level varies per message.
 _PRESSURE_PARAMS = {
-    "t": "°C", "d": "°C",
+    "t": "°C", "d": "°C", "thw": "°C",
     "r": "%", "q": "g/kg",
     "u": "m/s", "v": "m/s",
     "gh": "m",

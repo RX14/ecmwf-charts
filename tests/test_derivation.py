@@ -70,6 +70,77 @@ class TestBolton2d:
 
 # -- Random-overlap TCC --
 
+class TestDewpointFromQAt850:
+    """``d@850hPa = magnus_inverse(q@850hPa, t@850hPa, p=850)``. AIFS-side
+    derivation — IFS publishes d at PL directly so this recipe doesn't
+    fire there. Reference values from metpy's
+    ``dewpoint_from_specific_humidity``."""
+
+    def _compute(self, t_c, q_gkg):
+        recipe = RECIPES["d@850hPa"][0]
+        return recipe.compute({
+            "t@850hPa": [t_c], "q@850hPa": [q_gkg],
+        })[0]
+
+    def test_known_reference_mild_air(self):
+        # T=10°C, q=5 g/kg at 850 hPa
+        assert abs(self._compute(10.0, 5.0) - 1.505) < 0.1
+
+    def test_known_reference_warm_humid(self):
+        # T=20°C, q=10 g/kg at 850 hPa
+        assert abs(self._compute(20.0, 10.0) - 11.527) < 0.1
+
+    def test_known_reference_cold_dry(self):
+        # T=-5°C, q=2 g/kg at 850 hPa
+        assert abs(self._compute(-5.0, 2.0) - (-10.622)) < 0.1
+
+    def test_dewpoint_never_exceeds_temperature(self):
+        # Td ≤ T for physically possible (T, q) pairs. Saturation q drops
+        # sharply with temperature, so each T gets a q value well below
+        # saturation: ~0.5 g/kg at -20°C, ~15 g/kg at 20°C.
+        for t, q_max in [(-20.0, 0.5), (0.0, 3.0), (10.0, 7.0), (20.0, 14.0)]:
+            for q in [q_max * 0.2, q_max * 0.6, q_max]:
+                td = self._compute(t, q)
+                assert td <= t + 1e-6
+
+    def test_propagates_none(self):
+        assert self._compute(None, 5.0) is None
+        assert self._compute(10.0, None) is None
+
+    def test_zero_or_negative_q_returns_none(self):
+        assert self._compute(10.0, 0.0) is None
+        assert self._compute(10.0, -1.0) is None
+
+
+class TestWetBulbPotentialFromTDAt850:
+    """``thw@850hPa = davies_jones(bolton_thetae(t@850hPa, d@850hPa, p=850))``.
+    Reference values from metpy's ``wet_bulb_potential_temperature``.
+    Bolton 1980 θ_e + Davies-Jones 2008 θ_w inversion."""
+
+    def _compute(self, t_c, td_c):
+        recipe = RECIPES["thw@850hPa"][0]
+        return recipe.compute({
+            "t@850hPa": [t_c], "d@850hPa": [td_c],
+        })[0]
+
+    @pytest.mark.parametrize("t,td,expected", [
+        (10.0,   5.0, 14.099),
+        (20.0,  15.0, 22.452),
+        ( 0.0,  -5.0,  5.958),
+        (-10.0, -15.0, -2.241),
+        (15.0,  12.0, 19.285),
+    ])
+    def test_known_references(self, t, td, expected):
+        # Tolerance covers the difference between our Bolton+Davies-Jones
+        # implementation and metpy's; both target <0.1°C of the underlying
+        # thermodynamics, so ~0.2°C is safe headroom.
+        assert abs(self._compute(t, td) - expected) < 0.2
+
+    def test_propagates_none(self):
+        assert self._compute(None, 5.0) is None
+        assert self._compute(10.0, None) is None
+
+
 class TestRandomOverlapTcc:
     """TCC = 1 − (1−L)(1−M)(1−H), values in % (0–100)."""
 
@@ -176,12 +247,17 @@ class TestServableParams:
     The reader uses this to decide which (run, param) pairs the stream
     will emit, including via derivation."""
 
-    def test_aifs_unchanged_since_natives_already_cover_all_recipes(self):
+    def test_aifs_chains_d_and_thw_from_q_t(self):
         """AIFS natively serves 2d, tp, tcc plus the synoptic-page PL set
-        (t/u/v/q at 850 hPa and tcw) — derivation adds nothing on top."""
+        (t/u/v/q at 850 hPa and tcw). On top, chained derivation adds
+        ``d@850hPa`` (from q+t) and ``thw@850hPa`` (from t+derived d).
+        The thw recipe declares deps on ``d@850hPa``, which isn't native
+        to AIFS — the fixpoint catches it because d is itself derivable."""
         assert servable_params("aifs") == {
             "2t", "2d", "10u", "10v", "tp", "tcc",
             "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "tcw",
+            "d@850hPa",
+            "thw@850hPa",
         }
 
     def test_arome_gains_2d_tp_tcc_via_derivation(self):
@@ -387,6 +463,84 @@ class TestDerivedStreamEmission:
         # At RH=100, Td == T
         d2 = next(p for p in points if p.param == "2d")
         assert abs(d2.values[0] - 20.0) < 0.01
+
+    @pytest.mark.asyncio
+    async def test_chained_derivation_fires_in_dependency_order(self):
+        """AIFS requests ``thw@850hPa``. AIFS has no native ``d@850hPa``,
+        so the wrapper must resolve the chain: d derived from q+t, then
+        thw derived from t+d. Inner stream gets the leaves (q+t), the
+        wrapper composes d in the buffer and feeds it to thw."""
+        aifs = _aifs_run()
+        vt = "2026-05-01T06:00:00"
+        sr_t = StepResult(run_id=aifs.id, model="aifs",
+                          valid_time=vt, member_type="fc",
+                          param="t@850hPa", values=[10.0])
+        sr_q = StepResult(run_id=aifs.id, model="aifs",
+                          valid_time=vt, member_type="fc",
+                          param="q@850hPa", values=[5.0])  # g/kg
+        inner = _fake_inner(
+            inner_points=[sr_t, sr_q],
+            expected_per_run={aifs.id: RunExpected(
+                model="aifs", init_time="2026-05-01T00:00:00",
+                valid_times=[vt], member_types=["fc"],
+                params=["t@850hPa", "q@850hPa"],
+            )},
+        )
+        result = await derived_stream(inner, ["thw@850hPa"], 0.0, 0.0, [aifs])
+        # Inner fetched only the leaves; chained d isn't a native, so
+        # the wrapper resolved it via recipe rather than asking inner.
+        assert set(inner.captured["params"]) == {"t@850hPa", "q@850hPa"}
+        points = await _collect(result.points)
+        params = [p.param for p in points]
+        # The user asked only for thw — d is the chained intermediate
+        # and must not leak to the stream.
+        assert params == ["thw@850hPa"]
+
+    @pytest.mark.asyncio
+    async def test_chained_intermediate_emitted_when_explicitly_requested(self):
+        """If the client requests both ``d@850hPa`` and ``thw@850hPa``
+        on AIFS, the intermediate stops being an intermediate — it's a
+        first-class request and must be yielded too."""
+        aifs = _aifs_run()
+        vt = "2026-05-01T06:00:00"
+        sr_t = StepResult(run_id=aifs.id, model="aifs",
+                          valid_time=vt, member_type="fc",
+                          param="t@850hPa", values=[10.0])
+        sr_q = StepResult(run_id=aifs.id, model="aifs",
+                          valid_time=vt, member_type="fc",
+                          param="q@850hPa", values=[5.0])
+        inner = _fake_inner(
+            inner_points=[sr_t, sr_q],
+            expected_per_run={aifs.id: RunExpected(
+                model="aifs", init_time="2026-05-01T00:00:00",
+                valid_times=[vt], member_types=["fc"],
+                params=["t@850hPa", "q@850hPa"],
+            )},
+        )
+        result = await derived_stream(
+            inner, ["d@850hPa", "thw@850hPa"], 0.0, 0.0, [aifs],
+        )
+        points = await _collect(result.points)
+        params = sorted(p.param for p in points)
+        assert params == ["d@850hPa", "thw@850hPa"]
+
+    @pytest.mark.asyncio
+    async def test_chained_expected_excludes_intermediate(self):
+        """``expected[run].params`` advertises what the client asked for
+        and the run can serve — chained intermediates the client didn't
+        request stay hidden."""
+        aifs = _aifs_run()
+        inner = _fake_inner(
+            inner_points=[],
+            expected_per_run={aifs.id: RunExpected(
+                model="aifs", init_time="2026-05-01T00:00:00",
+                valid_times=[], member_types=["fc"],
+                params=["t@850hPa", "q@850hPa"],
+            )},
+        )
+        result = await derived_stream(inner, ["thw@850hPa"], 0.0, 0.0, [aifs])
+        # Only thw — d is an intermediate, not part of the client surface.
+        assert set(result.expected[aifs.id].params) == {"thw@850hPa"}
 
     @pytest.mark.asyncio
     async def test_expected_run_params_reflects_servable_not_inner(self):
