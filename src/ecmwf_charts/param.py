@@ -31,7 +31,7 @@ _UNIT_TO_LEVELTYPE = {
 # the level varies per message.
 _PRESSURE_PARAMS = {
     "t": "°C", "d": "°C",
-    "r": "%",
+    "r": "%", "q": "g/kg",
     "u": "m/s", "v": "m/s",
     "gh": "m",
 }
@@ -63,6 +63,7 @@ _FLAT_PARAMS = {
     "mcc":       ("entireAtmosphere",   0, "%"),
     "hcc":       ("entireAtmosphere",   0, "%"),
     "tcwv":      ("entireAtmosphere",   0, "mm"),
+    "tcw":       ("entireAtmosphere",   0, "mm"),
     "cape":      ("entireAtmosphere",   0, "J/kg"),
 }
 

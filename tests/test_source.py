@@ -100,10 +100,10 @@ class TestSplitParts:
 # -- fetch_index --
 
 SAMPLE_INDEX = (
-    '{"param": "2t", "_offset": 0, "_length": 100, "step": "0", "type": "cf"}\n'
-    '{"param": "q", "_offset": 100, "_length": 200, "step": "0", "type": "cf"}\n'
-    '{"param": "2d", "_offset": 300, "_length": 150, "step": "0", "type": "cf"}\n'
-    '{"param": "tp", "_offset": 500, "_length": 80, "step": "0", "type": "cf"}\n'
+    '{"param": "2t", "levtype": "sfc", "_offset": 0, "_length": 100, "step": "0", "type": "cf"}\n'
+    '{"param": "q",  "levtype": "pl", "levelist": "850", "_offset": 100, "_length": 200, "step": "0", "type": "cf"}\n'
+    '{"param": "2d", "levtype": "sfc", "_offset": 300, "_length": 150, "step": "0", "type": "cf"}\n'
+    '{"param": "tp", "levtype": "sfc", "_offset": 500, "_length": 80, "step": "0", "type": "cf"}\n'
 )
 
 
@@ -117,14 +117,14 @@ class TestFetchIndex:
     def test_merges_contiguous_params(self):
         transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
         with httpx.Client(transport=transport) as http:
-            parts = _fetch_index(http, "https://x.com/test.index", ["2t", "q"])
+            parts = _fetch_index(http, "https://x.com/test.index", ["2t", "q@850hPa"])
         assert parts == [(0, 300)]
 
     def test_raises_on_no_match(self):
         transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
         with httpx.Client(transport=transport) as http:
             with pytest.raises(ValueError, match="No index entries"):
-                _fetch_index(http, "https://x.com/test.index", ["msl"])
+                _fetch_index(http, "https://x.com/test.index", ["tcwv"])
 
     def test_raises_on_http_error(self):
         transport = httpx.MockTransport(lambda r: httpx.Response(404))
@@ -271,6 +271,48 @@ class TestDownloadParts:
             _download_parts(http, "http://fake/test.grib2", [(0, 100), (200, 50)], target)
 
         assert target.read_bytes() == part1 + part2
+
+
+class TestParseIndexLinesPressureLevels:
+    """``_parse_index_lines`` selects byte ranges from an ECMWF .index
+    document. For pressure-level ``@``-coded params it must match by
+    (param, levelist) — picking ``t`` at level 850 only, not every
+    level of t. For flat WMO IDs it matches by short alone since those
+    aren't on pressure levels."""
+
+    def _idx_line(self, *, param, levtype, offset, length, **extra):
+        import json
+        d = {"param": param, "levtype": levtype,
+             "_offset": offset, "_length": length}
+        d.update(extra)
+        return json.dumps(d)
+
+    def test_at_code_matches_only_specified_level(self):
+        from ecmwf_charts.ecmwf import _parse_index_lines
+        text = "\n".join([
+            self._idx_line(param="t", levtype="pl", levelist="850", offset=100, length=10),
+            self._idx_line(param="t", levtype="pl", levelist="500", offset=200, length=10),
+            self._idx_line(param="t", levtype="pl", levelist="50",  offset=300, length=10),
+        ])
+        assert _parse_index_lines(text, ["t@850hPa"]) == [(100, 10)]
+
+    def test_flat_wmo_id_matches_sfc_levtype(self):
+        from ecmwf_charts.ecmwf import _parse_index_lines
+        text = "\n".join([
+            self._idx_line(param="tcwv", levtype="sfc", offset=100, length=10),
+            self._idx_line(param="t",    levtype="pl",  levelist="850", offset=200, length=10),
+        ])
+        assert _parse_index_lines(text, ["tcwv"]) == [(100, 10)]
+
+    def test_mixed_flat_and_at_codes(self):
+        from ecmwf_charts.ecmwf import _parse_index_lines
+        text = "\n".join([
+            self._idx_line(param="2t",   levtype="sfc", offset=100, length=10),
+            self._idx_line(param="t",    levtype="pl",  levelist="850", offset=200, length=10),
+            self._idx_line(param="t",    levtype="pl",  levelist="500", offset=300, length=10),
+        ])
+        result = _parse_index_lines(text, ["2t", "t@850hPa"])
+        assert sorted(result) == [(100, 10), (200, 10)]
 
 
 # -- ECMWFSource URL generation --

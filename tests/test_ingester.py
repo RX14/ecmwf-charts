@@ -209,11 +209,32 @@ class TestConvertToOm:
         constructs the canonical code."""
         from ecmwf_charts.ingester import _convert_to_om
         _, result = _convert_to_om(
-            FIXTURES / "cf_pl_t_r_850_t_500.grib2", tmp_path, "fc",
+            FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
             {"t@850hPa", "r@850hPa"},  # t@500hPa in the file but not requested
         )
         params = sorted(p for p, _, _ in result)
         assert params == ["r@850hPa", "t@850hPa"]
+
+    def test_specific_humidity_kg_per_kg_converted_to_g_per_kg(self, tmp_path):
+        """``q`` arrives from GRIB in kg/kg; the ingester converts to the
+        display unit g/kg via ×1000. Both the unit scalar and the stored
+        cell value must reflect the conversion — predict the expected
+        g/kg value from the deterministic fixture base."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        from make_fixtures import make_values
+        import numpy as np
+        _, result = _convert_to_om(
+            FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
+            {"q@850hPa"},
+        )
+        om_path = next(path for p, _, path in result if p == "q@850hPa")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "g/kg"
+        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        expected = make_values(0.008, 0, 0)[0] * 1000.0  # ×1000 conversion
+        assert abs(val - expected) < 0.5
 
     def test_pressure_level_expected_but_missing_returns_what_was_found(self, tmp_path):
         """If expected_params declares an @-code the GRIB file doesn't
@@ -223,7 +244,7 @@ class TestConvertToOm:
         with surface params and tested separately."""
         from ecmwf_charts.ingester import _convert_to_om
         _, result = _convert_to_om(
-            FIXTURES / "cf_pl_t_r_850_t_500.grib2", tmp_path, "fc",
+            FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
             {"t@850hPa", "v@850hPa"},  # v not in the fixture
         )
         params = sorted(p for p, _, _ in result)

@@ -177,8 +177,12 @@ class TestServableParams:
     will emit, including via derivation."""
 
     def test_aifs_unchanged_since_natives_already_cover_all_recipes(self):
-        """AIFS natively serves 2d, tp, tcc — derivation adds nothing."""
-        assert servable_params("aifs") == {"2t", "2d", "10u", "10v", "tp", "tcc"}
+        """AIFS natively serves 2d, tp, tcc plus the synoptic-page PL set
+        (t/u/v/q at 850 hPa and tcw) — derivation adds nothing on top."""
+        assert servable_params("aifs") == {
+            "2t", "2d", "10u", "10v", "tp", "tcc",
+            "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "tcw",
+        }
 
     def test_arome_gains_2d_tp_tcc_via_derivation(self):
         """AROME publishes 2t+2r (→2d), tirf+tsnowp+tgrp (→tp),

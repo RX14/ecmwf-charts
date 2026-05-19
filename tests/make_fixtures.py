@@ -192,10 +192,11 @@ def main():
     # Pressure-level fixture: t and r at 850 hPa, plus t at 500 hPa so the
     # ingester's @-code construction is exercised across multiple levels.
     # eccodes reports these as shortName=t/r with typeOfLevel=isobaricInhPa.
-    pl_path = FIXTURE_DIR / "cf_pl_t_r_850_t_500.grib2"
+    pl_path = FIXTURE_DIR / "cf_pl_t_r_q_850_t_500.grib2"
     with open(pl_path, "wb") as f:
         write_pressure_level_message(f, "t", 850, base=263.15, step=0)
         write_pressure_level_message(f, "r", 850, base=70.0,   step=0)
+        write_pressure_level_message(f, "q", 850, base=0.008,  step=0)
         write_pressure_level_message(f, "t", 500, base=243.15, step=0)
     print(f"wrote {pl_path} ({pl_path.stat().st_size} bytes)")
 

@@ -53,6 +53,7 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "(0 - 1)":    ("%",    0.0,     100.0),
     "m s**-1":    ("m/s",  0.0,     1.0),
     "kg m**-2":   ("mm",   0.0,     1.0),
+    "kg kg**-1":  ("g/kg", 0.0,     1000.0),
     "%":          ("%",    0.0,     1.0),
     "Pa":         ("hPa",  0.0,     0.01),
     "m**2 s**-2": ("J/kg", 0.0,     1.0),
@@ -66,6 +67,7 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     "m/s":   10.0,    # 0.1 m/s
     "hPa":   10.0,    # 0.1 hPa
     "J/kg":  1.0,     # 1 J/kg
+    "g/kg":  100.0,   # 0.01 g/kg
 }
 
 

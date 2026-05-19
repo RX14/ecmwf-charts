@@ -27,6 +27,7 @@ from botocore import UNSIGNED
 from botocore.config import Config
 from botocore.exceptions import ClientError
 
+from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
@@ -157,16 +158,33 @@ class _GribRef:
 
 
 def _parse_index_lines(text: str, params: list[str]) -> list[tuple[int, int]]:
-    """Parse an ECMWF .index document, return raw (offset, length) pairs for
-    matching params. Shared by the httpx and boto3 fetch paths."""
+    """Parse an ECMWF .index document, return raw (offset, length) pairs
+    for matching params. Each canonical code is decoded via
+    ``Param.from_code``: pressure-level ``@``-codes match by (short,
+    levelist) so we only fetch the requested level; flat WMO IDs match
+    by short and require the index entry's ``levtype`` to be anything
+    other than ``pl`` (every flat WMO ID we ingest lives outside the
+    pressure-level world).
+
+    Shared by the httpx and boto3 fetch paths.
+    """
+    parsed = [Param.from_code(p) for p in params]
+    pl_wants = {(p.wmo_short, str(p.level)) for p in parsed if p.leveltype == "isobaricInhPa"}
+    flat_wants = {p.wmo_short for p in parsed if p.leveltype != "isobaricInhPa"}
+
     parts = []
-    param_set = set(params)
     for line in text.splitlines():
         if not line.strip():
             continue
         entry = json.loads(line)
-        if entry.get("param") in param_set:
+        short = entry.get("param")
+        levtype = entry.get("levtype")
+        if levtype == "pl":
+            if (short, entry.get("levelist")) in pl_wants:
+                parts.append((entry["_offset"], entry["_length"]))
+        elif short in flat_wants:
             parts.append((entry["_offset"], entry["_length"]))
+
     if not parts:
         raise ValueError(f"No index entries for params={params}")
     return parts
@@ -418,7 +436,17 @@ ECMWFOffice = _ECMWFOffice()
 
 # -- ProductConfigs --
 
-_ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]
+_ECMWF_PARAMS = [
+    "2t", "2d", "10u", "10v", "tp", "tcc",
+    "t@850hPa", "u@850hPa", "v@850hPa",
+]
+# IFS publishes dew point ``d`` at PL → Td850 falls out for free, and
+# total column water vapour ``tcwv`` for column moisture. AIFS only
+# publishes specific humidity ``q`` at PL (Td850 via Magnus-inversion)
+# and total column water ``tcw`` (vapor+condensate, the only column
+# moisture AIFS exposes — a few percent looser than tcwv).
+_IFS_PARAMS = _ECMWF_PARAMS + ["d@850hPa", "tcwv"]
+_AIFS_PARAMS = _ECMWF_PARAMS + ["q@850hPa", "tcw"]
 
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))
@@ -435,7 +463,7 @@ AIFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="aifs-ens", stream="enfo",
-        member_types=["cf", "pf"], params=_ECMWF_PARAMS,
+        member_types=["cf", "pf"], params=_AIFS_PARAMS,
     ),
 )
 
@@ -452,7 +480,7 @@ IFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="enfo",
-        member_types=["ef"], params=_ECMWF_PARAMS,
+        member_types=["ef"], params=_IFS_PARAMS,
     ),
 )
 
@@ -469,7 +497,7 @@ IFS_SINGLE = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="oper",
-        member_types=["fc"], params=_ECMWF_PARAMS,
+        member_types=["fc"], params=_IFS_PARAMS,
     ),
     analysis_steps=[0, 3],
 )
