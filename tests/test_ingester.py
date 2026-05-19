@@ -20,7 +20,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 # Default expected_params sets covering what each fixture provides.
 _AIFS_FIXTURE_PARAMS = {"2t", "2d"}
-_AROME_FIXTURE_PARAMS = {"sp", "CAPE_INS"}
+_AROME_FIXTURE_PARAMS = {"sp", "cape"}  # CAPE_INS in the GRIB → cape via alias
 
 
 def make_run(store, model="aifs", hour=12):
@@ -171,7 +171,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS)
         params = sorted(p for p, _, _ in result)
-        assert params == ["CAPE_INS", "sp"]
+        assert params == ["cape", "sp"]
 
     def test_pa_converted_to_hpa(self, tmp_path):
         """sp (Pa) values should be in hPa (×0.01), not raw Pa."""
@@ -187,17 +187,47 @@ class TestConvertToOm:
         assert 1010 < val < 1015  # hPa range, not ~101325 Pa
 
     def test_cape_passthrough_jkg(self, tmp_path):
-        """CAPE_INS (m**2 s**-2) values pass through as J/kg with no conversion."""
+        """MF CAPE (m**2 s**-2) values pass through as J/kg with no conversion;
+        the GRIB shortName ``CAPE_INS`` is aliased to the canonical ``cape``
+        before storage."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
         _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS)
-        om_path = next(path for p, _, path in result if p == "CAPE_INS")
+        om_path = next(path for p, _, path in result if p == "cape")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "J/kg"
         val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
         reader.close()
         assert 1499 < val < 1501  # passthrough, ~1500 J/kg
+
+    def test_pressure_level_messages_stored_under_at_codes(self, tmp_path):
+        """Pressure-level GRIB messages — shortName=t at typeOfLevel=isobaricInhPa,
+        various levels — get stored under our canonical ``@``-code form
+        (``t@850hPa``, ``r@850hPa``). The ingester reads typeOfLevel and
+        level from each message and hands them to Param.from_grib, which
+        constructs the canonical code."""
+        from ecmwf_charts.ingester import _convert_to_om
+        _, result = _convert_to_om(
+            FIXTURES / "cf_pl_t_r_850_t_500.grib2", tmp_path, "fc",
+            {"t@850hPa", "r@850hPa"},  # t@500hPa in the file but not requested
+        )
+        params = sorted(p for p, _, _ in result)
+        assert params == ["r@850hPa", "t@850hPa"]
+
+    def test_pressure_level_expected_but_missing_returns_what_was_found(self, tmp_path):
+        """If expected_params declares an @-code the GRIB file doesn't
+        carry, _convert_to_om returns just the params it actually found —
+        no error from the ingester itself. The downstream _download
+        compares set sizes and warns; that mismatch handling is shared
+        with surface params and tested separately."""
+        from ecmwf_charts.ingester import _convert_to_om
+        _, result = _convert_to_om(
+            FIXTURES / "cf_pl_t_r_850_t_500.grib2", tmp_path, "fc",
+            {"t@850hPa", "v@850hPa"},  # v not in the fixture
+        )
+        params = sorted(p for p, _, _ in result)
+        assert params == ["t@850hPa"]
 
     def test_filters_to_expected_params(self, tmp_path):
         """Only GRIB messages whose shortName is in expected_params are
@@ -843,7 +873,7 @@ class TestIngester:
         real_source = MeteoFranceAromeSource(
             office=mock_office(),
             endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["sp", "CAPE_INS"]},
+            packages={"SP1": ["sp", "cape"]},
         )
         # Stub the network: copy the AROME bulk-grib fixture as the download.
         real_source.download = lambda f, t: shutil.copy(FIXTURES / "arome_units.grib2", t)
@@ -855,10 +885,11 @@ class TestIngester:
         ingester.submit(DownloadJob(run=run, file=files[0], source=real_source))
         _drain(ingester)
 
-        # Fixture's two known shortNames should land; everything else gets
-        # filtered out by the expected_params defense.
+        # Fixture's two known shortNames should land; CAPE_INS is aliased
+        # to cape before storage. Everything else gets filtered out by
+        # the expected_params defense.
         assert len(store.get_forecasts(run, "sp")) == 1
-        assert len(store.get_forecasts(run, "CAPE_INS")) == 1
+        assert len(store.get_forecasts(run, "cape")) == 1
 
     def test_analysis_false_does_not_copy(self, store, ingester):
         """When analysis=False (default), no analysis row is created."""

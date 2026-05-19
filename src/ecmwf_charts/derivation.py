@@ -210,9 +210,9 @@ async def derived_stream(
             params=servable_here,
         )
 
-    # Units track the client-facing param set (not inner's dep set).
-    from ecmwf_charts.reader import PARAM_UNITS
-    units = {p: PARAM_UNITS.get(p, "") for p in params}
+    # Params track the client-facing param set (not inner's dep set).
+    from ecmwf_charts.param import Param
+    params_meta = [Param.from_code(p) for p in params]
 
     async def _points():
         # Buffer per (run_id, vt, mt) -> {param: per-member values}. Holds
@@ -247,7 +247,7 @@ async def derived_stream(
     return StreamResult(
         lat=inner.lat,
         lon=inner.lon,
-        units=units,
+        params=params_meta,
         expected=new_expected,
         points=_points(),
         _stop_event=inner._stop_event,

@@ -207,10 +207,11 @@ def _fake_inner(*, inner_points, expected_per_run):
             yield sr
 
     async def stream(params, lat, lon, runs, *, since=None, until=None):
+        from ecmwf_charts.param import Param
         captured["params"] = list(params)
         return StreamResult(
             lat=lat, lon=lon,
-            units={p: "" for p in params},
+            params=[Param.from_code(p) for p in params],
             expected=expected_per_run,
             points=gen_points(),
             _stop_event=asyncio.Event(),

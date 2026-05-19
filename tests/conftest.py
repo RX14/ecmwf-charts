@@ -30,9 +30,15 @@ _PUBLIC_READ_POLICY = json.dumps({
 
 
 def pytest_configure(config):
-    if not (FIXTURE_DIR / "cf_000.grib2").exists():
-        import subprocess, sys
-        subprocess.check_call([sys.executable, str(FIXTURE_DIR.parent / "make_fixtures.py")])
+    # Regenerate synthetic fixtures whenever make_fixtures.py has been
+    # touched since cf_000.grib2 was last written. Catches both the
+    # first-run case (no fixtures exist) and the "new fixture was added
+    # to make_fixtures.py but old generated set is on disk" case.
+    import subprocess, sys
+    script = FIXTURE_DIR.parent / "make_fixtures.py"
+    canary = FIXTURE_DIR / "cf_000.grib2"
+    if not canary.exists() or canary.stat().st_mtime < script.stat().st_mtime:
+        subprocess.check_call([sys.executable, str(script)])
 
 
 @pytest.fixture

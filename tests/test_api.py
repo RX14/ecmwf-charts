@@ -186,10 +186,11 @@ class TestStream:
         is the only logic specific to the init event; the SSE wrapping is
         a one-line concern."""
         from ecmwf_charts.api import _build_init_payload
+        from ecmwf_charts.param import Param
         from ecmwf_charts.reader import RunExpected, StreamResult
         result = StreamResult(
             lat=48.86, lon=2.35,
-            units={"2t": "°C", "2d": "°C"},
+            params=[Param.from_code("2t"), Param.from_code("2d")],
             expected={
                 "aifs_run": RunExpected(
                     model="aifs", init_time="2026-04-10T12:00:00",
@@ -210,3 +211,37 @@ class TestStream:
         assert payload["params"]["2d"]["unit"] == "°C"
         assert set(payload["runs"]["aifs_run"]["params"]) == {"2t", "2d"}
         assert payload["runs"]["arome_run"]["params"] == ["2t"]
+
+    def test_init_payload_params_carry_structured_metadata(self):
+        """Each requested param in the init payload carries its structured
+        metadata (wmo_short, level, leveltype) alongside the display unit
+        so the FE can render labels for pressure-level codes like
+        ``t@850hPa`` without re-parsing them client-side."""
+        from ecmwf_charts.api import _build_init_payload
+        from ecmwf_charts.param import Param
+        from ecmwf_charts.reader import RunExpected, StreamResult
+        result = StreamResult(
+            lat=0.0, lon=0.0,
+            params=[Param.from_code(c) for c in ("2t", "t@850hPa", "tcwv")],
+            expected={
+                "r": RunExpected(
+                    model="m", init_time="2026-04-10T12:00:00",
+                    valid_times=[], member_types=["fc"],
+                    params=["2t", "t@850hPa", "tcwv"],
+                ),
+            },
+            points=None, _stop_event=None,
+        )
+        payload = _build_init_payload(result)
+        assert payload["params"]["2t"] == {
+            "unit": "°C", "wmo_short": "2t",
+            "leveltype": "heightAboveGround", "level": 2,
+        }
+        assert payload["params"]["t@850hPa"] == {
+            "unit": "°C", "wmo_short": "t",
+            "leveltype": "isobaricInhPa", "level": 850,
+        }
+        assert payload["params"]["tcwv"] == {
+            "unit": "mm", "wmo_short": "tcwv",
+            "leveltype": "entireAtmosphere", "level": 0,
+        }

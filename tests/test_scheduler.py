@@ -466,7 +466,7 @@ class TestNativeParams:
         """AROME's MeteoFranceAromeSource declares the 14 params from SP1+SP2."""
         from ecmwf_charts.offices import native_params
         ps = native_params("arome-france")
-        assert "2t" in ps and "2r" in ps and "sp" in ps and "CAPE_INS" in ps
+        assert "2t" in ps and "2r" in ps and "sp" in ps and "cape" in ps
         assert "2d" not in ps  # AROME doesn't natively publish 2d
         assert "tp" not in ps  # AROME publishes tirf/tsnowp/tgrp instead
         assert "tcc" not in ps  # AROME publishes hcc/mcc/lcc

@@ -23,6 +23,8 @@ import numpy as np
 from omfiles import OmFileReader
 from scipy.spatial import cKDTree
 
+from ecmwf_charts.param import Param
+
 from ecmwf_charts.offices import expected_for_run, native_params
 from ecmwf_charts.store import ForecastFile, Run, Store
 
@@ -113,21 +115,6 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "arpege-eurat01": "arpege_eurat01",
 }
 
-
-# OM files store meteorological display units — the reader is pass-through.
-# Every param the ingester writes must appear here; reads of unregistered
-# params raise so that ingester/reader drift can't slip through silently.
-PARAM_UNITS = {
-    "2t": "°C", "2d": "°C", "skt": "°C", "2r": "%",
-    "10u": "m/s", "10v": "m/s",
-    "max_10efg": "m/s", "max_10nfg": "m/s",
-    "tp": "mm", "tirf": "mm", "tsnowp": "mm", "tgrp": "mm",
-    # ARPEGE precip components (accumulated kg/m² → mm at ingest)
-    "crr": "mm", "lsrr": "mm", "csfwe": "mm", "lsfwe": "mm",
-    "tcc": "%", "hcc": "%", "mcc": "%", "lcc": "%",
-    "sp": "hPa",
-    "CAPE_INS": "J/kg",
-}
 
 # -- Unstructured grid lookup --
 
@@ -231,6 +218,9 @@ class Trace:
 class ParamData:
     param: str
     unit: str
+    wmo_short: str
+    leveltype: str
+    level: int
     lat: float
     lon: float
     traces: list[Trace]
@@ -256,10 +246,10 @@ class RunExpected:
 
 
 class StreamResult:
-    def __init__(self, lat, lon, units, expected, points, _stop_event):
+    def __init__(self, lat, lon, params, expected, points, _stop_event):
         self.lat = lat
         self.lon = lon
-        self.units = units
+        self.params: list[Param] = params
         self.expected = expected
         self.points = points
         self._stop_event = _stop_event
@@ -291,19 +281,18 @@ def _om_grid_and_data(reader: OmFileReader, param: str) -> tuple[str, OmFileRead
     """Extract grid ID and data variable from an OM file.
 
     OM files have a root group with 'grid' and 'unit' scalars and a 'data'
-    array child. The param's display unit must be in PARAM_UNITS and must
-    match the file's unit scalar — strict-by-design so that ingester/reader
-    unit drift is loud rather than silent.
+    array child. The param's display unit must agree with what
+    :mod:`ecmwf_charts.param` declares — strict-by-design so that
+    ingester/reader unit drift is loud rather than silent.
     """
     grid_id = reader.get_child_by_name("grid").read_scalar()
     data_var = reader.get_child_by_name("data")
     om_unit = reader.get_child_by_name("unit").read_scalar()
-    if param not in PARAM_UNITS:
-        raise ValueError(f"Param {param!r} missing from PARAM_UNITS")
-    if om_unit != PARAM_UNITS[param]:
+    expected_unit = Param.from_code(param).display_unit
+    if om_unit != expected_unit:
         raise ValueError(
             f"Unit mismatch for {param}: OM file has {om_unit!r}, "
-            f"expected {PARAM_UNITS[param]!r}"
+            f"expected {expected_unit!r}"
         )
     return grid_id, data_var
 
@@ -367,9 +356,13 @@ class Reader:
                 values=[time_vals[t] for t in sorted_times],
             ))
 
+        [p_meta] = result.params  # read() passes one param; one is what we get back
         return ParamData(
             param=param,
-            unit=result.units.get(param, ""),
+            unit=p_meta.display_unit,
+            wmo_short=p_meta.wmo_short,
+            leveltype=p_meta.leveltype,
+            level=p_meta.level,
             lat=result.lat,
             lon=result.lon,
             traces=all_traces,
@@ -450,7 +443,7 @@ class Reader:
         # Filter runs to only those with known grids
         runs = [r for r in runs if r.id in expected]
 
-        units = {p: PARAM_UNITS.get(p, "") for p in params}
+        params_meta = [Param.from_code(p) for p in params]
         expected_keys = {
             (run.id, vt, mt, param)
             for run in runs
@@ -525,7 +518,7 @@ class Reader:
         return StreamResult(
             lat=actual_lat,
             lon=actual_lon,
-            units=units,
+            params=params_meta,
             expected=expected,
             points=_points(),
             _stop_event=stop_event,

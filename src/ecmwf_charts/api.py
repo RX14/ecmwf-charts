@@ -115,7 +115,10 @@ def _build_init_payload(result) -> dict:
     """Construct the SSE init event payload from a StreamResult.
 
     Two param surfaces, each with a distinct role for the chart:
-    - top-level `params`: requested → display unit (axis labels)
+    - top-level `params`: requested → structured metadata (display unit,
+      WMO short name, level, leveltype). The unit is used for axis
+      labels; the other fields let the FE render labels for codes like
+      ``t@850hPa`` without re-parsing them client-side.
     - per-run `params`: requested → only those this run yields (trace
       filtering — e.g. don't draw an AROME line on a chart for a param
       AROME doesn't natively produce).
@@ -123,7 +126,15 @@ def _build_init_payload(result) -> dict:
     return {
         "lat": result.lat,
         "lon": result.lon,
-        "params": {p: {"unit": u} for p, u in result.units.items()},
+        "params": {
+            p.code: {
+                "unit": p.display_unit,
+                "wmo_short": p.wmo_short,
+                "leveltype": p.leveltype,
+                "level": p.level,
+            }
+            for p in result.params
+        },
         "runs": {
             run_id: {
                 "model": re.model,

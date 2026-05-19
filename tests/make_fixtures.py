@@ -82,6 +82,31 @@ def write_message(
     eccodes.codes_release(msgid)
 
 
+def write_pressure_level_message(
+    f, param: str, level_hpa: int, base: float, step: int = 0,
+    grid: dict = GRID,
+):
+    """Write a pressure-level GRIB message (e.g. T at 850 hPa). Unlike
+    ``write_message`` which targets WMO flat shortNames (``2t``, ``10u``),
+    this sets typeOfFirstFixedSurface=100 (isobaric) explicitly so
+    eccodes reports ``typeOfLevel=isobaricInhPa`` and ``level=level_hpa``."""
+    msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+    for k, v in grid.items():
+        eccodes.codes_set(msgid, k, v)
+    eccodes.codes_set(msgid, "packingType", "grid_simple")
+    eccodes.codes_set(msgid, "bitsPerValue", 16)
+    eccodes.codes_set(msgid, "shortName", param)
+    eccodes.codes_set(msgid, "typeOfFirstFixedSurface", 100)
+    eccodes.codes_set(msgid, "scaleFactorOfFirstFixedSurface", 0)
+    eccodes.codes_set(msgid, "scaledValueOfFirstFixedSurface", level_hpa * 100)
+    eccodes.codes_set(msgid, "dataDate", 20260410)
+    eccodes.codes_set(msgid, "dataTime", 1200)
+    eccodes.codes_set(msgid, "stepRange", str(step))
+    eccodes.codes_set_values(msgid, make_values(base, step, 0, n=grid["Ni"] * grid["Nj"]))
+    eccodes.codes_write(msgid, f)
+    eccodes.codes_release(msgid)
+
+
 def write_unknown_message(f, base: float, grid: dict = GRID):
     """A message whose discipline/category/paramNumber falls outside any loaded
     eccodes table — read back as shortName='unknown'. Mirrors Météo-France
@@ -163,6 +188,16 @@ def main():
             for param, base in PARAMS.items():
                 write_message(f, param, base, step)
     print(f"wrote {multistep_path} ({multistep_path.stat().st_size} bytes)")
+
+    # Pressure-level fixture: t and r at 850 hPa, plus t at 500 hPa so the
+    # ingester's @-code construction is exercised across multiple levels.
+    # eccodes reports these as shortName=t/r with typeOfLevel=isobaricInhPa.
+    pl_path = FIXTURE_DIR / "cf_pl_t_r_850_t_500.grib2"
+    with open(pl_path, "wb") as f:
+        write_pressure_level_message(f, "t", 850, base=263.15, step=0)
+        write_pressure_level_message(f, "r", 850, base=70.0,   step=0)
+        write_pressure_level_message(f, "t", 500, base=243.15, step=0)
+    print(f"wrote {pl_path} ({pl_path.stat().st_size} bytes)")
 
     # AROME-style fixture: sp (Pa) and CAPE_INS (m**2 s**-2) for unit-table tests.
     # CAPE_INS is a Météo-France local shortName, only resolvable under centre=lfpw.

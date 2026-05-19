@@ -37,7 +37,7 @@ MF_DATA_GOUV_BASE = "https://files.data.gouv.fr/meteofrance-pnt/pnt"
 # the SP1 declared set.
 _AROME_FRANCE_PACKAGES = {
     "SP1": ["2t", "2r", "10u", "10v", "max_10efg", "max_10nfg"],
-    "SP2": ["sp", "hcc", "mcc", "lcc", "tirf", "tsnowp", "tgrp", "CAPE_INS"],
+    "SP2": ["sp", "hcc", "mcc", "lcc", "tirf", "tsnowp", "tgrp", "cape"],
 }
 
 

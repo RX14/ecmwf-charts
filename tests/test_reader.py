@@ -376,12 +376,12 @@ class TestOmGridAndData:
         reader.close()
 
     def test_unknown_param_raises_in_strict_validation(self):
-        """A new-format OM file read with a param not in PARAM_UNITS must
-        raise. Without strict validation, future-added params would slip
-        through unchecked — silent drift between ingester and reader."""
+        """A new-format OM file read with an unrecognized param must raise.
+        Without strict validation, future-added params would slip through
+        unchecked — silent drift between ingester and reader."""
         from ecmwf_charts.reader import _om_grid_and_data
         reader = OmFileReader(str(OM_FIXTURE_DIR / "cf_2t_000.om"))
-        with pytest.raises(ValueError, match="PARAM_UNITS"):
+        with pytest.raises(ValueError, match="unknown param"):
             _om_grid_and_data(reader, param="newparam")
         reader.close()
 
@@ -668,14 +668,16 @@ class TestStream:
     @pytest.mark.asyncio
     @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
     async def test_metadata(self, _mock, stream_store):
-        """StreamResult carries snapped lat/lon, units, and expected model info."""
+        """StreamResult carries snapped lat/lon, param metadata, and
+        expected model info."""
         store, run = stream_store
         reader = Reader(store)
         result = await reader.stream(["2t"], LAT, LON, [run])
         assert isinstance(result, StreamResult)
         assert abs(result.lat - LAT) < 0.25
         assert abs(result.lon - LON) < 0.25
-        assert result.units["2t"] == "°C"
+        assert [p.code for p in result.params] == ["2t"]
+        assert result.params[0].display_unit == "°C"
         assert RUN_ID in result.expected
         assert result.expected[RUN_ID].valid_times == VALID_TIMES
         assert result.expected[RUN_ID].member_types == ["cf", "pf"]
@@ -790,18 +792,17 @@ class TestStream:
     @pytest.mark.asyncio
     async def test_init_event_carries_units_for_arome_native_params(self, tmp_path):
         """The stream's init event sends each requested param's display unit
-        to the client. AROME native params (sp, CAPE_INS, etc.) must have
+        to the client. AROME native params (sp, cape, etc.) must have
         meaningful unit strings, not empty fallbacks."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = store.create_run("arome-france", INIT_TIME)
         reader = Reader(store)
         result = await reader.stream(
-            ["sp", "CAPE_INS", "max_10efg"], 48.86, 2.35, [run],
+            ["sp", "cape", "max_10efg"], 48.86, 2.35, [run],
         )
         result.stop()  # don't iterate the polling loop
-        assert result.units["sp"] == "hPa"
-        assert result.units["CAPE_INS"] == "J/kg"
-        assert result.units["max_10efg"] == "m/s"
+        units = {p.code: p.display_unit for p in result.params}
+        assert units == {"sp": "hPa", "cape": "J/kg", "max_10efg": "m/s"}
         store.close()
 
     @pytest.mark.asyncio

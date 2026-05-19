@@ -1809,14 +1809,14 @@ class TestRemoteFileExpectedParams:
             endpoint="arome", subgroup="001", member_type="fc",
             packages={
                 "SP1": ["2t", "10u", "10v"],
-                "SP2": ["sp", "CAPE_INS"],
+                "SP2": ["sp", "cape"],
             },
         )
         files = source.files_for_run(datetime(2026, 5, 1, 0), [0])
         sp1 = next(f for f in files if "SP1" in f.url)
         sp2 = next(f for f in files if "SP2" in f.url)
         assert sp1.expected_params == frozenset({"2t", "10u", "10v"})
-        assert sp2.expected_params == frozenset({"sp", "CAPE_INS"})
+        assert sp2.expected_params == frozenset({"sp", "cape"})
         # Union still surfaces as source.params so the reader can use it
         # to compute native_params for the model.
-        assert set(source.params) == {"2t", "10u", "10v", "sp", "CAPE_INS"}
+        assert set(source.params) == {"2t", "10u", "10v", "sp", "cape"}

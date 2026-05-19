@@ -27,6 +27,7 @@ import httpx
 import numpy as np
 from omfiles import OmFileWriter
 
+from ecmwf_charts.param import Param
 from ecmwf_charts.reader import GRID_REGISTRY, _UNSTRUCTURED_GRIDS
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
@@ -44,11 +45,6 @@ TRANSPORT_RETRY_CODES = frozenset([429, 500, 502, 503, 504])
 # Conversions are keyed by the GRIB unit string (from eccodes). The
 # target is always meteorological display units (°C, mm, %, m/s).
 # The OM scale_factor is determined by the target unit.
-
-# Non-WMO shortNames reported by some providers (e.g. DWD).
-_SHORTNAME_ALIASES = {
-    "CLCT": "tcc",
-}
 
 # GRIB unit → (display unit label, add, mul) to convert to meteorological units.
 _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
@@ -106,12 +102,17 @@ def _convert_to_om(
     with open(grib_path, "rb") as f:
         while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
             try:
-                param = eccodes.codes_get(msgid, "shortName")
-                param = _SHORTNAME_ALIASES.get(param, param)
+                short = eccodes.codes_get(msgid, "shortName")
+                leveltype = eccodes.codes_get(msgid, "typeOfLevel")
+                level = eccodes.codes_get(msgid, "level")
+                try:
+                    p = Param.from_grib(short, leveltype, level)
+                except ValueError:
+                    # Not a param we recognize — local-table "unknown"
+                    # messages or extras in bulk grib files. Silently skip.
+                    continue
+                param = p.code
                 if param not in expected_params:
-                    # Not one we ingest. Subsumes the eccodes "unknown" case
-                    # for local-table products (Météo-France) and silently
-                    # drops any extras in bulk grib files.
                     continue
                 units = eccodes.codes_get(msgid, "units")
                 # Accumulated precip: the GRIB stores the integral over
