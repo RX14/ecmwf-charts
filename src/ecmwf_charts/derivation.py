@@ -115,6 +115,24 @@ def _d_from_q_t_at_850(values: dict[str, list[float | None]]) -> list[float | No
     return out
 
 
+def _wind_speed(u_key: str, v_key: str):
+    """Closure returning a recipe compute that produces sqrt(u² + v²)
+    elementwise from the named u and v traces. Works for any (u, v)
+    pair — surface 10u/10v → 10si, pressure-level u@850hPa/v@850hPa →
+    ws@850hPa, etc."""
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        us = values[u_key]
+        vs = values[v_key]
+        out: list[float | None] = []
+        for u, v in zip(us, vs):
+            if u is None or v is None:
+                out.append(None)
+                continue
+            out.append(math.sqrt(u * u + v * v))
+        return out
+    return compute
+
+
 def _thw_from_t_d_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
     """Wet-bulb potential temperature at 850 hPa from t + Td (both °C).
     Compute θ_e via Bolton 1980, then bisect to find the saturated parcel
@@ -172,6 +190,8 @@ RECIPES: dict[str, list[Recipe]] = {
     ],
     "d@850hPa":   [Recipe(deps=["q@850hPa", "t@850hPa"],       compute=_d_from_q_t_at_850)],
     "thw@850hPa": [Recipe(deps=["t@850hPa", "d@850hPa"],       compute=_thw_from_t_d_at_850)],
+    "10si":       [Recipe(deps=["10u", "10v"],                 compute=_wind_speed("10u", "10v"))],
+    "ws@850hPa":  [Recipe(deps=["u@850hPa", "v@850hPa"],       compute=_wind_speed("u@850hPa", "v@850hPa"))],
 }
 
 

@@ -32,7 +32,7 @@ _UNIT_TO_LEVELTYPE = {
 _PRESSURE_PARAMS = {
     "t": "°C", "d": "°C", "thw": "°C",
     "r": "%", "q": "g/kg",
-    "u": "m/s", "v": "m/s",
+    "u": "m/s", "v": "m/s", "ws": "m/s",
     "gh": "m",
 }
 
@@ -47,6 +47,7 @@ _FLAT_PARAMS = {
     "skt":       ("surface",            0, "°C"),
     "10u":       ("heightAboveGround", 10, "m/s"),
     "10v":       ("heightAboveGround", 10, "m/s"),
+    "10si":      ("heightAboveGround", 10, "m/s"),
     "max_10efg": ("heightAboveGround", 10, "m/s"),
     "max_10nfg": ("heightAboveGround", 10, "m/s"),
     "sp":        ("surface",            0, "hPa"),

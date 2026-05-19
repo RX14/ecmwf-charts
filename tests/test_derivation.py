@@ -141,6 +141,43 @@ class TestWetBulbPotentialFromTDAt850:
         assert self._compute(10.0, None) is None
 
 
+class TestWindSpeed:
+    """Wind speed magnitude is sqrt(u² + v²) per member at each (vt, mt)
+    point. Same recipe shape applies at surface (10u, 10v → 10si) and at
+    pressure levels (u@850hPa, v@850hPa → ws@850hPa)."""
+
+    def test_surface_recipe_computes_magnitude(self):
+        result = RECIPES["10si"][0].compute({"10u": [3.0], "10v": [4.0]})
+        assert abs(result[0] - 5.0) < 1e-6
+
+    def test_pressure_level_recipe_computes_magnitude(self):
+        result = RECIPES["ws@850hPa"][0].compute({
+            "u@850hPa": [6.0], "v@850hPa": [8.0],
+        })
+        assert abs(result[0] - 10.0) < 1e-6
+
+    def test_zero_components_yield_zero(self):
+        result = RECIPES["10si"][0].compute({"10u": [0.0], "10v": [0.0]})
+        assert result[0] == 0.0
+
+    def test_negative_components_still_yield_positive_magnitude(self):
+        result = RECIPES["10si"][0].compute({"10u": [-3.0], "10v": [-4.0]})
+        assert abs(result[0] - 5.0) < 1e-6
+
+    def test_propagates_none(self):
+        assert RECIPES["10si"][0].compute({"10u": [None], "10v": [4.0]})[0] is None
+        assert RECIPES["10si"][0].compute({"10u": [3.0], "10v": [None]})[0] is None
+
+    def test_per_member_array_handled(self):
+        result = RECIPES["10si"][0].compute({
+            "10u": [3.0, 0.0, None],
+            "10v": [4.0, 5.0, 2.0],
+        })
+        assert abs(result[0] - 5.0) < 1e-6
+        assert result[1] == 5.0
+        assert result[2] is None
+
+
 class TestRandomOverlapTcc:
     """TCC = 1 − (1−L)(1−M)(1−H), values in % (0–100)."""
 
@@ -258,6 +295,8 @@ class TestServableParams:
             "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "tcw",
             "d@850hPa",
             "thw@850hPa",
+            "10si",
+            "ws@850hPa",
         }
 
     def test_arome_gains_2d_tp_tcc_via_derivation(self):
