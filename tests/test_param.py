@@ -10,7 +10,7 @@ asserting it equals itself).
 
 import pytest
 
-from ecmwf_charts.param import Param
+from ecmwf_charts.param import Param, resolve_unknown_triplet
 
 
 class TestFromCode:
@@ -112,6 +112,32 @@ class TestCode:
         # All non-pressure-level Params are flat WMO IDs where the
         # shortName already encodes everything; the code is the short.
         assert Param("tcwv", "entireAtmosphere", 0, "mm").code == "tcwv"
+
+
+class TestResolveUnknownTriplet:
+    """``resolve_unknown_triplet`` is the bridge for centres that publish
+    strict WMO codes (CMC, NCEP) whose triplets ECMWF's local-table-favouring
+    eccodes default install reports as shortName='unknown'. Callers feed
+    the (discipline, category, parameter) triplet from the message and
+    get back (canonical_short, GRIB_units) for entries we know."""
+
+    def test_total_precipitation_triplet_resolves_to_tp(self):
+        # (0, 1, 8) is WMO standard for Total Precipitation. eccodes
+        # bundles only (0, 1, 52) tprate, so this triplet needs our
+        # explicit mapping for CMC to work.
+        assert resolve_unknown_triplet(0, 1, 8) == ("tp", "kg m**-2")
+
+    def test_total_cloud_cover_triplet_resolves_to_tcc(self):
+        # CMC publishes total cloud cover at (0, 6, 1) with 0-100% values.
+        assert resolve_unknown_triplet(0, 6, 1) == ("tcc", "%")
+
+    def test_unknown_triplet_returns_none(self):
+        # Triplets we haven't surfaced from a real GRIB return None;
+        # the caller skips the message rather than raising. Adding
+        # support for a new param means adding the triplet to the
+        # table, never silently inferring.
+        assert resolve_unknown_triplet(0, 0, 99) is None
+        assert resolve_unknown_triplet(99, 99, 99) is None
 
 
 class TestRoundTrip:

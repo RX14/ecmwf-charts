@@ -88,6 +88,10 @@ GRID_REGISTRY: dict[str, RegularGrid] = {
     # 0-360 convention (328 = -32). Same grid used by deterministic
     # ARPEGE and PE-ARPEGE.
     "arpege_eurat01":         RegularGrid(ni=741, nj=521, lat0=72.0, lon0=328.0, dlat=0.1, dlon=0.1),
+    # CMC GDPS 0.15° global lat-lon. South-first scan (lat0=-90, dlat
+    # negative). lon0=180 (anti-meridian), so the grid wraps the date
+    # line -- nearest() handles wrap via mod-360.
+    "cmc_gem_0.15":           RegularGrid(ni=2400, nj=1201, lat0=-90.0, lon0=180.0, dlat=-0.15, dlon=0.15),
 }
 
 # Grid ID for shipped unstructured grids (uuid → model directory name).
@@ -113,6 +117,7 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "icon-eu-eps":  "ae487d28fe2e11e4af85e50a2a56a360",
     "arome-france": "meteofrance_eurw1s100",
     "arpege-eurat01": "arpege_eurat01",
+    "gem":          "cmc_gem_0.15",
 }
 
 

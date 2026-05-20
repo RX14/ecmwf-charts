@@ -174,6 +174,35 @@ class TestConvertToOm:
         params = sorted(p for p, _, _ in result)
         assert params == ["cape", "sp"]
 
+    def test_resolves_wmo_triplet_when_shortname_unknown(self, tmp_path):
+        """CMC publishes total precipitation as the WMO triplet (0,1,8)
+        which eccodes' bundled tables don't map to a shortName -- it
+        comes back as 'unknown'. The ingester's triplet fallback in
+        ``_convert_to_om`` recovers the canonical ``tp`` short and uses
+        the table's GRIB-units override (kg m**-2) for conversion. The
+        third message in the fixture carries a triplet that's NOT in
+        the fallback table -- it must be silently skipped, like any
+        other unknown."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        _, result = _convert_to_om(
+            FIXTURES / "cmc_wmo_triplet.grib2", tmp_path, "fc", {"tp", "tcc"},
+        )
+        params = sorted(p for p, _, _ in result)
+        assert params == ["tcc", "tp"]
+        # tp's mm conversion (×1 from kg m**-2) preserves the base value
+        # range. The fixture wrote base=2.5 with per-cell variation up to
+        # a few mm -- well within the OM scale precision (0.1mm).
+        tp_path = next(path for p, _, path in result if p == "tp")
+        reader = OmFileReader(str(tp_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "mm"
+        reader.close()
+        # tcc keeps its 0-100 range (% identity), no scaling artefact.
+        tcc_path = next(path for p, _, path in result if p == "tcc")
+        reader = OmFileReader(str(tcc_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "%"
+        reader.close()
+
     def test_pa_converted_to_hpa(self, tmp_path):
         """sp (Pa) values should be in hPa (×0.01), not raw Pa."""
         from ecmwf_charts.ingester import _convert_to_om

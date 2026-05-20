@@ -14,6 +14,8 @@ import eccodes
 import httpx
 import pytest
 
+from ecmwf_charts.cmc import CMCSource
+from ecmwf_charts.cmc.sources import LogMatch as CMCLogMatch
 from ecmwf_charts.dwd import DWDSource, _fetch_bz2
 from ecmwf_charts.ecmwf import (
     ECMWFSource,
@@ -866,6 +868,161 @@ class TestDWDSourcePathToRemoteFile:
             "icon-d2_germany_icosahedral_single-level_2026041300_006_2d_t_2m.grib2.bz2"
         )
         assert source.path_to_remote_file(path) is None
+
+
+# -- CMCSource.path_to_remote_file --
+
+class TestCMCSourcePathToRemoteFile:
+    """Inverse of files_for_run for CMC's MSC Datamart scheme. Given a
+    published AMQP path, recognise if it belongs to this source and
+    return a LogMatch carrying the parsed init_time and a RemoteFile.
+
+    CMC publishes per-(param, level, step) files under
+    ``{YYYYMMDD}/WXO-DD/model_gem_global/15km/grib2/lat_lon/{HH}/{step:03d}/``
+    with filenames carrying their own (param, leveltype, level, init,
+    step) metadata. The parser cross-checks the directory cycle hour
+    against the filename's init timestamp and rejects mismatches.
+    """
+
+    _GDPS_PARAMS = [
+        "2t", "2d", "10u", "10v", "tp", "tcc",
+        "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "r@850hPa",
+        "t@700hPa", "u@700hPa", "v@700hPa", "q@700hPa", "r@700hPa",
+    ]
+
+    def test_parses_surface_2t_path(self, mock_office):
+        source = CMCSource(mock_office(), self._GDPS_PARAMS, member_type="fc")
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
+            "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P003.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert isinstance(match, CMCLogMatch)
+        assert match.init_time == datetime(2026, 5, 20, 0)
+        assert match.file.relative_path == "fc_2t_003.grib2"
+        assert match.file.member_type == "fc"
+        assert match.file.expected_params == frozenset({"2t"})
+        assert match.file.url.endswith(path)
+
+    def test_parses_pressure_level_t850_path(self, mock_office):
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/12/024/"
+            "CMC_glb_TMP_ISBL_850_latlon.15x.15_2026052012_P024.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.init_time == datetime(2026, 5, 20, 12)
+        assert match.file.relative_path == "fc_t@850hPa_024.grib2"
+        assert match.file.expected_params == frozenset({"t@850hPa"})
+
+    def test_parses_pressure_level_at_700(self, mock_office):
+        """The level integer is variable -- not a fixed substring -- so
+        the parser must extract it correctly for any level we care about."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/006/"
+            "CMC_glb_UGRD_ISBL_700_latlon.15x.15_2026052000_P006.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.file.expected_params == frozenset({"u@700hPa"})
+
+    def test_returns_none_for_pressure_level_outside_our_set(self, mock_office):
+        """GDPS publishes 33 pressure levels; we only ingest 850 and 700.
+        A path for an unconfigured level (1000, 500, etc.) must not be
+        claimed -- even though the file shape matches our regex."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
+            "CMC_glb_TMP_ISBL_500_latlon.15x.15_2026052000_P003.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_apcp_window_accumulation(self, mock_office):
+        """CMC publishes three precip variants per step: APCP_SFC_0
+        (cumulative since init), APCP-Accum1h_SFC_0, APCP-Accum3h_SFC_0
+        (rolling windows). We ingest only the cumulative one -- the
+        window variants would collide in the OM filename and have
+        different deaccumulation semantics."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/024/"
+            "CMC_glb_APCP-Accum3h_SFC_0_latlon.15x.15_2026052000_P024.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_unconfigured_param(self, mock_office):
+        """A source configured with our day-1 list must not match params
+        like ABSV or DEPR that CMC also publishes but we don't want."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
+            "CMC_glb_ABSV_ISBL_850_latlon.15x.15_2026052000_P003.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_geps_path_on_det_source(self, mock_office):
+        """The GDPS source must not claim GEPS ensemble paths, even though
+        the filename portion (TMP_ISBL_850, etc.) is shared between the
+        two product types."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+            "CMC_geps-raw_TMP_ISBL_850_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_unrelated_path_shapes(self, mock_office):
+        """Citypage, alda.log, gibberish -- none of these match the CMC
+        Datamart scheme. Path parser must be strict to its scheme."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        assert source.path_to_remote_file(
+            "20260520/WXO-DD/citypage_weather/BC/19/something.xml",
+        ) is None
+        assert source.path_to_remote_file("not a path at all") is None
+        assert source.path_to_remote_file("") is None
+
+    def test_returns_none_for_inconsistent_cycle_hour(self, mock_office):
+        """The cycle directory and the filename's init timestamp are
+        redundant in CMC's scheme. If they disagree, the path is
+        malformed; return None rather than silently trusting one."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/12/003/"
+            "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P003.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_inconsistent_step(self, mock_office):
+        """Step appears twice in the path (directory and filename's P-suffix);
+        a mismatch implies a corrupt or out-of-scheme path."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
+            "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P006.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_round_trip_with_files_for_run(self, mock_office):
+        """For every file produced by files_for_run, stripping the URL
+        prefix and feeding the path back into path_to_remote_file must
+        recover an equal RemoteFile. Guards against drift between the
+        URL builder (used by CLI rebuild) and the path parser (used by
+        AMQP dispatch)."""
+        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        init = datetime(2026, 5, 20, 0)
+        steps = [0, 3, 24, 240]
+        files = source.files_for_run(init, steps)
+        # Sanity: we should get one file per (param, step) for params
+        # we know how to encode in a URL.
+        assert len(files) == len(steps) * len(self._GDPS_PARAMS)
+        for original in files:
+            path = original.url.removeprefix("https://dd.weather.gc.ca/")
+            match = source.path_to_remote_file(path)
+            assert match is not None, f"Failed to parse {path}"
+            assert match.init_time == init
+            assert match.file == original
 
 
 # -- _fetch_bz2 --

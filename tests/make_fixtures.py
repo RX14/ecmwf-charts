@@ -107,6 +107,31 @@ def write_pressure_level_message(
     eccodes.codes_release(msgid)
 
 
+def write_wmo_triplet_message(
+    f, discipline: int, category: int, parameter: int,
+    base: float, step: int = 0, grid: dict = GRID,
+):
+    """Write a GRIB message identified only by its (discipline, category,
+    parameter) triplet, with no shortName override. Used to simulate
+    CMC's encoding of total precipitation as the WMO triplet (0, 1, 8)
+    which eccodes' bundled tables don't map -- the ingester's triplet
+    fallback in ``Param.from_grib`` is what catches these."""
+    msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+    for k, v in grid.items():
+        eccodes.codes_set(msgid, k, v)
+    eccodes.codes_set(msgid, "packingType", "grid_simple")
+    eccodes.codes_set(msgid, "bitsPerValue", 16)
+    eccodes.codes_set(msgid, "discipline", discipline)
+    eccodes.codes_set(msgid, "parameterCategory", category)
+    eccodes.codes_set(msgid, "parameterNumber", parameter)
+    eccodes.codes_set(msgid, "dataDate", 20260410)
+    eccodes.codes_set(msgid, "dataTime", 1200)
+    eccodes.codes_set(msgid, "stepRange", str(step))
+    eccodes.codes_set_values(msgid, make_values(base, step, 0, n=grid["Ni"] * grid["Nj"]))
+    eccodes.codes_write(msgid, f)
+    eccodes.codes_release(msgid)
+
+
 def write_unknown_message(f, base: float, grid: dict = GRID):
     """A message whose discipline/category/paramNumber falls outside any loaded
     eccodes table — read back as shortName='unknown'. Mirrors Météo-France
@@ -208,6 +233,18 @@ def main():
         write_message(f, "CAPE_INS", 1500.0, 0, centre="lfpw", grid=AROME_GRID)
         write_unknown_message(f, 0.0, grid=AROME_GRID)
     print(f"wrote {arome_path} ({arome_path.stat().st_size} bytes)")
+
+    # CMC-style fixture: total precipitation and total cloud cover encoded
+    # as their WMO triplets (0,1,8) and (0,6,1). eccodes returns
+    # shortName='unknown' for both; the ingester's triplet fallback in
+    # _convert_to_om recovers the canonical param. The third message uses
+    # a triplet that's not in the fallback table -- it must be skipped.
+    cmc_path = FIXTURE_DIR / "cmc_wmo_triplet.grib2"
+    with open(cmc_path, "wb") as f:
+        write_wmo_triplet_message(f, 0, 1, 8, base=2.5, step=3)   # tp (kg/m**-2)
+        write_wmo_triplet_message(f, 0, 6, 1, base=40.0, step=3)  # tcc (%)
+        write_wmo_triplet_message(f, 0, 16, 193, base=0.0, step=3)  # genuinely unknown
+    print(f"wrote {cmc_path} ({cmc_path.stat().st_size} bytes)")
 
     # eccodes indexes for steps 0 and 6 only — step 12 left without
     # so tests exercise both the index path and the scan path

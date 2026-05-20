@@ -59,11 +59,10 @@ def test_meteofrance_office_serves_arpege_eurat01_with_pf_member_type():
     assert member_types == ["fc", "pf"]
 
 
-def test_offices_module_aggregates_all_three():
+def test_offices_module_aggregates_every_office():
     """offices.OFFICES collects every office singleton."""
     from ecmwf_charts.offices import OFFICES
-    assert len(OFFICES) == 3
-    assert sorted(o.name for o in OFFICES) == ["dwd", "ecmwf", "meteofrance"]
+    assert sorted(o.name for o in OFFICES) == ["cmc", "dwd", "ecmwf", "meteofrance"]
 
 
 def test_each_office_satisfies_office_protocol():

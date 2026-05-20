@@ -58,6 +58,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
   { label: 'ARPEGE-EU', apiModels: ['arpege-eurat01'] },
   { label: 'AROME', apiModels: ['arome-france'] },
+  { label: 'GEM', apiModels: ['gem'] },
 ]
 
 export type PrecipMode = 'rate' | 'accumulated'
@@ -78,6 +79,7 @@ export const MODEL_COLORS: Record<string, string> = {
   'ICON-D2-RUC': '#7c3aed',
   'ARPEGE-EU': '#a14d65',   // dusty rose — same family as AROME but muted
   AROME: '#e11d48',
+  GEM: '#b91c1c',           // deep red — maple-leaf nod, distinct from the AROME/ARPEGE rose family
 }
 
 export const PARAMS: ParamConfig[] = [

@@ -77,6 +77,30 @@ _SHORTNAME_ALIASES = {
     "CAPE_INS": "cape",
 }
 
+# WMO GRIB2 (discipline, parameterCategory, parameterNumber) triplets to
+# (canonical_short, GRIB_units) used by ``resolve_unknown_triplet`` as a
+# fallback when eccodes returns shortName='unknown'. eccodes' bundled
+# definitions favour ECMWF's centre-local table; centres that publish
+# strict WMO codes (CMC, NCEP, JMA) end up with 'unknown' for entries
+# ECMWF never used (notably (0,1,8) total precipitation and (0,6,1)
+# total cloud cover -- ECMWF encodes those as their own paramIds 228228
+# and 164). Triplet identification is the canonical GRIB2 path; this
+# table is the bridge for centres that don't share ECMWF's local table.
+_WMO_TRIPLET_TO_SHORT: dict[tuple[int, int, int], tuple[str, str]] = {
+    (0, 1, 8): ("tp", "kg m**-2"),
+    (0, 6, 1): ("tcc", "%"),
+}
+
+
+def resolve_unknown_triplet(
+    discipline: int, category: int, parameter: int,
+) -> tuple[str, str] | None:
+    """When eccodes returns shortName='unknown', look up the WMO triplet
+    in ``_WMO_TRIPLET_TO_SHORT`` and return (canonical_short, units).
+    Returns None for triplets we don't recognize -- callers should skip
+    the message rather than raise."""
+    return _WMO_TRIPLET_TO_SHORT.get((discipline, category, parameter))
+
 _LEVELPART_RE = re.compile(r"^(\d+)([a-zA-Z]+)$")
 
 

@@ -27,7 +27,7 @@ import httpx
 import numpy as np
 from omfiles import OmFileWriter
 
-from ecmwf_charts.param import Param
+from ecmwf_charts.param import Param, resolve_unknown_triplet
 from ecmwf_charts.reader import GRID_REGISTRY, _UNSTRUCTURED_GRIDS
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
@@ -105,6 +105,21 @@ def _convert_to_om(
         while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
             try:
                 short = eccodes.codes_get(msgid, "shortName")
+                units = eccodes.codes_get(msgid, "units")
+                # eccodes returns 'unknown' for valid WMO triplets that
+                # ECMWF's local table doesn't cover (notably (0,1,8) tp
+                # and (0,6,1) tcc as published by CMC and other WMO-
+                # strict centres). Fall back to triplet lookup; skip
+                # the message only if the triplet isn't one we want.
+                if short == "unknown":
+                    resolved = resolve_unknown_triplet(
+                        eccodes.codes_get(msgid, "discipline"),
+                        eccodes.codes_get(msgid, "parameterCategory"),
+                        eccodes.codes_get(msgid, "parameterNumber"),
+                    )
+                    if resolved is None:
+                        continue
+                    short, units = resolved
                 leveltype = eccodes.codes_get(msgid, "typeOfLevel")
                 level = eccodes.codes_get(msgid, "level")
                 try:
@@ -116,7 +131,6 @@ def _convert_to_om(
                 param = p.code
                 if param not in expected_params:
                     continue
-                units = eccodes.codes_get(msgid, "units")
                 # Accumulated precip: the GRIB stores the integral over
                 # the accumulation window in kg/m², but eccodes reports
                 # the parameter's base "rate" label (kg m**-2 s**-1).
