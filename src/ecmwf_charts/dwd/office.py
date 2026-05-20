@@ -9,6 +9,7 @@ have a detect-poll phase.
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
 
 import httpx
 
@@ -46,9 +47,9 @@ class DWDProduct:
     source: DWDSource | DWDV1Source
     analysis_steps: list[int] = field(default_factory=list)
 
-    def steps_for(self, hour: int) -> list[int]:
+    def steps_for(self, init_time: datetime) -> list[int]:
         if isinstance(self.steps, dict):
-            return self.steps[hour]
+            return self.steps[init_time.hour]
         return self.steps
 
 

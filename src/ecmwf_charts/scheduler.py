@@ -82,7 +82,7 @@ class Scheduler:
         if not await self._sleep_until(earliest, stop):
             return
 
-        steps = self.config.steps_for(init_time.hour)
+        steps = self.config.steps_for(init_time)
         files = self.config.source.files_for_run(init_time, steps)
         if not files:
             return

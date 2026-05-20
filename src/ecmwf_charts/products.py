@@ -39,9 +39,9 @@ class ProductConfig:
     source: Source   # the Source protocol from source.py
     analysis_steps: list[int] = ()  # steps to store as analysis (empty = no analysis)
 
-    def steps_for(self, hour: int) -> list[int]:
+    def steps_for(self, init_time: datetime) -> list[int]:
         if isinstance(self.steps, dict):
-            return self.steps[hour]
+            return self.steps[init_time.hour]
         return self.steps
 
     def release_minutes_for(self, hour: int) -> int:
@@ -133,9 +133,10 @@ class Office:
             )
             return valid_times, ["an"]
 
-        # Forecast: enumerate steps for the init hour
-        hour = run.init_time.hour
-        all_steps = sorted({s for p in relevant for s in p.steps_for(hour)})
+        # Forecast: enumerate steps for this init_time. Step lists may
+        # depend on (date, hour) -- e.g. CMC GEPS extended runs on
+        # Mon/Thu 00Z -- so we pass init_time, not just the hour.
+        all_steps = sorted({s for p in relevant for s in p.steps_for(run.init_time)})
         valid_times = [
             (run.init_time + timedelta(hours=s)).isoformat()
             for s in all_steps

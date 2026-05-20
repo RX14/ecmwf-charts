@@ -309,15 +309,15 @@ class TestDetect:
 
 
 class TestStepsFor:
-    def test_list_returns_same_for_any_hour(self):
+    def test_list_returns_same_for_any_init_time(self):
         config = make_config(steps=[0, 6, 12])
-        assert config.steps_for(0) == [0, 6, 12]
-        assert config.steps_for(12) == [0, 6, 12]
+        assert config.steps_for(datetime(2026, 5, 20, 0)) == [0, 6, 12]
+        assert config.steps_for(datetime(2026, 5, 20, 12)) == [0, 6, 12]
 
-    def test_dict_returns_per_hour(self):
+    def test_dict_returns_per_init_hour(self):
         config = make_config(steps={0: [0, 6, 12], 6: [0, 6]})
-        assert config.steps_for(0) == [0, 6, 12]
-        assert config.steps_for(6) == [0, 6]
+        assert config.steps_for(datetime(2026, 5, 20, 0)) == [0, 6, 12]
+        assert config.steps_for(datetime(2026, 5, 20, 6)) == [0, 6]
 
 
 class TestExpectedForModel:
