@@ -162,13 +162,17 @@ function scaleColor(value: number, scale: [number, number, number, number][]): [
 }
 
 function deaccumulate(values: number[]): number[] {
-  return values.map((v, i) => i === 0 ? v : Math.max(0, v - values[i - 1]))
+  // vals[i] = precip during the interval starting at times[i], stamped at
+  // the left edge. Pixel at dataTime in (times[si], times[si+1]] naturally
+  // maps to vals[si] in the renderers without any offset logic.
+  return values.map((v, i) =>
+    i < values.length - 1 ? Math.max(0, values[i + 1] - v) : 0)
 }
 
 function precipRate(values: number[], times: number[]): number[] {
   const deacc = deaccumulate(values)
   return deacc.map((v, i) => {
-    const dt = i === 0 ? 0 : (times[i] - times[i - 1]) / 3600_000  // hours
+    const dt = i < times.length - 1 ? (times[i + 1] - times[i]) / 3600_000 : 0
     return dt > 0 ? v / dt : 0
   })
 }
@@ -841,34 +845,12 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
 }
 
 
-/** Merge analysis into a member trace. Analysis values replace member values
- *  where analysis has coverage. Member values kept outside analysis range. */
-function mergeAnalysis(member: Trace, analysis: Trace): Trace {
-  const anStart = analysis.times[0], anEnd = analysis.times[analysis.times.length - 1]
-  const times: number[] = []
-  const values: number[] = []
-
-  for (let i = 0; i < analysis.times.length; i++) {
-    times.push(analysis.times[i])
-    values.push(analysis.values[i])
-  }
-  for (let i = 0; i < member.times.length; i++) {
-    if (member.times[i] >= anStart && member.times[i] <= anEnd) continue
-    times.push(member.times[i])
-    values.push(member.values[i])
-  }
-
-  const idx = times.map((_, i) => i).sort((a, b) => times[a] - times[b])
-  return { ...member, times: idx.map(i => times[i]), values: idx.map(i => values[i]) }
-}
-
 function renderMemberStrip(
   canvas: HTMLCanvasElement, chart: ECharts,
   traces: Trace[],
   xMinData: number, xMaxData: number, dataLeft: number, dataW: number,
   scale: [number, number, number, number][],
   stepwise = false,
-  analysisTrace?: Trace,
 ) {
   if (!traces.length) return
 
@@ -929,8 +911,7 @@ function renderMemberStrip(
   const ordered: { trace: Trace; yStart: number; rows: number }[] = []
   let yOff = 0
   for (const { trace, rows } of allSorted) {
-    const merged = analysisTrace ? mergeAnalysis(trace, analysisTrace) : trace
-    ordered.push({ trace: merged, yStart: yOff, rows })
+    ordered.push({ trace, yStart: yOff, rows })
     yOff += rows
   }
 
@@ -1097,10 +1078,8 @@ function renderStripCanvas(
     : (t: Trace) => t.values
   const realTraces = pd.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
                               .map(t => ({ ...t, values: transform(t) }))
-  const an = pd.traces.find(t => t.member_type === 'an')
-  const anTransformed = an ? { ...an, values: transform(an) } : undefined
   renderMemberStrip(canvas, chart, realTraces, xMin, xMax, dataLeft, dataW,
-                    scale, strip.ramp === 'precip', anTransformed)
+                    scale, strip.ramp === 'precip')
 }
 
 function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>, uKey: string, vKey: string) {
