@@ -67,17 +67,23 @@ _CMC_SHORT_TO_FIXED = {v: k for k, v in _CMC_FIXED_PARAM.items()}
 _CMC_SHORT_TO_PL_PREFIX = {v: k for k, v in _CMC_PL_PREFIX.items()}
 
 
-# Datamart path patterns. GDPS (15km deterministic) lives under
-# ``{date}/WXO-DD/model_gem_global/15km/grib2/lat_lon/{cycle:02d}/{step:03d}/``;
-# the filename encodes the param + level type + level + grid + init + step.
-# The cycle directory and the init-time timestamp inside the filename
-# are redundant; we cross-check them and reject malformed paths.
-_GDPS_PATH_RE = re.compile(
-    r"^(?P<date>\d{8})/WXO-DD/model_gem_global/15km/grib2/lat_lon/"
-    r"(?P<hh>\d{2})/(?P<step>\d{3})/"
-    r"CMC_glb_(?P<filename_param>[A-Z0-9_-]+)"
-    r"_latlon\.15x\.15_(?P<ts>\d{10})_P(?P<step2>\d{3})\.grib2$"
-)
+def _compile_path_re(endpoint: str, filename_prefix: str, grid_string: str,
+                     filename_suffix: str) -> re.Pattern:
+    """Build the path regex from the per-product knobs. The endpoint
+    (slash-separated path segment), filename prefix, grid string and
+    optional ``_allmbrs``-style suffix come from the CMCSource ctor;
+    the cycle directory, step folder, filename param token, init
+    timestamp and trailing step number are extracted as named groups
+    shared with the inverse URL builder.
+    """
+    return re.compile(
+        r"^(?P<date>\d{8})/WXO-DD/" + re.escape(endpoint) + r"/"
+        r"(?P<hh>\d{2})/(?P<step>\d{3})/"
+        + re.escape(filename_prefix) + r"_(?P<filename_param>[A-Z0-9_-]+)"
+        r"_" + re.escape(grid_string)
+        + r"_(?P<ts>\d{10})_P(?P<step2>\d{3})"
+        + re.escape(filename_suffix) + r"\.grib2$"
+    )
 
 
 def _param_to_file_token(param: str) -> str | None:
@@ -102,21 +108,49 @@ def _param_to_file_token(param: str) -> str | None:
 
 
 class CMCSource:
-    """CMC GDPS deterministic source (15km global lat-lon).
+    """Configurable source for any CMC MSC-Datamart product. One class
+    covers both GDPS (15 km deterministic) and GEPS (0.5° ensemble with
+    21 members per ``_allmbrs`` GRIB); the URL surroundings differ but
+    the filename token convention (``TMP_ISBL_850`` etc.) is shared,
+    and member-file shape (single vs allmbrs) is handled downstream in
+    the ingester rather than here.
 
-    Event-driven: ``path_to_remote_file`` reverse-parses an AMQP-announced
-    path into a RemoteFile + init_time when the path matches one of our
-    configured params, returning None otherwise. The Office dispatch
-    loop tries each product's source in turn until one claims the path.
+    Knobs:
+
+    * ``endpoint`` -- path segment under ``{date}/WXO-DD/`` (slash-
+      separated), e.g. ``model_gem_global/15km/grib2/lat_lon`` for GDPS
+      or ``ensemble/geps/grib2/raw`` for GEPS.
+    * ``filename_prefix`` -- ``CMC_glb`` (GDPS) or ``CMC_geps-raw`` (GEPS).
+    * ``grid_string`` -- the grid spec inside the filename:
+      ``latlon.15x.15`` for GDPS, ``latlon0p5x0p5`` for GEPS.
+    * ``filename_suffix`` -- trailing token before ``.grib2``: ``""``
+      for GDPS, ``_allmbrs`` for GEPS.
+    * ``binding_steps`` -- which step folders to bind AMQP topics on.
     """
 
     name = "cmc"
 
-    def __init__(self, office, params: list[str], member_type: str = "fc"):
+    def __init__(
+        self, office, params: list[str], *,
+        endpoint: str,
+        filename_prefix: str,
+        grid_string: str,
+        binding_steps: list[int],
+        filename_suffix: str = "",
+        member_type: str = "fc",
+    ):
         self._office = office
         self.params = params
         self.member_types = [member_type]
         self.http: httpx.Client | None = None  # set by Office.run
+        self._endpoint = endpoint
+        self._filename_prefix = filename_prefix
+        self._grid_string = grid_string
+        self._filename_suffix = filename_suffix
+        self._binding_steps = binding_steps
+        self._path_re = _compile_path_re(
+            endpoint, filename_prefix, grid_string, filename_suffix,
+        )
 
     @property
     def stored_member_types(self) -> list[str]:
@@ -152,9 +186,10 @@ class CMCSource:
                 if token is None:
                     continue
                 url = (
-                    f"{CMC_BASE}/{date_str}/WXO-DD/model_gem_global/"
-                    f"15km/grib2/lat_lon/{cycle:02d}/{step:03d}/"
-                    f"CMC_glb_{token}_latlon.15x.15_{ts}_P{step:03d}.grib2"
+                    f"{CMC_BASE}/{date_str}/WXO-DD/{self._endpoint}/"
+                    f"{cycle:02d}/{step:03d}/"
+                    f"{self._filename_prefix}_{token}_{self._grid_string}"
+                    f"_{ts}_P{step:03d}{self._filename_suffix}.grib2"
                 )
                 files.append(RemoteFile(
                     url=url,
@@ -172,11 +207,15 @@ class CMCSource:
 
         Patterns wildcard the date segment (so day rollover doesn't
         require re-binding) and the cycle segment (we accept both 00
-        and 12), targeting only the step folders 0..240 by 3h.
+        and 12). The step set comes from ``binding_steps`` -- GEPS uses
+        its extended-run union so Mon/Thu 00Z stepfolders > 384h are
+        also bound; on non-extended cycles those folders just don't
+        publish and the bindings sit idle.
         """
+        topic_endpoint = self._endpoint.replace("/", ".")
         return [
-            f"v02.post.*.WXO-DD.model_gem_global.15km.grib2.lat_lon.*.{step:03d}"
-            for step in range(0, 241, 3)
+            f"v02.post.*.WXO-DD.{topic_endpoint}.*.{step:03d}"
+            for step in self._binding_steps
         ]
 
     def path_to_remote_file(self, path: str) -> LogMatch | None:
@@ -184,7 +223,7 @@ class CMCSource:
         to this source. Returns None for non-matching schemes, params we
         don't ingest, pressure levels we don't care about, or malformed
         timestamps."""
-        m = _GDPS_PATH_RE.match(path)
+        m = self._path_re.match(path)
         if m is None:
             return None
         if m["step"] != m["step2"]:

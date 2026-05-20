@@ -17,6 +17,21 @@ from ecmwf_charts.store import MemberType, Store
 _GEM_PARAMS = ["2t", "tp", "t@850hPa"]
 
 
+def _make_source(office, params, member_type="fc"):
+    """GDPS-shaped CMCSource for dispatch tests. The schedule + member
+    handling differ between products but the dispatch contract is the
+    same -- one source class with knobs, the dispatch loop doesn't care
+    which knobs are set."""
+    return CMCSource(
+        office, params,
+        endpoint="model_gem_global/15km/grib2/lat_lon",
+        filename_prefix="CMC_glb",
+        grid_string="latlon.15x.15",
+        binding_steps=list(range(0, 241, 3)),
+        member_type=member_type,
+    )
+
+
 def _make_cmc_office(source):
     office = _CMCOffice()
     office.products = [CMCProduct(
@@ -26,6 +41,46 @@ def _make_cmc_office(source):
     return office
 
 
+class TestStepsFor:
+    """CMCProduct.steps_for accepts a list (uniform), a dict keyed by run
+    hour (DWD-style per-cycle), or a callable taking the full init_time
+    (GEPS-style schedule that varies by weekday + hour). The callable
+    form is what lets us encode the GEPS Monday/Thursday 00Z extended
+    runs without modelling a separate product."""
+
+    def test_list_returns_same_for_any_init_time(self):
+        p = CMCProduct(name="x", model="gem", steps=[0, 3, 6],
+                       run_hours=[0], source=None)
+        assert p.steps_for(datetime(2026, 5, 18, 0)) == [0, 3, 6]
+        assert p.steps_for(datetime(2026, 5, 21, 12)) == [0, 3, 6]
+
+    def test_dict_returns_per_run_hour(self):
+        p = CMCProduct(name="x", model="gem",
+                       steps={0: [0, 3, 6, 9], 12: [0, 3]},
+                       run_hours=[0, 12], source=None)
+        assert p.steps_for(datetime(2026, 5, 21, 0)) == [0, 3, 6, 9]
+        assert p.steps_for(datetime(2026, 5, 21, 12)) == [0, 3]
+
+    def test_callable_receives_full_init_time(self):
+        """A schedule callable can branch on weekday + hour. This is the
+        shape GEM_ENS uses: Mon (weekday 0) and Thu (weekday 3) at 00Z
+        publish out to 936h, every other cycle stops at 384h."""
+        def schedule(init):
+            if init.hour == 0 and init.weekday() in (0, 3):
+                return [0, 6, 12, 24]
+            return [0, 6, 12]
+        p = CMCProduct(name="x", model="gem", steps=schedule,
+                       run_hours=[0, 12], source=None)
+        # Monday 00Z (2026-05-18) -> extended
+        assert p.steps_for(datetime(2026, 5, 18, 0)) == [0, 6, 12, 24]
+        # Thursday 00Z (2026-05-21) -> extended
+        assert p.steps_for(datetime(2026, 5, 21, 0)) == [0, 6, 12, 24]
+        # Tuesday 00Z (2026-05-19) -> standard
+        assert p.steps_for(datetime(2026, 5, 19, 0)) == [0, 6, 12]
+        # Monday 12Z -> standard (extended only on 00Z)
+        assert p.steps_for(datetime(2026, 5, 18, 12)) == [0, 6, 12]
+
+
 @pytest.mark.asyncio
 async def test_dispatch_submits_download_job_for_matching_path(tmp_path, mock_office):
     """The dispatch loop tries each product's source on each event, and
@@ -33,7 +88,7 @@ async def test_dispatch_submits_download_job_for_matching_path(tmp_path, mock_of
     path. Init_time comes from the path parser, not the event."""
     init_time = datetime(2026, 5, 20, 0)
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    source = CMCSource(mock_office(), _GEM_PARAMS, member_type="fc")
+    source = _make_source(mock_office(), _GEM_PARAMS)
     office = _make_cmc_office(source)
 
     submitted: list = []
@@ -66,7 +121,7 @@ async def test_dispatch_skips_already_registered_urls(tmp_path, mock_office):
     that all return early after the registration check."""
     init_time = datetime(2026, 5, 20, 0)
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    source = CMCSource(mock_office(), _GEM_PARAMS, member_type="fc")
+    source = _make_source(mock_office(), _GEM_PARAMS)
     office = _make_cmc_office(source)
 
     already_path = (
@@ -108,7 +163,7 @@ async def test_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_offic
     worker can decide per-message whether to copy the OM to the analysis
     dir. Same contract DWD's dispatcher honours."""
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    source = CMCSource(mock_office(), _GEM_PARAMS, member_type="fc")
+    source = _make_source(mock_office(), _GEM_PARAMS)
     office = _CMCOffice()
     office.products = [CMCProduct(
         name="gdps-test", model="gem", steps=[0], run_hours=[0], source=source,
@@ -139,7 +194,7 @@ async def test_dispatch_ignores_non_matching_paths(tmp_path, mock_office):
     product source and silently moves on when no source claims the path.
     The Ingester must not see any submission for these."""
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
-    source = CMCSource(mock_office(), _GEM_PARAMS, member_type="fc")
+    source = _make_source(mock_office(), _GEM_PARAMS)
     office = _make_cmc_office(source)
 
     submitted: list = []

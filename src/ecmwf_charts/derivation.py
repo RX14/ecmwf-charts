@@ -115,6 +115,30 @@ def _dpt_from_q_t_at_850(values: dict[str, list[float | None]]) -> list[float | 
     return out
 
 
+def _dpt_from_r_t(t_key: str, r_key: str):
+    """Closure returning a recipe compute that derives Td from T (°C) and
+    RH (%) at any pressure level. Same Bolton 1980 / Magnus form as the
+    surface ``_bolton_2d`` recipe -- dewpoint depends only on vapour
+    pressure, so the formula is level-agnostic and the keys differ only
+    in which (param@level) bucket they read from. Used for ensemble
+    products (GEPS) that publish RH at PL but not specific humidity.
+
+    Td = 243.5γ / (17.67 − γ),  γ = ln(RH/100) + 17.67·T/(T+243.5)
+    """
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        ts = values[t_key]
+        rhs = values[r_key]
+        out: list[float | None] = []
+        for t, rh in zip(ts, rhs):
+            if t is None or rh is None or rh <= 0:
+                out.append(None)
+                continue
+            gamma = log(rh / 100.0) + 17.67 * t / (t + 243.5)
+            out.append(243.5 * gamma / (17.67 - gamma))
+        return out
+    return compute
+
+
 def _wind_speed(u_key: str, v_key: str):
     """Closure returning a recipe compute that produces sqrt(u² + v²)
     elementwise from the named u and v traces. Works for any (u, v)
@@ -188,7 +212,13 @@ RECIPES: dict[str, list[Recipe]] = {
         Recipe(deps=["tirf", "tsnowp", "tgrp"],                compute=_sum_tp_arome),
         Recipe(deps=["crr", "lsrr", "csfwe", "lsfwe"],         compute=_sum_tp_arpege),
     ],
-    "dpt@850hPa":   [Recipe(deps=["q@850hPa", "t@850hPa"],       compute=_dpt_from_q_t_at_850)],
+    "dpt@850hPa":   [
+        Recipe(deps=["q@850hPa", "t@850hPa"],                  compute=_dpt_from_q_t_at_850),
+        Recipe(deps=["r@850hPa", "t@850hPa"],                  compute=_dpt_from_r_t("t@850hPa", "r@850hPa")),
+    ],
+    "dpt@700hPa":   [
+        Recipe(deps=["r@700hPa", "t@700hPa"],                  compute=_dpt_from_r_t("t@700hPa", "r@700hPa")),
+    ],
     "thw@850hPa": [Recipe(deps=["t@850hPa", "dpt@850hPa"],       compute=_thw_from_t_dpt_at_850)],
     "10si":       [Recipe(deps=["10u", "10v"],                 compute=_wind_speed("10u", "10v"))],
     "ws@850hPa":  [Recipe(deps=["u@850hPa", "v@850hPa"],       compute=_wind_speed("u@850hPa", "v@850hPa"))],

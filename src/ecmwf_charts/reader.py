@@ -92,6 +92,13 @@ GRID_REGISTRY: dict[str, RegularGrid] = {
     # negative). lon0=180 (anti-meridian), so the grid wraps the date
     # line -- nearest() handles wrap via mod-360.
     "cmc_gem_0.15":           RegularGrid(ni=2400, nj=1201, lat0=-90.0, lon0=180.0, dlat=-0.15, dlon=0.15),
+    # CMC GEPS 0.5° global lat-lon ensemble grid. South-first scan;
+    # lon0=0 (prime meridian). Per-message _identify_grid in the
+    # ingester routes each ensemble GRIB to this entry; the model
+    # default points at the 0.15° GDPS grid for both deterministic and
+    # ensemble queries since both are global and the initial bounds
+    # check passes either way.
+    "cmc_geps_0.5":           RegularGrid(ni=720, nj=361, lat0=-90.0, lon0=0.0, dlat=-0.5, dlon=0.5),
 }
 
 # Grid ID for shipped unstructured grids (uuid → model directory name).

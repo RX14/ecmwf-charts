@@ -112,6 +112,80 @@ class TestDewpointFromQAt850:
         assert self._compute(10.0, -1.0) is None
 
 
+class TestDewpointFromRAt850:
+    """``dpt@850hPa = magnus_inverse(t@850hPa, r@850hPa)``. GEPS-side
+    variant -- the ensemble publishes RH at PL but no SPFH, so the
+    q-based recipe can't fire. Same Magnus/Bolton 1980 form as the
+    surface ``_bolton_2d`` recipe but evaluated at the PL temperature
+    and RH; Td depends only on vapour pressure, not on which level
+    we're at, so the formula is level-agnostic."""
+
+    def _compute(self, t_c, rh):
+        # The r+t variant is the second recipe under the dpt@850hPa key
+        # (the q+t variant from the GDPS/IFS path comes first so q-rich
+        # models prefer it). Walk the list to find the one whose deps
+        # name r@850hPa.
+        recipe = next(
+            r for r in RECIPES["dpt@850hPa"]
+            if "r@850hPa" in r.deps
+        )
+        return recipe.compute({
+            "t@850hPa": [t_c], "r@850hPa": [rh],
+        })[0]
+
+    def test_saturation_means_dewpoint_equals_temperature(self):
+        """At RH=100%, dewpoint equals air temperature (level-independent)."""
+        assert abs(self._compute(5.0, 100.0) - 5.0) < 0.01
+
+    def test_known_value_matches_reference(self):
+        # T=5°C, RH=50% -> Td ≈ -4.62°C (Bolton/Magnus).
+        assert abs(self._compute(5.0, 50.0) - (-4.62)) < 0.1
+
+    def test_dewpoint_never_exceeds_temperature(self):
+        for t in [-30.0, -10.0, 0.0, 10.0]:
+            for rh in [10.0, 50.0, 99.9]:
+                assert self._compute(t, rh) <= t + 1e-6
+
+    def test_propagates_none(self):
+        assert self._compute(None, 50.0) is None
+        assert self._compute(5.0, None) is None
+
+    def test_zero_or_negative_rh_returns_none(self):
+        assert self._compute(5.0, 0.0) is None
+        assert self._compute(5.0, -10.0) is None
+
+
+class TestDewpointFromRAt700:
+    """Mirror of the 850-hPa r+t recipe but at 700 hPa. The Magnus form
+    is level-agnostic so values match the 850 implementation when given
+    the same (T, RH); the test pins behaviour at the new level the recipe
+    table now keys on."""
+
+    def _compute(self, t_c, rh):
+        recipe = next(
+            r for r in RECIPES["dpt@700hPa"]
+            if "r@700hPa" in r.deps
+        )
+        return recipe.compute({
+            "t@700hPa": [t_c], "r@700hPa": [rh],
+        })[0]
+
+    def test_saturation_means_dewpoint_equals_temperature(self):
+        assert abs(self._compute(-5.0, 100.0) - (-5.0)) < 0.01
+
+    def test_known_value_at_700_matches_850_for_same_inputs(self):
+        # Td depends on vapour content, not on the pressure label we
+        # attach to the recipe. Same (T, RH) at 700 produces the same
+        # Td as at 850; the level appears in the key only because the
+        # recipe table indexes outputs by level.
+        from ecmwf_charts.derivation import RECIPES
+        r700 = next(r for r in RECIPES["dpt@700hPa"] if "r@700hPa" in r.deps)
+        r850 = next(r for r in RECIPES["dpt@850hPa"] if "r@850hPa" in r.deps)
+        v700 = r700.compute({"t@700hPa": [5.0], "r@700hPa": [50.0]})[0]
+        v850 = r850.compute({"t@850hPa": [5.0], "r@850hPa": [50.0]})[0]
+        assert abs(v700 - v850) < 1e-9
+
+
 class TestWetBulbPotentialFromTDAt850:
     """``thw@850hPa = davies_jones(bolton_thetae(t@850hPa, dpt@850hPa, p=850))``.
     Reference values from metpy's ``wet_bulb_potential_temperature``.

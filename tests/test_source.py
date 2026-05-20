@@ -872,6 +872,34 @@ class TestDWDSourcePathToRemoteFile:
 
 # -- CMCSource.path_to_remote_file --
 
+def _make_gdps_source(office, params):
+    """GDPS-configured CMCSource: 15 km deterministic, single-member."""
+    return CMCSource(
+        office, params,
+        endpoint="model_gem_global/15km/grib2/lat_lon",
+        filename_prefix="CMC_glb",
+        grid_string="latlon.15x.15",
+        binding_steps=list(range(0, 241, 3)),
+        member_type="fc",
+    )
+
+
+def _make_geps_source(office, params):
+    """GEPS-configured CMCSource: 0.5° ensemble, 21 members per allmbrs file.
+    Step list covers the extended Mon/Thu 00Z horizon -- non-extended runs
+    publish a strict subset, so binding to the larger union is harmless."""
+    extended_steps = list(range(0, 193, 3)) + list(range(198, 937, 6))
+    return CMCSource(
+        office, params,
+        endpoint="ensemble/geps/grib2/raw",
+        filename_prefix="CMC_geps-raw",
+        grid_string="latlon0p5x0p5",
+        binding_steps=extended_steps,
+        filename_suffix="_allmbrs",
+        member_type="ef",
+    )
+
+
 class TestCMCSourcePathToRemoteFile:
     """Inverse of files_for_run for CMC's MSC Datamart scheme. Given a
     published AMQP path, recognise if it belongs to this source and
@@ -891,7 +919,7 @@ class TestCMCSourcePathToRemoteFile:
     ]
 
     def test_parses_surface_2t_path(self, mock_office):
-        source = CMCSource(mock_office(), self._GDPS_PARAMS, member_type="fc")
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
             "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P003.grib2"
@@ -905,7 +933,7 @@ class TestCMCSourcePathToRemoteFile:
         assert match.file.url.endswith(path)
 
     def test_parses_pressure_level_t850_path(self, mock_office):
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/12/024/"
             "CMC_glb_TMP_ISBL_850_latlon.15x.15_2026052012_P024.grib2"
@@ -919,7 +947,7 @@ class TestCMCSourcePathToRemoteFile:
     def test_parses_pressure_level_at_700(self, mock_office):
         """The level integer is variable -- not a fixed substring -- so
         the parser must extract it correctly for any level we care about."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/006/"
             "CMC_glb_UGRD_ISBL_700_latlon.15x.15_2026052000_P006.grib2"
@@ -932,7 +960,7 @@ class TestCMCSourcePathToRemoteFile:
         """GDPS publishes 33 pressure levels; we only ingest 850 and 700.
         A path for an unconfigured level (1000, 500, etc.) must not be
         claimed -- even though the file shape matches our regex."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
             "CMC_glb_TMP_ISBL_500_latlon.15x.15_2026052000_P003.grib2"
@@ -945,7 +973,7 @@ class TestCMCSourcePathToRemoteFile:
         (rolling windows). We ingest only the cumulative one -- the
         window variants would collide in the OM filename and have
         different deaccumulation semantics."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/024/"
             "CMC_glb_APCP-Accum3h_SFC_0_latlon.15x.15_2026052000_P024.grib2"
@@ -955,7 +983,7 @@ class TestCMCSourcePathToRemoteFile:
     def test_returns_none_for_unconfigured_param(self, mock_office):
         """A source configured with our day-1 list must not match params
         like ABSV or DEPR that CMC also publishes but we don't want."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
             "CMC_glb_ABSV_ISBL_850_latlon.15x.15_2026052000_P003.grib2"
@@ -966,7 +994,7 @@ class TestCMCSourcePathToRemoteFile:
         """The GDPS source must not claim GEPS ensemble paths, even though
         the filename portion (TMP_ISBL_850, etc.) is shared between the
         two product types."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
             "CMC_geps-raw_TMP_ISBL_850_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
@@ -976,7 +1004,7 @@ class TestCMCSourcePathToRemoteFile:
     def test_returns_none_for_unrelated_path_shapes(self, mock_office):
         """Citypage, alda.log, gibberish -- none of these match the CMC
         Datamart scheme. Path parser must be strict to its scheme."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         assert source.path_to_remote_file(
             "20260520/WXO-DD/citypage_weather/BC/19/something.xml",
         ) is None
@@ -987,7 +1015,7 @@ class TestCMCSourcePathToRemoteFile:
         """The cycle directory and the filename's init timestamp are
         redundant in CMC's scheme. If they disagree, the path is
         malformed; return None rather than silently trusting one."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/12/003/"
             "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P003.grib2"
@@ -997,7 +1025,7 @@ class TestCMCSourcePathToRemoteFile:
     def test_returns_none_for_inconsistent_step(self, mock_office):
         """Step appears twice in the path (directory and filename's P-suffix);
         a mismatch implies a corrupt or out-of-scheme path."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
             "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P006.grib2"
@@ -1010,7 +1038,7 @@ class TestCMCSourcePathToRemoteFile:
         recover an equal RemoteFile. Guards against drift between the
         URL builder (used by CLI rebuild) and the path parser (used by
         AMQP dispatch)."""
-        source = CMCSource(mock_office(), self._GDPS_PARAMS)
+        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         init = datetime(2026, 5, 20, 0)
         steps = [0, 3, 24, 240]
         files = source.files_for_run(init, steps)
@@ -1023,6 +1051,114 @@ class TestCMCSourcePathToRemoteFile:
             assert match is not None, f"Failed to parse {path}"
             assert match.init_time == init
             assert match.file == original
+
+
+class TestCMCEnsSourcePathToRemoteFile:
+    """GEPS variant of CMCSource: 0.5° ensemble with all members in one
+    ``allmbrs`` GRIB per (param, step). Same filename token convention
+    (TMP_ISBL_850 etc.) but a different URL surrounding -- different
+    endpoint tree, different grid string, ``CMC_geps-raw`` prefix,
+    trailing ``_allmbrs`` suffix.
+
+    These tests pin the same shape of behaviour as the GDPS class:
+    surface params, PL params, level filtering, GDPS-on-ens isolation,
+    cycle/step consistency, files_for_run round-trip.
+    """
+
+    _GEM_PARAMS = [
+        "2t", "10u", "10v", "tp", "tcc",
+        "t@850hPa", "u@850hPa", "v@850hPa", "r@850hPa",
+        "t@700hPa", "u@700hPa", "v@700hPa", "r@700hPa",
+    ]
+
+    def test_parses_surface_2t_path(self, mock_office):
+        from ecmwf_charts.cmc.sources import LogMatch as CMCLogMatch
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+            "CMC_geps-raw_TMP_TGL_2_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert isinstance(match, CMCLogMatch)
+        assert match.init_time == datetime(2026, 5, 20, 0)
+        assert match.file.relative_path == "ef_2t_003.grib2"
+        assert match.file.member_type == "ef"
+        assert match.file.expected_params == frozenset({"2t"})
+        assert match.file.url.endswith(path)
+
+    def test_parses_pressure_level_t850_path(self, mock_office):
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/12/024/"
+            "CMC_geps-raw_TMP_ISBL_850_latlon0p5x0p5_2026052012_P024_allmbrs.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.file.expected_params == frozenset({"t@850hPa"})
+        assert match.file.member_type == "ef"
+
+    def test_returns_none_for_pressure_level_outside_our_set(self, mock_office):
+        """GEPS publishes a limited PL set (10, 50, 100, 200, 250, 500,
+        700, 850, 925, 1000 hPa). We only ingest 850 and 700."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+            "CMC_geps-raw_TMP_ISBL_500_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_gdps_path_on_ens_source(self, mock_office):
+        """The GEPS source must not claim GDPS deterministic paths, even
+        though the filename token (TMP_ISBL_850, etc.) is shared."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
+            "CMC_glb_TMP_ISBL_850_latlon.15x.15_2026052000_P003.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_returns_none_for_inconsistent_cycle_hour(self, mock_office):
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/12/003/"
+            "CMC_geps-raw_TMP_TGL_2_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+        )
+        assert source.path_to_remote_file(path) is None
+
+    def test_round_trip_with_files_for_run(self, mock_office):
+        """Same round-trip contract as GDPS: URLs that files_for_run
+        builds must parse back through path_to_remote_file to an equal
+        RemoteFile. The GEPS knobs (filename_prefix, grid_string,
+        filename_suffix) must agree across the build/parse direction."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        init = datetime(2026, 5, 21, 0)
+        steps = [0, 3, 6, 246, 384]
+        files = source.files_for_run(init, steps)
+        assert len(files) == len(steps) * len(self._GEM_PARAMS)
+        for original in files:
+            path = original.url.removeprefix("https://dd.weather.gc.ca/")
+            match = source.path_to_remote_file(path)
+            assert match is not None, f"Failed to parse {path}"
+            assert match.init_time == init
+            assert match.file == original
+
+    def test_routing_key_patterns_target_geps_topic_tree(self, mock_office):
+        """Bindings target ``ensemble.geps.grib2.raw.{cycle}.{step}``
+        with wildcarded date+cycle. The pattern set covers the extended
+        Mon/Thu 00Z step range (out to 936h); standard runs publish a
+        subset of those folders, which the broker simply doesn't route
+        to anything that day."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        patterns = source.routing_key_patterns()
+        assert all(p.startswith("v02.post.*.WXO-DD.ensemble.geps.grib2.raw.*.")
+                   for p in patterns)
+        # 0..192 by 3h (65 steps) + 198..936 by 6h (124 steps) = 189
+        assert len(patterns) == 189
+        # Spot-check the boundary: step 192 is the last 3h-cadence entry,
+        # step 198 is the first 6h-cadence entry.
+        assert patterns[-1].endswith(".936")
+        assert any(p.endswith(".192") for p in patterns)
+        assert any(p.endswith(".198") for p in patterns)
 
 
 # -- _fetch_bz2 --

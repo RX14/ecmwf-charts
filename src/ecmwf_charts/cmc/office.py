@@ -9,6 +9,7 @@ detect-poll -- the broker queue is the state machine.
 import logging
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Callable
 
 import httpx
 
@@ -31,15 +32,22 @@ class CMCProduct:
     Structurally satisfies the default ``Office.expected_for_run``
     duck-typing (``model``, ``steps_for(init_time)``, ``run_hours``,
     ``analysis_steps``, ``source.stored_member_types``).
+
+    ``steps`` accepts three shapes: a flat list (uniform schedule), a
+    dict keyed by run hour (DWD ICON-style per-cycle), or a callable
+    taking init_time -- the callable form is what lets GEM_ENS encode
+    its weekday-dependent extended runs (Mon/Thu 00Z out to 936h).
     """
     name: str
     model: str
-    steps: list[int] | dict[int, list[int]]
+    steps: list[int] | dict[int, list[int]] | Callable[[datetime], list[int]]
     run_hours: list[int]
     source: CMCSource
     analysis_steps: list[int] = field(default_factory=list)
 
     def steps_for(self, init_time: datetime) -> list[int]:
+        if callable(self.steps):
+            return self.steps(init_time)
         if isinstance(self.steps, dict):
             return self.steps[init_time.hour]
         return self.steps
@@ -130,6 +138,23 @@ _GEM_PARAMS = [
 # list suffices (vs the dict-per-cycle shape DWD's ICON uses).
 _GDPS_STEPS = list(range(0, 241, 3))
 
+# GEPS publishes 0..240 by 3h + 246..384 by 6h on every cycle, and
+# extends on Monday/Thursday 00Z to 0..192 by 3h + 198..936 by 6h.
+# Bindings target the extended union so all step folders that might
+# publish are subscribed; the schedule callable picks the right list
+# per init_time for the Reader's expected-set calculation.
+_GEPS_STD_STEPS = list(range(0, 241, 3)) + list(range(246, 385, 6))
+_GEPS_EXT_STEPS = list(range(0, 193, 3)) + list(range(198, 937, 6))
+
+
+def _geps_steps(init_time):
+    # Monday=0, Thursday=3 at 00Z extend out to 936h; every other cycle
+    # is the standard 384h horizon. Encoded here rather than as a dict
+    # because the schedule branches on weekday, not just run hour.
+    if init_time.hour == 0 and init_time.weekday() in (0, 3):
+        return _GEPS_EXT_STEPS
+    return _GEPS_STD_STEPS
+
 
 GEM_DET = CMCProduct(
     name="gdps",
@@ -139,10 +164,36 @@ GEM_DET = CMCProduct(
     source=CMCSource(
         office=CMCOffice,
         params=_GEM_PARAMS,
+        endpoint="model_gem_global/15km/grib2/lat_lon",
+        filename_prefix="CMC_glb",
+        grid_string="latlon.15x.15",
+        binding_steps=_GDPS_STEPS,
         member_type="fc",
     ),
     analysis_steps=[0, 3],
 )
 
 
-CMCOffice.products = [GEM_DET]
+# GEPS ingests the same param set but at 0.5° with all 21 members in
+# one ``_allmbrs`` GRIB per (param, step). member_type=ef triggers the
+# ingester's existing strip-member-0 + remap-to-pf path (member 0 is
+# the unperturbed control; CMC's GDPS already provides our fc trace).
+GEM_ENS = CMCProduct(
+    name="geps",
+    model="gem",
+    steps=_geps_steps,
+    run_hours=[0, 12],
+    source=CMCSource(
+        office=CMCOffice,
+        params=_GEM_PARAMS,
+        endpoint="ensemble/geps/grib2/raw",
+        filename_prefix="CMC_geps-raw",
+        grid_string="latlon0p5x0p5",
+        binding_steps=_GEPS_EXT_STEPS,
+        filename_suffix="_allmbrs",
+        member_type="ef",
+    ),
+)
+
+
+CMCOffice.products = [GEM_DET, GEM_ENS]
