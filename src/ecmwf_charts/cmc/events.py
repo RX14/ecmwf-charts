@@ -195,10 +195,16 @@ class CMCEventSource:
             )
         try:
             channel = await conn.channel()
-            # prefetch_count caps in-flight unacked messages across the
-            # channel; bounds memory while the broker holds the rest in
-            # the ring buffer. 100 is a soft default -- not perf-critical.
-            await channel.set_qos(prefetch_count=100)
+            # prefetch_count=0 means unlimited. We never ack messages
+            # so the broker considers everything we receive as still
+            # in-flight; any non-zero cap would choke at that point and
+            # the broker would stop delivering forever. Combined with
+            # x-max-length=10000 per partition (drop-head when full),
+            # in-flight is bounded by the broker -- never-acked messages
+            # stay in the broker's queue and are redelivered on every
+            # reconnect, giving us full run replay on restart while
+            # the ingester's dedup absorbs anything we already wrote.
+            await channel.set_qos(prefetch_count=0)
             exchange = await channel.get_exchange(EXCHANGE)
 
             queues = []
@@ -228,24 +234,25 @@ class CMCEventSource:
             stats = {"received": 0, "skipped": 0, "t0": time.monotonic()}
 
             async def on_message(msg):
-                # msg.process() auto-acks on successful exit. We don't
-                # track delivery tags or attempt manual ack -- the ring-
-                # buffer queue is the recovery mechanism.
-                async with msg.process(requeue=False):
-                    ev = _parse_body(msg.body, dict(msg.headers or {}))
-                    if ev is None:
-                        stats["skipped"] += 1
-                        return
-                    stats["received"] += 1
-                    if stats["received"] % _HEARTBEAT_EVENT_COUNT == 0:
-                        elapsed = time.monotonic() - stats["t0"]
-                        rate = stats["received"] / elapsed if elapsed else 0
-                        log.info(
-                            "CMCEventSource: %d events in %.0fs (%.1f/s, "
-                            "%d skipped unparseable)",
-                            stats["received"], elapsed, rate, stats["skipped"],
-                        )
-                    await inbox.put(ev)
+                # No ack -- we want messages to stay in the broker's
+                # ring buffer so a restart replays everything in the
+                # last ~10k events per partition. The ingester's dedup
+                # absorbs the messages we already converted on first
+                # delivery; only genuinely new ones produce work.
+                ev = _parse_body(msg.body, dict(msg.headers or {}))
+                if ev is None:
+                    stats["skipped"] += 1
+                    return
+                stats["received"] += 1
+                if stats["received"] % _HEARTBEAT_EVENT_COUNT == 0:
+                    elapsed = time.monotonic() - stats["t0"]
+                    rate = stats["received"] / elapsed if elapsed else 0
+                    log.info(
+                        "CMCEventSource: %d events in %.0fs (%.1f/s, "
+                        "%d skipped unparseable)",
+                        stats["received"], elapsed, rate, stats["skipped"],
+                    )
+                await inbox.put(ev)
 
             for q in queues:
                 await q.consume(on_message)
