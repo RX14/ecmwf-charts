@@ -26,6 +26,15 @@ import httpx
 from botocore import UNSIGNED
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from botocore.retries.quota import RetryQuota
+
+# Defang botocore's client-wide retry quota. The default 500-token
+# bucket drains 5 per retry under SlowDown and only refunds 1 per
+# clean first-try success, so a single throttle storm can leave the
+# client unable to retry anything for the rest of the process. We
+# want max_attempts to be the sole retry cap; adaptive's polite
+# rate-limiter (separate mechanism) keeps the per-request pacing.
+RetryQuota.acquire = lambda self, capacity_amount: True
 
 from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
@@ -57,17 +66,28 @@ _s3 = boto3.client(
 )
 
 
+def _s3_get(log_label: str, **get_object_kwargs):
+    """Wrap ``_s3.get_object`` with the standard fallback handling:
+    any ClientError is logged (NoSuchKey silently, the publication
+    race; everything else as warning) and returns None. Callers treat
+    None as "S3 didn't work, fall back to the ECMWF HTTP origin"."""
+    try:
+        return _s3.get_object(Bucket=S3_BUCKET, **get_object_kwargs)
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "NoSuchKey":
+            log.warning("%s S3 %s, falling back to ECMWF",
+                        log_label, e.response["Error"]["Code"])
+        return None
+
+
 def _s3_full_file(key: str, target: Path, log_label: str) -> bool:
-    """Stream the whole object to target. Returns False on NoSuchKey
-    (caller should fall back to httpx); other errors propagate."""
+    """Stream the whole object to target. Returns False on any S3
+    ClientError so the caller falls back to httpx."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
-        try:
-            resp = _s3.get_object(Bucket=S3_BUCKET, Key=key)
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "NoSuchKey":
-                return False
-            raise
+        resp = _s3_get(log_label, Key=key)
+        if resp is None:
+            return False
         log.info("%s (%.1f MiB)", log_label, resp["ContentLength"] / (1 << 20))
         with open(tmp, "wb") as f:
             for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
@@ -82,33 +102,24 @@ def _s3_full_file(key: str, target: Path, log_label: str) -> bool:
 def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> bool:
     """Fetch the .index, select param ranges, parallel single-range GETs,
     concat to target (GRIB messages are self-contained — order is irrelevant).
-    Returns False on NoSuchKey (caller should fall back to httpx)."""
+    Returns False on any S3 ClientError (caller falls back to httpx)."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
-        try:
-            idx = _s3.get_object(Bucket=S3_BUCKET, Key=key.replace(".grib2", ".index"))
-        except ClientError as e:
-            if e.response["Error"]["Code"] == "NoSuchKey":
-                return False
-            raise
+        idx = _s3_get(log_label, Key=key.replace(".grib2", ".index"))
+        if idx is None:
+            return False
         ranges = _compress_parts(_parse_index_lines(idx["Body"].read().decode(), params))
         total = sum(length for _, length in ranges)
         log.info("%s (%d ranges, %.1f MiB)", log_label, len(ranges), total / (1 << 20))
 
         def fetch(part: tuple[int, int]) -> bytes | None:
-            """Returns the range bytes, or None on NoSuchKey so the caller
-            can abandon the S3 path mid-fetch (the .index landed on the
-            mirror before the .grib2 body did -- a real publication race)."""
+            """Returns the range bytes, or None if S3 refused the range
+            (caller abandons the S3 path mid-fetch and falls back)."""
             off, length = part
-            try:
-                r = _s3.get_object(
-                    Bucket=S3_BUCKET, Key=key,
-                    Range=f"bytes={off}-{off + length - 1}",
-                )
-            except ClientError as e:
-                if e.response["Error"]["Code"] == "NoSuchKey":
-                    return None
-                raise
+            r = _s3_get(log_label, Key=key,
+                        Range=f"bytes={off}-{off + length - 1}")
+            if r is None:
+                return None
             return r["Body"].read()
 
         # Stream each fetched range straight to .tmp as it completes —
