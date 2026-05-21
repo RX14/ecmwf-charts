@@ -127,11 +127,22 @@ CMCOffice = _CMCOffice()
 # both 850 and 700 in GDPS even though the dashboard currently only
 # consumes 850; the synoptic tab is configured against 850 today and
 # the 700 ingest is the cheap part of the future 700 tab.
+# Params both GDPS and GEPS use AND publish identically. Each product
+# extends this base with what's specific to its dpt derivation path.
 _GEM_PARAMS = [
-    "2t", "2d", "10u", "10v", "tp", "tcc",
-    "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "r@850hPa",
-    "t@700hPa", "u@700hPa", "v@700hPa", "q@700hPa", "r@700hPa",
+    "2t", "10u", "10v", "tp", "tcc",
+    "t@850hPa", "u@850hPa", "v@850hPa",
+    "t@700hPa", "u@700hPa", "v@700hPa",
 ]
+
+# GDPS adds native 2m dewpoint and SPFH at PL -- the q+t variant of the
+# dpt@PL recipe is preferred for accuracy when q is native.
+_GDPS_PARAMS = _GEM_PARAMS + ["2d", "q@850hPa", "q@700hPa"]
+
+# GEPS has no native 2m dewpoint and no SPFH at PL, so it takes the
+# r+t derivation path: 2r feeds _bolton_2d for 2d, r@PL feeds the
+# r+t variant of dpt@PL.
+_GEPS_PARAMS = _GEM_PARAMS + ["2r", "r@850hPa", "r@700hPa"]
 
 # GDPS publishes 0..240h by 3h on both 00 and 12 cycles. The schedule
 # is uniform across cycles for the deterministic product, so a flat
@@ -163,7 +174,7 @@ GEM_DET = CMCProduct(
     run_hours=[0, 12],
     source=CMCSource(
         office=CMCOffice,
-        params=_GEM_PARAMS,
+        params=_GDPS_PARAMS,
         endpoint="model_gem_global/15km/grib2/lat_lon",
         filename_prefix="CMC_glb",
         grid_string="latlon.15x.15",
@@ -174,10 +185,10 @@ GEM_DET = CMCProduct(
 )
 
 
-# GEPS ingests the same param set but at 0.5° with all 21 members in
-# one ``_allmbrs`` GRIB per (param, step). member_type=ef triggers the
-# ingester's existing strip-member-0 + remap-to-pf path (member 0 is
-# the unperturbed control; CMC's GDPS already provides our fc trace).
+# GEPS ingests at 0.5° with all 21 members in one ``_allmbrs`` GRIB
+# per (param, step). member_type=ef triggers the ingester's existing
+# strip-member-0 + remap-to-pf path (member 0 is the unperturbed
+# control; CMC's GDPS already provides our fc trace).
 GEM_ENS = CMCProduct(
     name="geps",
     model="gem",
@@ -185,7 +196,7 @@ GEM_ENS = CMCProduct(
     run_hours=[0, 12],
     source=CMCSource(
         office=CMCOffice,
-        params=_GEM_PARAMS,
+        params=_GEPS_PARAMS,
         endpoint="ensemble/geps/grib2/raw",
         filename_prefix="CMC_geps-raw",
         grid_string="latlon0p5x0p5",

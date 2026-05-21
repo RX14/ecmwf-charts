@@ -16,6 +16,7 @@ from pathlib import Path
 
 import httpx
 
+from ecmwf_charts.param import Param
 from ecmwf_charts.source import RemoteFile, _fetch_plain
 
 log = logging.getLogger(__name__)
@@ -36,15 +37,18 @@ class LogMatch:
     file: RemoteFile
 
 
-# CMC fixed-(param, leveltype, level) tokens to WMO canonical short.
+# CMC fixed-(param, leveltype, level) tokens to canonical Param code.
 # Used for surface and TGL params where the CMC filename token uniquely
-# determines the WMO short. Pressure-level params are in _CMC_PL_PREFIX
-# (their level varies per message).
+# determines the param identity. Pressure-level params are in
+# _CMC_PL_PREFIX (their level varies per message). The values here are
+# canonical Param code strings, handed to Param.from_code in the parser
+# -- we never parse them locally.
 _CMC_FIXED_PARAM = {
     "TMP_TGL_2":     "2t",
     "DPT_TGL_2":     "2d",
     "UGRD_TGL_10":   "10u",
     "VGRD_TGL_10":   "10v",
+    "RH_TGL_2":      "2r",
     "APCP_SFC_0":    "tp",
     "TCDC_SFC_0":    "tcc",
 }
@@ -79,32 +83,30 @@ def _compile_path_re(endpoint: str, filename_prefix: str, grid_string: str,
     return re.compile(
         r"^(?P<date>\d{8})/WXO-DD/" + re.escape(endpoint) + r"/"
         r"(?P<hh>\d{2})/(?P<step>\d{3})/"
-        + re.escape(filename_prefix) + r"_(?P<filename_param>[A-Z0-9_-]+)"
+        + re.escape(filename_prefix) + r"_(?P<filename_param>[A-Za-z0-9_-]+)"
         r"_" + re.escape(grid_string)
         + r"_(?P<ts>\d{10})_P(?P<step2>\d{3})"
         + re.escape(filename_suffix) + r"\.grib2$"
     )
 
 
-def _param_to_file_token(param: str) -> str | None:
+def _param_to_file_token(param_code: str) -> str | None:
     """Build the CMC filename token for a canonical Param code, or None
     if we don't know how to encode this param in a URL. Inverse of the
-    parse in ``path_to_remote_file``."""
-    if param in _CMC_SHORT_TO_FIXED:
-        return _CMC_SHORT_TO_FIXED[param]
-    if "@" in param:
-        short, _, suffix = param.partition("@")
-        if not suffix.endswith("hPa"):
-            return None
-        try:
-            level = int(suffix.removesuffix("hPa"))
-        except ValueError:
-            return None
-        prefix = _CMC_SHORT_TO_PL_PREFIX.get(short)
-        if prefix is None:
-            return None
-        return f"{prefix}_{level}"
-    return None
+    parse in ``path_to_remote_file``. The canonical code is parsed via
+    ``Param.from_code`` -- we never split on ``@`` here."""
+    if param_code in _CMC_SHORT_TO_FIXED:
+        return _CMC_SHORT_TO_FIXED[param_code]
+    try:
+        p = Param.from_code(param_code)
+    except ValueError:
+        return None
+    if p.leveltype != "isobaricInhPa":
+        return None
+    prefix = _CMC_SHORT_TO_PL_PREFIX.get(p.wmo_short)
+    if prefix is None:
+        return None
+    return f"{prefix}_{p.level}"
 
 
 class CMCSource:
@@ -233,23 +235,34 @@ class CMCSource:
             return None
         if m["step"] != m["step2"]:
             return None
-        fp = m["filename_param"]
 
-        # Surface / TGL: fixed mapping
-        param_code = _CMC_FIXED_PARAM.get(fp)
-        if param_code is None:
-            # Pressure-level: split off trailing level integer
-            prefix, _, level_str = fp.rpartition("_")
+        # Normalize the level encoding variants once. GEPS suffixes TGL
+        # levels with the unit (`TMP_TGL_2m`) and zero-pads ISBL levels
+        # (`TMP_ISBL_0850`); both reduce to the canonical form via
+        # rstrip('m') + int() before any dict lookup.
+        prefix, _, level_str = m["filename_param"].rpartition("_")
+        try:
+            level = int(level_str.rstrip("m"))
+        except ValueError:
+            return None
+
+        canonical_token = f"{prefix}_{level}"
+        if canonical_token in _CMC_FIXED_PARAM:
             try:
-                level = int(level_str)
+                param = Param.from_code(_CMC_FIXED_PARAM[canonical_token])
             except ValueError:
                 return None
-            short = _CMC_PL_PREFIX.get(prefix)
-            if short is None:
+        elif prefix in _CMC_PL_PREFIX:
+            try:
+                param = Param.from_grib(
+                    _CMC_PL_PREFIX[prefix], "isobaricInhPa", level,
+                )
+            except ValueError:
                 return None
-            param_code = f"{short}@{level}hPa"
+        else:
+            return None
 
-        if param_code not in self.params:
+        if param.code not in self.params:
             return None
 
         try:
@@ -263,8 +276,8 @@ class CMCSource:
         mt = self.member_types[0]
         file = RemoteFile(
             url=f"{CMC_BASE}/{path}",
-            relative_path=f"{mt}_{param_code}_{step:03d}.grib2",
+            relative_path=f"{mt}_{param.code}_{step:03d}.grib2",
             member_type=mt,
-            expected_params=frozenset({param_code}),
+            expected_params=frozenset({param.code}),
         )
         return LogMatch(init_time=init_time, file=file)

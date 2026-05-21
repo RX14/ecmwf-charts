@@ -1066,17 +1066,20 @@ class TestCMCEnsSourcePathToRemoteFile:
     """
 
     _GEM_PARAMS = [
-        "2t", "10u", "10v", "tp", "tcc",
+        "2t", "2r", "10u", "10v", "tp", "tcc",
         "t@850hPa", "u@850hPa", "v@850hPa", "r@850hPa",
         "t@700hPa", "u@700hPa", "v@700hPa", "r@700hPa",
     ]
 
     def test_parses_surface_2t_path(self, mock_office):
+        """GEPS encodes the level units in the filename token --
+        ``TMP_TGL_2m`` rather than GDPS's bare ``TMP_TGL_2``. Same WMO
+        short (2t), different surface-token convention per product."""
         from ecmwf_charts.cmc.sources import LogMatch as CMCLogMatch
         source = _make_geps_source(mock_office(), self._GEM_PARAMS)
         path = (
             "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
-            "CMC_geps-raw_TMP_TGL_2_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+            "CMC_geps-raw_TMP_TGL_2m_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
         )
         match = source.path_to_remote_file(path)
         assert isinstance(match, CMCLogMatch)
@@ -1085,6 +1088,30 @@ class TestCMCEnsSourcePathToRemoteFile:
         assert match.file.member_type == "ef"
         assert match.file.expected_params == frozenset({"2t"})
         assert match.file.url.endswith(path)
+
+    def test_parses_10u_with_m_suffix(self, mock_office):
+        """``UGRD_TGL_10m`` -- 10m wind also carries the unit suffix."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+            "CMC_geps-raw_UGRD_TGL_10m_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.file.expected_params == frozenset({"10u"})
+
+    def test_parses_rh_with_m_suffix_for_2d_derivation(self, mock_office):
+        """``RH_TGL_2m`` is GEPS's 2m relative humidity. We ingest it as
+        2r so the existing _bolton_2d recipe (deps=[2t, 2r]) can derive
+        the 2m dewpoint -- GEPS doesn't publish DPT_TGL natively."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+            "CMC_geps-raw_RH_TGL_2m_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert match.file.expected_params == frozenset({"2r"})
 
     def test_parses_pressure_level_t850_path(self, mock_office):
         source = _make_geps_source(mock_office(), self._GEM_PARAMS)
