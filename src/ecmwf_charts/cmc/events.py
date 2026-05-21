@@ -16,11 +16,17 @@ Mechanics:
   a queue fills; we trade absolute completeness for bounded memory and
   zero-state recovery (ingester dedup absorbs any redelivery).
 
-* **No application-level ack tracking.** Messages are auto-acked at
-  handler exit via ``msg.process()``; prefetch_count limits in-flight
-  to bound crash loss. Recovery on disconnect: aio-pika ``connect_robust``
-  reconnects, broker redelivers anything we hadn't acked, dedup catches
-  the repeats.
+* **Lazy ack per forecast cycle.** Each received message's
+  delivery_tag is recorded against the cycle's init_time (parsed off
+  the routing key) and held un-acked. A background drain task runs
+  every ``ACK_POLL_INTERVAL_S`` and acks any cycle whose init_time is
+  older than ``ACK_AGE`` (18h), using ``multiple=True`` so one broker
+  op clears the whole cycle's outstanding tags. On disconnect /
+  reconnect the broker redelivers everything still un-acked, which
+  is always the cycle currently being served plus a tail of the
+  previous one -- enough to restore the live serving state on
+  restart without needing per-message state on our side. Ingester
+  dedup absorbs the replay.
 
 The event source is broker-only -- it does not know about RemoteFiles
 or products. Translating a published path into a downloadable file is
@@ -33,8 +39,8 @@ import logging
 import socket
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import AsyncIterator, Awaitable, Callable
+from datetime import datetime, timedelta, timezone
+from typing import Any, AsyncIterator, Awaitable, Callable
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +72,21 @@ QUEUE_EXPIRES_MS = 24 * 3600 * 1000
 # anonymous-queue policy; setting it explicitly makes the policy local
 # to our code rather than implicit from the broker.
 QUEUE_MAX_LENGTH = 10000
+
+# Lazy-ack window: a cycle's messages stay un-acked on the broker for
+# 18h after that cycle's init-time. CMC's first file of a cycle lands
+# ~5h post-init (GEPS, the slower of the two products), and we hold
+# for a further 13h past that -- by then the next cycle's first
+# messages have arrived (next cycle starts publishing at init+17h, we
+# ack at init+18h), so the broker's un-acked tail always carries the
+# cycle currently being served. On restart, broker redelivery of that
+# tail gives us live data without per-message state on our side.
+ACK_AGE = timedelta(hours=18)
+
+# Cadence for the background drain task. 10 minutes keeps the broker
+# queue trimmed promptly without spamming ack ops; misses by up to
+# this interval just delay acks slightly, the invariant holds.
+ACK_POLL_INTERVAL_S = 600
 
 
 def queue_name(host: str, idx: int) -> str:
@@ -134,6 +155,99 @@ def _parse_body(body: bytes, headers: dict | None = None) -> LogEvent | None:
     return LogEvent(epoch=epoch, size=size, path=path)
 
 
+def _init_of_routing_key(rk: str) -> datetime | None:
+    """Extract the forecast cycle's init-time from a Sarracenia v02
+    routing key.
+
+    Topic shape: ``v02.post.<YYYYMMDD>.WXO-DD.<endpoint>.<HH>.<step>``
+    -- date sits at segment 2, cycle hour is the second-to-last
+    segment (regardless of how many segments the endpoint adds). The
+    combination uniquely names the cycle this message's file belongs
+    to. Returns None when the routing key isn't a forecast-file shape
+    (status pings, unparseable strings).
+    """
+    parts = rk.split(".")
+    if len(parts) < 6 or parts[0] != "v02" or parts[1] != "post":
+        return None
+    try:
+        return datetime.strptime(
+            parts[2] + parts[-2], "%Y%m%d%H",
+        ).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+async def _handle_message(
+    msg,
+    latest_per_init: dict[datetime, int],
+    inbox: asyncio.Queue,
+    stats: dict,
+) -> None:
+    """Per-message side of the lazy-ack pipeline.
+
+    For messages with no replay value (unparseable body, or routing
+    key that doesn't name a cycle) we ack immediately and drop -- no
+    entry in the per-cycle tracker, no event into the inbox. For
+    real cycle-carrying messages we record the delivery_tag against
+    the cycle's init_time (overwriting any previous tag for the same
+    cycle) and enqueue the parsed LogEvent for the dispatch loop.
+
+    Acks for cycle-carrying messages happen later in the drain task
+    once the cycle ages out; this handler never acks them.
+    """
+    ev = _parse_body(msg.body, dict(msg.headers or {}))
+    if ev is None:
+        await msg.ack()
+        stats["skipped"] += 1
+        return
+    init = _init_of_routing_key(msg.routing_key or "")
+    if init is None:
+        await msg.ack()
+        return
+    # AMQP delivery tags are monotonic per channel, so successive
+    # messages of the same cycle always assign a larger tag than the
+    # previous one -- overwriting keeps the largest, which is what
+    # ``ack(multiple=True)`` sweeps to.
+    latest_per_init[init] = msg.delivery_tag
+    stats["received"] += 1
+    await inbox.put(ev)
+
+
+async def _drain_stale_acks(
+    channel,
+    latest_per_init: dict[datetime, int],
+    now: datetime,
+    max_age: timedelta,
+) -> None:
+    """Ack every cycle in ``latest_per_init`` whose init_time is more
+    than ``max_age`` behind ``now``. ``multiple=True`` on each cycle's
+    latest tag acks every unacked tag <= that tag in one broker op --
+    one round-trip clears the whole cycle.
+
+    Logs each ack so the operator can grep journald for the cycle's
+    init_time when investigating why a forecast vanished from the
+    broker. On ack failure (broker hiccup mid-call) we leave the
+    entry in the dict so the next drain pass retries; dropping it
+    would silently leave messages un-acked forever.
+    """
+    for init_dt in list(latest_per_init):
+        if now - init_dt > max_age:
+            tag = latest_per_init[init_dt]
+            try:
+                await channel.basic_ack(delivery_tag=tag, multiple=True)
+            except Exception as e:
+                log.warning(
+                    "CMCEventSource: ack(multiple=True) for cycle %s failed: %r",
+                    init_dt.isoformat(), e,
+                )
+                continue
+            log.info(
+                "CMCEventSource: acked cycle %s (up to delivery_tag=%d)",
+                init_dt.isoformat(), tag,
+            )
+            del latest_per_init[init_dt]
+
+
 class CMCEventSource:
     """Connects to dd.weather.gc.ca AMQPS, declares the partitioned queues,
     binds them to the registered topic patterns, and yields LogEvents as
@@ -195,15 +309,13 @@ class CMCEventSource:
             )
         try:
             channel = await conn.channel()
-            # prefetch_count=0 means unlimited. We never ack messages
-            # so the broker considers everything we receive as still
-            # in-flight; any non-zero cap would choke at that point and
-            # the broker would stop delivering forever. Combined with
-            # x-max-length=10000 per partition (drop-head when full),
-            # in-flight is bounded by the broker -- never-acked messages
-            # stay in the broker's queue and are redelivered on every
-            # reconnect, giving us full run replay on restart while
-            # the ingester's dedup absorbs anything we already wrote.
+            # prefetch_count=0 means unlimited. Messages stay un-acked
+            # until the background drain task crosses ACK_AGE on the
+            # cycle they belong to; any non-zero cap would choke long
+            # before that and the broker would stop delivering. The
+            # broker's own x-max-length=10000 per partition bounds
+            # in-flight from the broker side, so unbounded prefetch is
+            # safe.
             await channel.set_qos(prefetch_count=0)
             exchange = await channel.get_exchange(EXCHANGE)
 
@@ -232,36 +344,40 @@ class CMCEventSource:
 
             inbox: asyncio.Queue[LogEvent] = asyncio.Queue()
             stats = {"received": 0, "skipped": 0, "t0": time.monotonic()}
+            latest_per_init: dict[datetime, int] = {}
 
             async def on_message(msg):
-                # No ack -- we want messages to stay in the broker's
-                # ring buffer so a restart replays everything in the
-                # last ~10k events per partition. The ingester's dedup
-                # absorbs the messages we already converted on first
-                # delivery; only genuinely new ones produce work.
-                ev = _parse_body(msg.body, dict(msg.headers or {}))
-                if ev is None:
-                    stats["skipped"] += 1
-                    return
-                stats["received"] += 1
-                if stats["received"] % _HEARTBEAT_EVENT_COUNT == 0:
+                await _handle_message(msg, latest_per_init, inbox, stats)
+                if stats["received"] and stats["received"] % _HEARTBEAT_EVENT_COUNT == 0:
                     elapsed = time.monotonic() - stats["t0"]
                     rate = stats["received"] / elapsed if elapsed else 0
                     log.info(
                         "CMCEventSource: %d events in %.0fs (%.1f/s, "
-                        "%d skipped unparseable)",
+                        "%d skipped unparseable, %d cycles pending ack)",
                         stats["received"], elapsed, rate, stats["skipped"],
+                        len(latest_per_init),
                     )
-                await inbox.put(ev)
+
+            async def ack_drain():
+                while True:
+                    await asyncio.sleep(ACK_POLL_INTERVAL_S)
+                    await _drain_stale_acks(
+                        channel, latest_per_init,
+                        datetime.now(timezone.utc), ACK_AGE,
+                    )
 
             for q in queues:
                 await q.consume(on_message)
             log.info("CMCEventSource: consumers attached to %d queues, "
                      "yielding events", len(queues))
 
-            while True:
-                ev = await inbox.get()
-                yield ev
+            ack_task = asyncio.create_task(ack_drain())
+            try:
+                while True:
+                    ev = await inbox.get()
+                    yield ev
+            finally:
+                ack_task.cancel()
         finally:
             log.info("CMCEventSource: closing connection")
             await conn.close()
