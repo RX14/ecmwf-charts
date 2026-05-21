@@ -179,7 +179,7 @@ def _init_of_routing_key(rk: str) -> datetime | None:
 
 async def _handle_message(
     msg,
-    latest_per_init: dict[datetime, int],
+    latest_per_init: dict,
     inbox: asyncio.Queue,
     stats: dict,
 ) -> None:
@@ -188,8 +188,8 @@ async def _handle_message(
     For messages with no replay value (unparseable body, or routing
     key that doesn't name a cycle) we ack immediately and drop -- no
     entry in the per-cycle tracker, no event into the inbox. For
-    real cycle-carrying messages we record the delivery_tag against
-    the cycle's init_time (overwriting any previous tag for the same
+    real cycle-carrying messages we record the latest message against
+    the cycle's init_time (overwriting any previous one for the same
     cycle) and enqueue the parsed LogEvent for the dispatch loop.
 
     Acks for cycle-carrying messages happen later in the drain task
@@ -207,22 +207,24 @@ async def _handle_message(
     # AMQP delivery tags are monotonic per channel, so successive
     # messages of the same cycle always assign a larger tag than the
     # previous one -- overwriting keeps the largest, which is what
-    # ``ack(multiple=True)`` sweeps to.
-    latest_per_init[init] = msg.delivery_tag
+    # ``ack(multiple=True)`` sweeps to. We hold the msg itself rather
+    # than just the tag because aio-pika's RobustChannel doesn't
+    # expose ``basic_ack``; ``msg.ack(multiple=True)`` is the public
+    # path. Only one msg per active cycle is retained (~2 at a time).
+    latest_per_init[init] = msg
     stats["received"] += 1
     await inbox.put(ev)
 
 
 async def _drain_stale_acks(
-    channel,
-    latest_per_init: dict[datetime, int],
+    latest_per_init: dict,
     now: datetime,
     max_age: timedelta,
 ) -> None:
     """Ack every cycle in ``latest_per_init`` whose init_time is more
     than ``max_age`` behind ``now``. ``multiple=True`` on each cycle's
-    latest tag acks every unacked tag <= that tag in one broker op --
-    one round-trip clears the whole cycle.
+    latest message acks every unacked tag <= that one in a single
+    broker op -- one round-trip clears the whole cycle.
 
     Logs each ack so the operator can grep journald for the cycle's
     init_time when investigating why a forecast vanished from the
@@ -232,9 +234,9 @@ async def _drain_stale_acks(
     """
     for init_dt in list(latest_per_init):
         if now - init_dt > max_age:
-            tag = latest_per_init[init_dt]
+            msg = latest_per_init[init_dt]
             try:
-                await channel.basic_ack(delivery_tag=tag, multiple=True)
+                await msg.ack(multiple=True)
             except Exception as e:
                 log.warning(
                     "CMCEventSource: ack(multiple=True) for cycle %s failed: %r",
@@ -243,7 +245,7 @@ async def _drain_stale_acks(
                 continue
             log.info(
                 "CMCEventSource: acked cycle %s (up to delivery_tag=%d)",
-                init_dt.isoformat(), tag,
+                init_dt.isoformat(), msg.delivery_tag,
             )
             del latest_per_init[init_dt]
 
@@ -362,7 +364,7 @@ class CMCEventSource:
                 while True:
                     await asyncio.sleep(ACK_POLL_INTERVAL_S)
                     await _drain_stale_acks(
-                        channel, latest_per_init,
+                        latest_per_init,
                         datetime.now(timezone.utc), ACK_AGE,
                     )
 

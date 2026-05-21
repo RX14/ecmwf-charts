@@ -191,75 +191,79 @@ class TestInitOfRoutingKey:
 
 # -- _drain_stale_acks --
 
+def _mock_msg(tag: int):
+    """Stand-in for aio-pika IncomingMessage. The drain only touches
+    ``ack(multiple=...)``; the tag is just for identity in assertions."""
+    msg = MagicMock()
+    msg.ack = AsyncMock()
+    msg.delivery_tag = tag
+    return msg
+
+
 class TestDrainStaleAcks:
     """Background drain walks ``latest_per_init`` and acks every cycle
-    whose init-time is older than ``max_age``. ``multiple=True`` sweeps
-    all unacked tags up to that cycle's latest in a single broker op."""
+    whose init-time is older than ``max_age``. ``ack(multiple=True)`` on
+    each cycle's latest message sweeps every unacked tag up to it in a
+    single broker op."""
 
     @pytest.mark.asyncio
     async def test_acks_cycle_older_than_max_age(self):
-        channel = MagicMock()
-        channel.basic_ack = AsyncMock()
+        msg = _mock_msg(42)
         init = datetime(2026, 5, 20, 0, tzinfo=timezone.utc)
-        latest = {init: 42}
+        latest = {init: msg}
         now = init + timedelta(hours=14)
-        await _drain_stale_acks(channel, latest, now, timedelta(hours=13))
-        channel.basic_ack.assert_awaited_once_with(delivery_tag=42, multiple=True)
+        await _drain_stale_acks(latest, now, timedelta(hours=13))
+        msg.ack.assert_awaited_once_with(multiple=True)
         assert init not in latest
 
     @pytest.mark.asyncio
     async def test_leaves_cycle_younger_than_max_age(self):
-        channel = MagicMock()
-        channel.basic_ack = AsyncMock()
+        msg = _mock_msg(42)
         init = datetime(2026, 5, 20, 0, tzinfo=timezone.utc)
-        latest = {init: 42}
+        latest = {init: msg}
         now = init + timedelta(hours=12)
-        await _drain_stale_acks(channel, latest, now, timedelta(hours=13))
-        channel.basic_ack.assert_not_awaited()
-        assert latest == {init: 42}
+        await _drain_stale_acks(latest, now, timedelta(hours=13))
+        msg.ack.assert_not_awaited()
+        assert latest == {init: msg}
 
     @pytest.mark.asyncio
     async def test_acks_only_stale_when_mixed(self):
-        channel = MagicMock()
-        channel.basic_ack = AsyncMock()
+        old_msg, new_msg = _mock_msg(10), _mock_msg(50)
         old = datetime(2026, 5, 19, 12, tzinfo=timezone.utc)
         new = datetime(2026, 5, 20, 0, tzinfo=timezone.utc)
         # old is 25h old, new is 13h old; max_age=13h means strictly older
         # than 13h gets acked, equal-to does not.
-        latest = {old: 10, new: 50}
+        latest = {old: old_msg, new: new_msg}
         now = new + timedelta(hours=13)
-        await _drain_stale_acks(channel, latest, now, timedelta(hours=13))
-        channel.basic_ack.assert_awaited_once_with(delivery_tag=10, multiple=True)
+        await _drain_stale_acks(latest, now, timedelta(hours=13))
+        old_msg.ack.assert_awaited_once_with(multiple=True)
+        new_msg.ack.assert_not_awaited()
         assert new in latest and old not in latest
 
     @pytest.mark.asyncio
     async def test_acks_each_stale_cycle_independently(self):
-        channel = MagicMock()
-        channel.basic_ack = AsyncMock()
+        m1, m2 = _mock_msg(100), _mock_msg(200)
         c1 = datetime(2026, 5, 18, 0, tzinfo=timezone.utc)
         c2 = datetime(2026, 5, 18, 12, tzinfo=timezone.utc)
-        latest = {c1: 100, c2: 200}
+        latest = {c1: m1, c2: m2}
         now = c2 + timedelta(hours=14)
-        await _drain_stale_acks(channel, latest, now, timedelta(hours=13))
+        await _drain_stale_acks(latest, now, timedelta(hours=13))
         # Two separate cycles -> two ack calls, each multiple=True.
-        # multiple=True on tag 200 alone would in principle subsume tag 100,
+        # multiple=True on m2 alone would in principle subsume m1's tag,
         # but we keep them separate so the log line names each cycle.
-        assert channel.basic_ack.await_count == 2
-        tags_acked = {c.kwargs["delivery_tag"] for c in channel.basic_ack.await_args_list}
-        assert tags_acked == {100, 200}
+        m1.ack.assert_awaited_once_with(multiple=True)
+        m2.ack.assert_awaited_once_with(multiple=True)
         assert latest == {}
 
     @pytest.mark.asyncio
     async def test_logs_on_each_ack(self, caplog):
         """Operator visibility: every cycle we ack should log so it's
         traceable in journald why a forecast vanished from the broker."""
-        channel = MagicMock()
-        channel.basic_ack = AsyncMock()
         init = datetime(2026, 5, 20, 0, tzinfo=timezone.utc)
-        latest = {init: 42}
+        latest = {init: _mock_msg(42)}
         now = init + timedelta(hours=14)
         with caplog.at_level(logging.INFO, logger="ecmwf_charts.cmc.events"):
-            await _drain_stale_acks(channel, latest, now, timedelta(hours=13))
+            await _drain_stale_acks(latest, now, timedelta(hours=13))
         # Log line should mention the cycle so the operator can grep for it.
         assert any("2026-05-20" in r.getMessage() and "00" in r.getMessage()
                    for r in caplog.records)
@@ -269,13 +273,13 @@ class TestDrainStaleAcks:
         """A broker hiccup mid-ack should not lose the entry -- the next
         drain pass will retry. Otherwise the messages stay forever
         unacked in the broker queue."""
-        channel = MagicMock()
-        channel.basic_ack = AsyncMock(side_effect=RuntimeError("broker hiccup"))
+        msg = MagicMock()
+        msg.ack = AsyncMock(side_effect=RuntimeError("broker hiccup"))
         init = datetime(2026, 5, 20, 0, tzinfo=timezone.utc)
-        latest = {init: 42}
+        latest = {init: msg}
         now = init + timedelta(hours=14)
         with caplog.at_level(logging.WARNING, logger="ecmwf_charts.cmc.events"):
-            await _drain_stale_acks(channel, latest, now, timedelta(hours=13))
+            await _drain_stale_acks(latest, now, timedelta(hours=13))
         assert init in latest
         assert any("ack" in r.getMessage().lower() and "fail" in r.getMessage().lower()
                    for r in caplog.records)
@@ -311,48 +315,47 @@ class TestHandleMessage:
     replay value (unparseable bodies or non-forecast routing shapes)."""
 
     @pytest.mark.asyncio
-    async def test_records_latest_tag_in_per_init_dict(self):
-        latest: dict[datetime, int] = {}
+    async def test_records_latest_msg_in_per_init_dict(self):
+        latest: dict = {}
         inbox: asyncio.Queue = asyncio.Queue()
         stats = {"received": 0, "skipped": 0}
         msg = _fake_msg(body=_VALID_BODY, routing_key=_VALID_RK, delivery_tag=99)
         await _handle_message(msg, latest, inbox, stats)
-        assert latest == {datetime(2026, 5, 20, 0, tzinfo=timezone.utc): 99}
+        assert latest == {datetime(2026, 5, 20, 0, tzinfo=timezone.utc): msg}
         # Not acked individually -- the drain task owns acks for live data.
         msg.ack.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_overwrites_tag_for_same_cycle(self):
+    async def test_overwrites_msg_for_same_cycle(self):
         """Successive messages from the same cycle keep advancing the
-        recorded tag forward -- we only need the largest tag to issue
-        a single ack(multiple=True) covering the whole cycle later."""
-        latest: dict[datetime, int] = {}
+        recorded msg forward -- we only need the latest to issue a
+        single ack(multiple=True) covering the whole cycle later."""
+        latest: dict = {}
         inbox: asyncio.Queue = asyncio.Queue()
         stats = {"received": 0, "skipped": 0}
+        last_msg = None
         for tag in (10, 11, 17):
-            await _handle_message(
-                _fake_msg(body=_VALID_BODY, routing_key=_VALID_RK, delivery_tag=tag),
-                latest, inbox, stats,
-            )
-        assert latest == {datetime(2026, 5, 20, 0, tzinfo=timezone.utc): 17}
+            last_msg = _fake_msg(body=_VALID_BODY, routing_key=_VALID_RK, delivery_tag=tag)
+            await _handle_message(last_msg, latest, inbox, stats)
+        assert latest == {datetime(2026, 5, 20, 0, tzinfo=timezone.utc): last_msg}
 
     @pytest.mark.asyncio
     async def test_separate_cycles_tracked_separately(self):
         """Two distinct cycles get distinct entries; one's progression
         doesn't bump the other."""
-        latest: dict[datetime, int] = {}
+        latest: dict = {}
         inbox: asyncio.Queue = asyncio.Queue()
         stats = {"received": 0, "skipped": 0}
         rk_00 = "v02.post.20260520.WXO-DD.model_gem_global.15km.grib2.lat_lon.00.003"
         rk_12 = "v02.post.20260520.WXO-DD.model_gem_global.15km.grib2.lat_lon.12.003"
         body_12 = _VALID_BODY.replace(b"2026052000", b"2026052012")
-        await _handle_message(_fake_msg(body=_VALID_BODY, routing_key=rk_00, delivery_tag=5),
-                              latest, inbox, stats)
-        await _handle_message(_fake_msg(body=body_12, routing_key=rk_12, delivery_tag=99),
-                              latest, inbox, stats)
+        msg_00 = _fake_msg(body=_VALID_BODY, routing_key=rk_00, delivery_tag=5)
+        msg_12 = _fake_msg(body=body_12, routing_key=rk_12, delivery_tag=99)
+        await _handle_message(msg_00, latest, inbox, stats)
+        await _handle_message(msg_12, latest, inbox, stats)
         assert latest == {
-            datetime(2026, 5, 20, 0, tzinfo=timezone.utc): 5,
-            datetime(2026, 5, 20, 12, tzinfo=timezone.utc): 99,
+            datetime(2026, 5, 20, 0, tzinfo=timezone.utc): msg_00,
+            datetime(2026, 5, 20, 12, tzinfo=timezone.utc): msg_12,
         }
 
     @pytest.mark.asyncio
