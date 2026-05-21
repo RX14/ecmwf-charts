@@ -1169,16 +1169,15 @@ class TestCMCEnsSourcePathToRemoteFile:
             assert match.init_time == init
             assert match.file == original
 
-    def test_stored_member_types_remaps_ef_to_pf(self, mock_office):
-        """Ingester strips the GEPS control (member 0) and writes the
-        remaining members as ``pf`` rows. ``stored_member_types`` must
-        reflect what lands in the store, not what the source's URL
-        builder uses -- otherwise the Reader's expected set keys on
-        ``ef`` while the store has ``pf`` and the ensemble traces are
-        silently filtered out of every chart."""
+    def test_stored_member_types_splits_ef_into_cf_and_pf(self, mock_office):
+        """The ingester splits each GEPS file into two storage buckets:
+        member 0 (the unperturbed control) lands as cf, members 1..N
+        as pf. ``stored_member_types`` must advertise both so the
+        Reader's expected set covers cf-* keys too -- otherwise the cf
+        control trace would be silently filtered out of every chart."""
         source = _make_geps_source(mock_office(), self._GEM_PARAMS)
         assert source.member_types == ["ef"]
-        assert source.stored_member_types == ["pf"]
+        assert sorted(source.stored_member_types) == ["cf", "pf"]
 
     def test_routing_key_patterns_target_geps_topic_tree(self, mock_office):
         """Bindings target ``ensemble.geps.grib2.raw.{cycle}.{step}``

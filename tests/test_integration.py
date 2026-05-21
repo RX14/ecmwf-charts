@@ -33,6 +33,11 @@ class RecordingSource:
 
     def __init__(self, member_types, params=("2t", "2d")):
         self.member_types = member_types
+        # Pass-through storage policy: the test source declares the same
+        # mts on URL and storage sides (no ef/cf split here -- that's
+        # CMC-specific). The ingester reads this off the source to drive
+        # the per-bucket filter in _convert_to_om.
+        self.stored_member_types = list(member_types)
         self.params = list(params)
         # No office reference needed — download() ignores http (copies a
         # fixture). Stand-in source for testing the ingester wiring.

@@ -57,6 +57,10 @@ def fake_source(side_effect=None, params=None):
     source.download.side_effect = side_effect or default_download
     source.dedup_url.side_effect = lambda url: url
     source.params = params if params is not None else list(_AIFS_FIXTURE_PARAMS)
+    # Default storage policy matches make_job's default member_type ("cf").
+    # Tests that pass a different member_type (or exercise the ef-split)
+    # should override source.stored_member_types accordingly.
+    source.stored_member_types = ["cf"]
     return source
 
 
@@ -65,11 +69,19 @@ def make_job(run, step=24, member_type="cf", source=None, analysis=False):
     ``{member_type}_{step:03d}.grib2`` whose messages carry that step,
     so the ingester's per-message-step routing lands the OM at the
     expected step. When ``analysis=True``, the step is added to the
-    job's analysis_steps so the ingester treats it as analysis-eligible."""
+    job's analysis_steps so the ingester treats it as analysis-eligible.
+
+    If ``source`` is omitted, a default fake source is built whose
+    ``stored_member_types`` matches the file's ``member_type`` -- so the
+    test's declared mt round-trips through the storage filter without
+    each test having to spell it out."""
+    if source is None:
+        source = fake_source()
+        source.stored_member_types = [member_type]
     return DownloadJob(
         run=run,
         file=make_file(step, member_type),
-        source=source or fake_source(),
+        source=source,
         analysis_steps=frozenset({step}) if analysis else frozenset(),
     )
 
@@ -99,14 +111,14 @@ class TestConvertToOm:
 
     def test_produces_one_om_per_param(self, tmp_path):
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
         params = sorted(p for p, _, _ in result)
         assert params == ["2d", "2t"]
         assert all(path.exists() for _, _, path in result)
 
     def test_om_file_naming(self, tmp_path):
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", _AIFS_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", _AIFS_FIXTURE_PARAMS, stored_member_types=["pf"])["pf"]
         paths = {p: path.name for p, _, path in result}
         assert paths["2t"] == "2t_006_pf.om"
         assert paths["2d"] == "2d_006_pf.om"
@@ -115,7 +127,7 @@ class TestConvertToOm:
         """Regular-grid OM files should be [ny, nx, n_members]."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        _, result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", _AIFS_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", _AIFS_FIXTURE_PARAMS, stored_member_types=["pf"])["pf"]
         om_path = next(path for p, _, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -127,7 +139,7 @@ class TestConvertToOm:
         """OM files should contain grid ID and display unit as scalars."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
         om_path = next(path for p, _, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("grid").read_scalar() == "ecmwf_0.25_180"
@@ -139,7 +151,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
         om_path = next(path for p, _, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -150,7 +162,7 @@ class TestConvertToOm:
     def test_ingests_all_params_with_known_units(self, tmp_path):
         """All params whose GRIB unit is known get ingested."""
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
         params = sorted(p for p, _, _ in result)
         assert params == ["2d", "2t"]
 
@@ -158,7 +170,7 @@ class TestConvertToOm:
         """OM files from AROME GRIBs carry the meteofrance_eurw1s100 grid id."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
         om_path = next(path for p, _, path in result if p == "sp")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("grid").read_scalar() == "meteofrance_eurw1s100"
@@ -170,7 +182,7 @@ class TestConvertToOm:
         'unknown') are dropped via the expected_params filter rather than
         failing the whole conversion."""
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["cape", "sp"]
 
@@ -185,9 +197,10 @@ class TestConvertToOm:
         other unknown."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        _, result = _convert_to_om(
+        result = _convert_to_om(
             FIXTURES / "cmc_wmo_triplet.grib2", tmp_path, "fc", {"tp", "tcc"},
-        )
+            stored_member_types=["fc"],
+        )["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["tcc", "tp"]
         # tp's mm conversion (×1 from kg m**-2) preserves the base value
@@ -208,7 +221,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
         om_path = next(path for p, _, path in result if p == "sp")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "hPa"
@@ -223,7 +236,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        _, result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS)
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
         om_path = next(path for p, _, path in result if p == "cape")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "J/kg"
@@ -238,10 +251,11 @@ class TestConvertToOm:
         level from each message and hands them to Param.from_grib, which
         constructs the canonical code."""
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(
+        result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
             {"t@850hPa", "r@850hPa"},  # t@500hPa in the file but not requested
-        )
+            stored_member_types=["fc"],
+        )["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["r@850hPa", "t@850hPa"]
 
@@ -254,10 +268,11 @@ class TestConvertToOm:
         from omfiles import OmFileReader
         from make_fixtures import make_values
         import numpy as np
-        _, result = _convert_to_om(
+        result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
             {"q@850hPa"},
-        )
+            stored_member_types=["fc"],
+        )["fc"]
         om_path = next(path for p, _, path in result if p == "q@850hPa")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "g/kg"
@@ -273,10 +288,11 @@ class TestConvertToOm:
         compares set sizes and warns; that mismatch handling is shared
         with surface params and tested separately."""
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(
+        result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
             {"t@850hPa", "v@850hPa"},  # v not in the fixture
-        )
+            stored_member_types=["fc"],
+        )["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["t@850hPa"]
 
@@ -287,10 +303,11 @@ class TestConvertToOm:
         don't want (and may use units we don't have conversions for)."""
         from ecmwf_charts.ingester import _convert_to_om
         # cf_000.grib2 contains both 2t and 2d. Restrict to just 2t.
-        _, result = _convert_to_om(
+        result = _convert_to_om(
             FIXTURES / "cf_000.grib2", tmp_path, "cf",
             expected_params={"2t"},
-        )
+            stored_member_types=["cf"],
+        )["cf"]
         params = sorted(p for p, _, _ in result)
         assert params == ["2t"]
 
@@ -303,10 +320,11 @@ class TestConvertToOm:
         produce.
         """
         from ecmwf_charts.ingester import _convert_to_om
-        _, result = _convert_to_om(
+        result = _convert_to_om(
             FIXTURES / "cf_multistep_000H012H.grib2", tmp_path, "cf",
             _AIFS_FIXTURE_PARAMS,
-        )
+            stored_member_types=["cf"],
+        )["cf"]
         keys = sorted((p, s) for p, s, _ in result)
         assert keys == [
             ("2d", 0), ("2d", 6), ("2d", 12),
@@ -321,46 +339,100 @@ class TestConvertToOm:
         assert paths[("2t", 6)] == "2t_006_cf.om"
         assert paths[("2t", 12)] == "2t_012_cf.om"
 
-    def test_ef_excludes_control_member(self, tmp_path):
-        """EF member 0 is the control forecast (duplicate of FC). The ingester
-        must drop it so the OM file only contains perturbed members."""
+    def test_ef_with_pf_only_strips_control_member(self, tmp_path):
+        """IFS-style: ``stored_member_types=["pf"]`` keeps only perturbed
+        members. Member 0 (the throwaway single-precision control in
+        IFS's enfo file) gets routed to the cf bucket internally, then
+        dropped by the filter -- the canonical control comes from the
+        separate oper/fc stream so keeping the enfo copy would shadow
+        the real one."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        # EF fixture has members {0, 1, 2, 3} — member 0 should be excluded
-        actual_mt, result = _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS)
-        assert actual_mt == "pf"  # ef remapped to pf
-        om_path = next(path for p, _, path in result if p == "2t")
-        assert "_pf.om" in om_path.name  # filename uses remapped type
+        result = _convert_to_om(
+            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
+            stored_member_types=["pf"],
+        )
+        assert list(result.keys()) == ["pf"]
+        om_path = next(path for p, _, path in result["pf"] if p == "2t")
+        assert "_pf.om" in om_path.name
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
         assert data.shape == (721, 1440, 3)  # 4 members - 1 control = 3
         reader.close()
 
+    def test_ef_with_cf_in_stored_writes_both_cf_and_pf(self, tmp_path):
+        """CMC GEPS-style: stored_member_types=["cf","pf"] keeps member 0
+        as its own cf OM file alongside the pf stack. GEPS's _allmbrs
+        file carries the canonical control in member 0, so splitting it
+        out lets the chart show the control trace alongside the
+        perturbed ensemble."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        result = _convert_to_om(
+            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
+            stored_member_types=["cf", "pf"],
+        )
+        assert sorted(result.keys()) == ["cf", "pf"]
+        cf_path = next(path for p, _, path in result["cf"] if p == "2t")
+        pf_path = next(path for p, _, path in result["pf"] if p == "2t")
+        assert "_cf.om" in cf_path.name
+        assert "_pf.om" in pf_path.name
+        cf_reader = OmFileReader(str(cf_path))
+        cf_data = cf_reader.get_child_by_name("data")
+        assert cf_data.shape == (721, 1440, 1)  # single control member
+        cf_reader.close()
+        pf_reader = OmFileReader(str(pf_path))
+        pf_data = pf_reader.get_child_by_name("data")
+        assert pf_data.shape == (721, 1440, 3)  # 4 - 1 control = 3
+        pf_reader.close()
+
+    def test_ef_with_only_cf_in_stored_writes_just_cf(self, tmp_path):
+        """Symmetric: ``stored_member_types=["cf"]`` would persist the
+        control alone (synthetic test of the filter -- no real source
+        configures this, but it exercises the filter end of the API)."""
+        from ecmwf_charts.ingester import _convert_to_om
+        result = _convert_to_om(
+            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
+            stored_member_types=["cf"],
+        )
+        assert list(result.keys()) == ["cf"]
+
 
 class TestGribVerification:
-    """Structural checks on GRIB member content."""
+    """Structural check on what the file produced: each bucket the convert
+    derived must show up in ``stored_member_types``, and vice versa. A
+    mismatch surfaces broken expectations (cf missing from a GEPS file,
+    perturbed members missing from ef, etc.)."""
 
-    def test_warns_on_multiple_members_for_fc(self, tmp_path, caplog):
-        """FC should have exactly one member — warn if GRIB has multiple."""
+    def test_no_warning_when_buckets_match_stored(self, tmp_path, caplog):
         from ecmwf_charts.ingester import _convert_to_om
-        # PF fixture has 3 members — passing it as "fc" should warn
-        _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "fc", _AIFS_FIXTURE_PARAMS)
-        assert any("Expected single member for fc" in m for m in caplog.messages)
+        _convert_to_om(
+            FIXTURES / "cf_000.grib2", tmp_path, "fc", _AIFS_FIXTURE_PARAMS,
+            stored_member_types=["fc"],
+        )
+        assert not any("Member-type mismatch" in m for m in caplog.messages)
 
-    def test_warns_on_multiple_members_for_cf(self, tmp_path, caplog):
+    def test_no_warning_when_ef_splits_to_cf_and_pf(self, tmp_path, caplog):
+        """The ef fixture has members {0,1,2,3}; with stored=[cf,pf] the
+        convert produces both buckets, so the warning is silent."""
         from ecmwf_charts.ingester import _convert_to_om
-        _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS)
-        assert any("Expected single member for cf" in m for m in caplog.messages)
+        _convert_to_om(
+            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
+            stored_member_types=["cf", "pf"],
+        )
+        assert not any("Member-type mismatch" in m for m in caplog.messages)
 
-    def test_no_warning_for_correct_fc(self, tmp_path, caplog):
+    def test_warns_when_a_stored_bucket_is_missing(self, tmp_path, caplog):
+        """If we ask for cf+pf but the file only has perturbed members
+        (member 0 absent — a 50r1-shape ef file), only the pf bucket
+        ends up populated, which surfaces as a mismatch warning so the
+        operator notices the missing control."""
         from ecmwf_charts.ingester import _convert_to_om
-        _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "fc", _AIFS_FIXTURE_PARAMS)
-        assert not any("Expected single member" in m for m in caplog.messages)
-
-    def test_no_warning_for_correct_ef(self, tmp_path, caplog):
-        from ecmwf_charts.ingester import _convert_to_om
-        _convert_to_om(FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS)
-        assert not any("Expected member 0" in m for m in caplog.messages)
+        _convert_to_om(
+            FIXTURES / "pf_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
+            stored_member_types=["cf", "pf"],
+        )
+        assert any("Member-type mismatch" in m for m in caplog.messages)
 
 
 class TestAccumulatedRateUnit:
@@ -411,7 +483,7 @@ class TestAccumulatedRateUnit:
         from omfiles import OmFileReader
         import numpy as np
         grib = self._build_accumulated_crr(tmp_path)
-        _, result = _convert_to_om(grib, tmp_path, "fc", expected_params={"crr"})
+        result = _convert_to_om(grib, tmp_path, "fc", expected_params={"crr"}, stored_member_types=["fc"])["fc"]
         om_path = next(path for p, _, path in result if p == "crr")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "mm"
@@ -431,6 +503,7 @@ class TestParamVerification:
         source = MagicMock()
         source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d", "nonexistent"]
+        source.stored_member_types = ["cf"]
         source.download.side_effect = lambda file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
         file = make_file(step=0, expected_params={"2t", "2d", "nonexistent"})
         ingester.submit(DownloadJob(run=run, file=file, source=source))
@@ -444,6 +517,7 @@ class TestParamVerification:
         source = MagicMock()
         source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
+        source.stored_member_types = ["cf"]
         source.download.side_effect = lambda file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
         ingester.submit(make_job(run, step=0, source=source))
         _drain(ingester)
@@ -574,6 +648,11 @@ class TestConvertEnsembleMember:
         """Create fake per-member GRIBs by extracting individual members from pf_000.
 
         Each member GRIB contains one member's messages for all params.
+        Returns ``(last_path, file, source)`` -- the source carries the
+        ``stored_member_types`` policy that drives the cf/pf split in
+        ``_convert_to_om``; tests use ``["pf"]`` because the AIFS-style
+        per-member GRIBs already arrive with separate cf/pf at the URL
+        layer (the split-on-ingest path lives in CMC, not here).
         """
         import eccodes
         from ecmwf_charts.source import RemoteFile
@@ -599,13 +678,15 @@ class TestConvertEnsembleMember:
             member=members[-1],
             n_members=3,
         )
-        return paths[-1], file
+        source = MagicMock()
+        source.stored_member_types = ["pf"]
+        return paths[-1], file, source
 
     def test_builds_om_from_available_members(self, tmp_path):
         from ecmwf_charts.ingester import _convert_ensemble_member
         from omfiles import OmFileReader
-        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        _, result = _convert_ensemble_member(last_grib, file, _AIFS_FIXTURE_PARAMS)
+        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)["pf"]
         assert len(result) > 0
         om_path = next(p for param, _, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
@@ -617,9 +698,9 @@ class TestConvertEnsembleMember:
     def test_partial_set_skips_conversion(self, tmp_path):
         """Only 2 of 3 expected members → no OM written, GRIBs kept."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2])
-        _, result = _convert_ensemble_member(last_grib, file, _AIFS_FIXTURE_PARAMS)
-        assert result == []
+        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2])
+        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)
+        assert result == {}
         # No OM file written
         assert list(tmp_path.glob("*.om")) == []
         # Member GRIBs kept for future arrivals
@@ -629,8 +710,8 @@ class TestConvertEnsembleMember:
     def test_complete_set_cleans_up_gribs(self, tmp_path):
         """All 3 members present → OM written AND member GRIBs deleted."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        _convert_ensemble_member(last_grib, file, _AIFS_FIXTURE_PARAMS)
+        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)
         for m in [1, 2, 3]:
             assert not (tmp_path / f"pf_2t_000_m{m:02d}.grib2").exists()
 
@@ -640,8 +721,8 @@ class TestConvertEnsembleMember:
         from omfiles import OmFileReader
         # Create members for both 2t and 2d (all 3 members each)
         self._setup_member_gribs(tmp_path, [1, 2, 3], param="2d")
-        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3], param="2t")
-        _, result = _convert_ensemble_member(last_grib, file, _AIFS_FIXTURE_PARAMS)
+        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3], param="2t")
+        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)["pf"]
         om_path = next(p for param, _, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -652,8 +733,8 @@ class TestConvertEnsembleMember:
     def test_om_written_atomically(self, tmp_path):
         """The OM file should exist at the final path, no stale .tmp files."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        _, result = _convert_ensemble_member(last_grib, file, _AIFS_FIXTURE_PARAMS)
+        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)["pf"]
         om_path = next(p for _, _, p in result)
         assert om_path.exists()
         # No tmp files left behind
@@ -780,6 +861,7 @@ class TestIngester:
         source = MagicMock()
         source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
+        source.stored_member_types = ["cf"]
         source.download.side_effect = fail_then_succeed
 
         with patch("time.sleep") as mock_sleep:
@@ -851,6 +933,7 @@ class TestIngester:
         source = MagicMock()
         source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
+        source.stored_member_types = ["cf"]
         source.download.side_effect = fail_then_succeed
 
         with patch("time.sleep"):
@@ -975,6 +1058,7 @@ class TestIngester:
         source = MagicMock()
         source.dedup_url.side_effect = lambda u: u
         source.params = list(_AIFS_FIXTURE_PARAMS)
+        source.stored_member_types = ["cf"]
         source.download.side_effect = deliver_multistep
 
         ingester.submit(DownloadJob(

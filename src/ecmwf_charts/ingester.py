@@ -74,11 +74,18 @@ _OM_SCALE_FACTOR: dict[str, float] = {
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str,
     expected_params: set[str],
-) -> tuple[str, list[tuple[str, int, Path]]]:
+    *,
+    stored_member_types: list[str],
+) -> dict[str, list[tuple[str, int, Path]]]:
     """Read a GRIB file, convert each (param, step) to an OM file in display units.
 
-    Returns (actual_member_type, [(param, step, om_path), ...]).
-    The member_type may differ from the input if remapped (e.g. ef → pf).
+    Returns ``{target_mt: [(param, step, om_path), ...]}``. ef inputs split
+    per-member into ``cf`` (member 0) and ``pf`` (others); other inputs land
+    in a single bucket keyed by ``member_type``. Buckets whose target_mt
+    isn't in ``stored_member_types`` are dropped before OM write -- IFS
+    passes ``["pf"]`` to strip its throwaway control, GEPS passes
+    ``["cf", "pf"]`` to keep both.
+
     Step is read from each message rather than taken as an argument: a
     multi-step package emits one OM per (param, step) bucket; a single-step
     file collapses naturally to one OM per param.
@@ -88,17 +95,13 @@ def _convert_to_om(
     downloads) that bundle many params we don't want and may use units we
     don't have conversions for.
     """
-    # EF → PF: 50r1+ EF files contain only perturbed members; in case of a
-    # legacy 49r1-shape file with member 0 present, strip it (oper/fc provides
-    # the control). Remap to pf for storage.
-    original_mt = member_type
-    skip_member_0 = member_type == "ef"
-    if member_type == "ef":
-        member_type = "pf"
+    stored_set = set(stored_member_types)
 
-    # {(param, step): (scale_factor, display_unit, {member: converted_values})}
-    bucket_members: dict[tuple[str, int], tuple[float, str, dict[int, np.ndarray]]] = {}
-    all_members: set[int] = set()
+    # {(param, step, target_mt): (scale_factor, display_unit, {member: vals})}
+    bucket_members: dict[
+        tuple[str, int, str],
+        tuple[float, str, dict[int, np.ndarray]],
+    ] = {}
     grid_id: str | None = None
 
     with open(grib_path, "rb") as f:
@@ -154,8 +157,13 @@ def _convert_to_om(
                     member = eccodes.codes_get(msgid, "number")
                 except eccodes.KeyValueNotFoundError:
                     member = 0
-                all_members.add(member)
-                if skip_member_0 and member == 0:
+                # ef inputs split member 0 (the control) into a cf bucket
+                # and the rest into pf; other inputs pass through.
+                if member_type == "ef":
+                    target_mt = "cf" if member == 0 else "pf"
+                else:
+                    target_mt = member_type
+                if target_mt not in stored_set:
                     continue
                 # endStep is the forecast hour at the end of the step;
                 # for instantaneous fields it's just the step, for
@@ -167,7 +175,7 @@ def _convert_to_om(
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
                 vals[vals == 9999.0] = np.nan
                 vals = (vals + add) * mul
-                key = (param, step)
+                key = (param, step, target_mt)
                 if key not in bucket_members:
                     bucket_members[key] = (
                         _OM_SCALE_FACTOR[display_unit], display_unit, {},
@@ -176,16 +184,8 @@ def _convert_to_om(
             finally:
                 eccodes.codes_release(msgid)
 
-    # Verify GRIB member structure matches declared member_type
-    if original_mt in ("fc", "cf") and len(all_members) != 1:
-        log.warning("Expected single member for %s, got %d in %s",
-                    original_mt, len(all_members), grib_path.name)
-    elif original_mt in ("ef", "pf") and 0 in all_members:
-        log.warning("Unexpected member 0 (control) in %s file %s",
-                    original_mt, grib_path.name)
-
-    result: list[tuple[str, int, Path]] = []
-    for (param, step), (sf, display_unit, members) in bucket_members.items():
+    result: dict[str, list[tuple[str, int, Path]]] = {}
+    for (param, step, target_mt), (sf, display_unit, members) in bucket_members.items():
         sorted_keys = sorted(members.keys())
         n_members = len(sorted_keys)
         n_grid = next(iter(members.values())).shape[0]
@@ -203,7 +203,7 @@ def _convert_to_om(
                 arr[:, i] = members[m]
             chunks = [min(128, n_grid), n_members]
 
-        om_path = out_dir / f"{param}_{step:03d}_{member_type}.om"
+        om_path = out_dir / f"{param}_{step:03d}_{target_mt}.om"
         om_tmp = om_path.with_suffix(f".{threading.get_ident()}.tmp")
         writer = OmFileWriter(str(om_tmp))
         data_var = writer.write_array(
@@ -217,14 +217,19 @@ def _convert_to_om(
         root = writer.write_group("root", children=[data_var, grid_var, unit_var])
         writer.close(root)
         om_tmp.rename(om_path)
-        result.append((param, step, om_path))
+        result.setdefault(target_mt, []).append((param, step, om_path))
 
-    return member_type, result
+    if set(result) != stored_set:
+        log.warning(
+            "Member-type mismatch in %s: expected %s, got %s",
+            grib_path.name, sorted(stored_set), sorted(result),
+        )
+    return result
 
 
 def _convert_ensemble_member(
-    member_grib: Path, file: RemoteFile, expected_params: set[str],
-) -> tuple[str, list[tuple[str, int, Path]]]:
+    member_grib: Path, file: RemoteFile, source, expected_params: set[str],
+) -> dict[str, list[tuple[str, int, Path]]]:
     """After downloading one ensemble member GRIB, check if all members
     for this (step, member_type, param) are present. If so, concatenate
     them, convert to OM, register, and clean up. If not, return empty —
@@ -237,7 +242,7 @@ def _convert_ensemble_member(
     member_gribs = sorted(run_dir.glob(pattern))
 
     if not file.n_members or len(member_gribs) < file.n_members:
-        return file.member_type, []
+        return {}
 
     # All members present — concatenate and convert. The concat tmpfile name
     # only has to be unique per worker; thread id alone suffices.
@@ -247,8 +252,9 @@ def _convert_ensemble_member(
             for mg in member_gribs:
                 f.write(mg.read_bytes())
 
-        actual_mt, param_files = _convert_to_om(
+        out = _convert_to_om(
             concat_tmp, run_dir, file.member_type, expected_params,
+            stored_member_types=source.stored_member_types,
         )
     finally:
         concat_tmp.unlink(missing_ok=True)
@@ -256,7 +262,7 @@ def _convert_ensemble_member(
     for mg in member_gribs:
         mg.unlink(missing_ok=True)
 
-    return actual_mt, param_files
+    return out
 
 
 def _identify_grid(msgid) -> str:
@@ -384,70 +390,73 @@ class Ingester:
         expected_params = set(job.file.expected_params)
         if job.file.n_members:
             # Ensemble member — accumulate with siblings and reconvert
-            actual_mt, param_files = _convert_ensemble_member(target, job.file, expected_params)
+            mt_to_files = _convert_ensemble_member(
+                target, job.file, job.source, expected_params,
+            )
         else:
-            actual_mt, param_files = _convert_to_om(
+            mt_to_files = _convert_to_om(
                 target, target.parent, job.file.member_type,
                 expected_params,
+                stored_member_types=job.source.stored_member_types,
             )
             target.unlink()
 
-        if not param_files:
+        if not mt_to_files:
             return
 
-        got_params = {p for p, _, _ in param_files}
+        # Every bucket sees the same param set, so any one suffices.
+        got_params = {p for p, _, _ in next(iter(mt_to_files.values()))}
         if got_params != expected_params:
             log.warning("[%s] Param mismatch in %s: expected %s, got %s",
                         job.run.model, job.file.relative_path,
                         sorted(expected_params), sorted(got_params))
-        if actual_mt != job.file.member_type and not (job.file.member_type == "ef" and actual_mt == "pf"):
-            log.warning("[%s] Member type mismatch in %s: expected %s, got %s",
-                        job.run.model, job.file.relative_path,
-                        job.file.member_type, actual_mt)
 
-        mt = MemberType(actual_mt)
         analysis_run = None
         analysis_dir: Path | None = None
         total_analysis = 0
+        total_files = 0
 
         # Group by step so a multi-step file produces one register_forecasts
         # call per (step, member_type) bucket. Per-step grouping is structural
         # -- the OM filename + valid_time are step-dependent, and analysis-dir
         # routing is decided per-step against job.analysis_steps.
-        by_step: dict[int, list[tuple[str, Path]]] = {}
-        for param, step, om_path in param_files:
-            by_step.setdefault(step, []).append((param, om_path))
+        for actual_mt, param_files in mt_to_files.items():
+            mt = MemberType(actual_mt)
+            total_files += len(param_files)
+            by_step: dict[int, list[tuple[str, Path]]] = {}
+            for param, step, om_path in param_files:
+                by_step.setdefault(step, []).append((param, om_path))
 
-        for step in sorted(by_step):
-            step_files = by_step[step]
-            valid_time = (job.run.init_time + timedelta(hours=step)).isoformat()
+            for step in sorted(by_step):
+                step_files = by_step[step]
+                valid_time = (job.run.init_time + timedelta(hours=step)).isoformat()
 
-            # Copy to analysis dir before any DB registration (crash safety)
-            analysis_step_files: list[tuple[str, Path]] = []
-            if step in job.analysis_steps:
-                if analysis_dir is None:
-                    analysis_dir = self.store.data_dir / job.run.model / "analysis"
-                    analysis_dir.mkdir(parents=True, exist_ok=True)
-                for param, om_path in step_files:
-                    analysis_path = analysis_dir / f"{valid_time}_{param}.om"
-                    shutil.copyfile(om_path, analysis_path)
-                    analysis_step_files.append((param, analysis_path))
+                # Copy to analysis dir before any DB registration (crash safety)
+                analysis_step_files: list[tuple[str, Path]] = []
+                if step in job.analysis_steps:
+                    if analysis_dir is None:
+                        analysis_dir = self.store.data_dir / job.run.model / "analysis"
+                        analysis_dir.mkdir(parents=True, exist_ok=True)
+                    for param, om_path in step_files:
+                        analysis_path = analysis_dir / f"{valid_time}_{param}.om"
+                        shutil.copyfile(om_path, analysis_path)
+                        analysis_step_files.append((param, analysis_path))
 
-            dedup = job.source.dedup_url(job.file.url)
-            self.store.register_forecasts(
-                job.run, valid_time, mt, dedup, step_files,
-            )
-            if analysis_step_files:
-                if analysis_run is None:
-                    analysis_run = self.store.analysis_run(job.run.model)
+                dedup = job.source.dedup_url(job.file.url)
                 self.store.register_forecasts(
-                    analysis_run, valid_time, MemberType.AN,
-                    dedup, analysis_step_files,
+                    job.run, valid_time, mt, dedup, step_files,
                 )
-                total_analysis += len(analysis_step_files)
+                if analysis_step_files:
+                    if analysis_run is None:
+                        analysis_run = self.store.analysis_run(job.run.model)
+                    self.store.register_forecasts(
+                        analysis_run, valid_time, MemberType.AN,
+                        dedup, analysis_step_files,
+                    )
+                    total_analysis += len(analysis_step_files)
 
         log.info("[%s] Ingested %s (%d om files%s)", job.run.model, job.file.relative_path,
-                 len(param_files),
+                 total_files,
                  f" +{total_analysis} analysis" if total_analysis else "")
 
 

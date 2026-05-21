@@ -156,12 +156,19 @@ class CMCSource:
 
     @property
     def stored_member_types(self) -> list[str]:
-        # The ingester strips the control member (number 0) and remaps
-        # ef → pf at storage time; the Reader keys its expected set on
-        # this property, so it must reflect what's actually in the store
-        # rather than what the source's URL builder uses. Mirrors the
-        # ECMWFSource pattern.
-        return ["pf" if mt == "ef" else mt for mt in self.member_types]
+        # GEPS's ``_allmbrs`` file packs the unperturbed control (member
+        # number 0) alongside the 20 perturbed members. The ingester
+        # splits ef inputs into ``cf`` (member 0) and ``pf`` (the rest)
+        # at storage time; the Reader keys its expected set on this
+        # property, so it must advertise both buckets. Non-ef configs
+        # pass through unchanged.
+        out: list[str] = []
+        for mt in self.member_types:
+            if mt == "ef":
+                out.extend(["cf", "pf"])
+            else:
+                out.append(mt)
+        return out
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
