@@ -38,18 +38,28 @@ def expected_for_run(
     raise ValueError(f"no office handles model {run.model!r}")
 
 
-def native_params(model: str) -> set[str]:
-    """The params a model produces natively, unioned across all products
-    that serve it. The Reader uses this to filter (run, param) pairs out
-    of the expected set when a model can't satisfy a requested param --
-    without the filter, the stream would poll forever for files that
-    will never arrive. Raises like ``expected_for_run`` so model typos
-    surface loudly."""
+def native_params(model: str, member_type: str) -> set[str]:
+    """The params a model produces natively for a given member-type bucket,
+    unioned across products that serve that (model, mt) pair. A product
+    serves ``mt`` iff ``mt in source.stored_member_types``.
+
+    Per-mt because two products of the same model can publish different
+    param sets per bucket -- e.g. GDPS (fc) publishes native 2d and q@PL,
+    while GEPS (pf) publishes 2r and r@PL instead, requiring different
+    recipe variants in the derivation layer. A model-level union would
+    paper over that distinction and pick the wrong variant for one of
+    the buckets.
+
+    Returns the empty set when no product of ``model`` serves ``mt`` --
+    that's a real answer (this model has no data for that bucket), not
+    an error. Raises like ``expected_for_run`` only when the model name
+    itself is unknown."""
     for office in OFFICES:
         if office.handles(model):
             return {
                 p
                 for product in office.products if product.model == model
+                if member_type in product.source.stored_member_types
                 for p in product.source.params
             }
     raise ValueError(f"no office handles model {model!r}")

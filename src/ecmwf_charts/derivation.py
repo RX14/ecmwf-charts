@@ -20,7 +20,7 @@ from datetime import datetime
 from math import log
 from typing import Callable
 
-from ecmwf_charts.offices import native_params
+from ecmwf_charts.offices import expected_for_run, native_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
 from ecmwf_charts.store import Run
 
@@ -234,15 +234,20 @@ def _match_recipe(output_param: str, natives: set[str]) -> Recipe | None:
     return None
 
 
-def servable_params(model: str) -> set[str]:
-    """What the reader can serve for this model: native params plus any
-    derivable from them via RECIPES, including chains (recipes whose
-    deps are themselves derived). Fixpoint expansion: keep adding any
-    recipe whose deps are now in the servable set, until no more get
+def servable_params(model: str, member_type: str) -> set[str]:
+    """What the reader can serve for this (model, mt) bucket: native params
+    plus any derivable from them via RECIPES, including chains (recipes
+    whose deps are themselves derived). Fixpoint expansion: keep adding
+    any recipe whose deps are now in the servable set, until no more get
     added.
 
-    Raises like ``native_params`` if no office handles the model."""
-    servable = set(native_params(model))
+    Per-mt because natives differ per bucket (GDPS fc has q@PL, GEPS pf
+    has r@PL instead), and the chosen recipe variant depends on which
+    deps are actually available in that bucket.
+
+    Raises like ``native_params`` if no office handles the model. Returns
+    the empty set if the model has no product serving ``mt``."""
+    servable = set(native_params(model, member_type))
     changed = True
     while changed:
         changed = False
@@ -284,71 +289,89 @@ async def derived_stream(
     Reader instance) keeps the dependency a one-way edge from derivation
     to reader's data classes, and lets tests pass a stub stream directly.
     """
-    # Per-run routing: (direct_set, {derived_param: chosen_recipe}).
-    # Computed per run because native_params differs across models (AROME
-    # 2d is derived, AIFS 2d is direct), so the same request resolves
-    # differently per run -- and within derived params the chosen recipe
-    # variant depends on which dep set the model's natives match.
+    # Per-(run, mt) routing: (direct_set, {derived_param: chosen_recipe}).
+    # Keyed on the mt as well as the run because two products of the same
+    # model can publish different param sets per member-type bucket --
+    # GDPS (fc) publishes native 2d + q@PL, GEPS (pf) publishes 2r + r@PL
+    # instead, so the fc bucket resolves 2d as direct while the pf bucket
+    # resolves it via the bolton recipe, and dpt@PL picks the q+t variant
+    # for fc but the r+t variant for pf. Routing at the (run, mt) grain
+    # is what lets the emit loop choose correctly when StepResults arrive.
+    #
     # Chains: a recipe whose deps include another derived param resolves
     # via depth-first recursion, inserting intermediates into
     # derived_recipes before their consumers so the dict iteration order
     # matches dependency order.
-    routing: dict[str, tuple[set[str], dict[str, Recipe]]] = {}
+    routing: dict[tuple[str, str], tuple[set[str], dict[str, Recipe]]] = {}
     inner_fetch: set[str] = set()
+    # Per-run union of advertised params (direct ∪ requested-derived
+    # across the run's mts), used to rewrite expected[run].params below.
+    advertised_per_run: dict[str, set[str]] = {}
     for run in runs:
-        natives = native_params(run.model)
-        servable = servable_params(run.model)
-        direct = {p for p in params if p in natives}
-        derived_recipes: dict[str, Recipe] = {}
+        # Pull mts the same way the reader does so routing is built
+        # before the inner stream opens. since defaults to run.init_time
+        # for forecast runs; analysis runs require a caller-supplied since.
+        run_since = since if since is not None else run.init_time
+        _, member_types = expected_for_run(run, since=run_since, until=until)
+        advertised: set[str] = set()
+        for mt in member_types:
+            natives = native_params(run.model, mt)
+            servable = servable_params(run.model, mt)
+            direct = {p for p in params if p in natives}
+            derived_recipes: dict[str, Recipe] = {}
 
-        def _resolve(p: str) -> bool:
-            if p in natives or p in derived_recipes:
-                return True
-            if p not in servable:
+            def _resolve(p: str, natives=natives, servable=servable,
+                         derived_recipes=derived_recipes) -> bool:
+                if p in natives or p in derived_recipes:
+                    return True
+                if p not in servable:
+                    return False
+                for variant in RECIPES.get(p, ()):
+                    if not all(d in natives or d in servable for d in variant.deps):
+                        continue
+                    # Insert chained deps first so the dict iterates them
+                    # before their consumer in the emission loop.
+                    for d in variant.deps:
+                        if d not in natives:
+                            _resolve(d)
+                    derived_recipes[p] = variant
+                    return True
                 return False
-            for variant in RECIPES.get(p, ()):
-                if not all(d in natives or d in servable for d in variant.deps):
-                    continue
-                # Insert chained deps first so the dict iterates them
-                # before their consumer in the emission loop.
-                for d in variant.deps:
-                    if d not in natives:
-                        _resolve(d)
-                derived_recipes[p] = variant
-                return True
-            return False
 
-        for p in params:
-            if p not in direct:
-                _resolve(p)
-        routing[run.id] = (direct, derived_recipes)
-        inner_fetch |= direct
-        for recipe in derived_recipes.values():
-            # The inner stream only knows how to fetch natives; the rest
-            # of the chain materialises in the buffer from the recipe.
-            inner_fetch |= {d for d in recipe.deps if d in natives}
+            for p in params:
+                if p not in direct:
+                    _resolve(p)
+            routing[(run.id, mt)] = (direct, derived_recipes)
+            inner_fetch |= direct
+            for recipe in derived_recipes.values():
+                # The inner stream only knows how to fetch natives; the
+                # rest of the chain materialises in the buffer from the
+                # recipe.
+                inner_fetch |= {d for d in recipe.deps if d in natives}
+            advertised |= direct
+            advertised |= set(derived_recipes) & set(params)
+        advertised_per_run[run.id] = advertised
 
     inner = await inner_stream(
         sorted(inner_fetch), lat, lon, runs,
         since=since, until=until,
     )
 
-    # Rewrite expected per-run params to reflect the client's request,
-    # filtered to what each run can actually serve (direct or derived).
-    # Chained intermediates (derived params the client didn't ask for,
-    # only included to feed another derivation) are NOT advertised — the
-    # client sees the same surface as if chaining weren't a thing.
     requested = set(params)
+    # Rewrite expected per-run params to reflect the client's request,
+    # filtered to what each run can actually serve (direct or derived)
+    # in at least one of its mts. Chained intermediates (derived params
+    # the client didn't ask for, only included to feed another derivation)
+    # are NOT advertised — the client sees the same surface as if
+    # chaining weren't a thing.
     new_expected: dict[str, RunExpected] = {}
     for run_id, re in inner.expected.items():
-        direct, derived_recipes = routing.get(run_id, (set(), {}))
-        servable_here = sorted(direct | (set(derived_recipes) & requested))
         new_expected[run_id] = RunExpected(
             model=re.model,
             init_time=re.init_time,
             valid_times=re.valid_times,
             member_types=re.member_types,
-            params=servable_here,
+            params=sorted(advertised_per_run.get(run_id, set())),
         )
 
     # Params track the client-facing param set (not inner's dep set).
@@ -364,7 +387,9 @@ async def derived_stream(
         buf: dict[tuple[str, str, str], dict[str, list]] = {}
         async for sr in inner.points:
             key = (sr.run_id, sr.valid_time, sr.member_type)
-            direct, derived_recipes = routing.get(sr.run_id, (set(), {}))
+            direct, derived_recipes = routing.get(
+                (sr.run_id, sr.member_type), (set(), {}),
+            )
 
             if sr.param in direct:
                 yield sr

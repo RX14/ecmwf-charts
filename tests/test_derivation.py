@@ -354,17 +354,17 @@ class TestSumTpArpege:
 # -- servable_params helper --
 
 class TestServableParams:
-    """servable_params(model) = native_params(model) ∪ {derivable via RECIPES}.
-    The reader uses this to decide which (run, param) pairs the stream
-    will emit, including via derivation."""
+    """servable_params(model, mt) = native_params(model, mt) ∪ {derivable
+    via RECIPES}. The reader uses this to decide which (run, param) pairs
+    the stream will emit per bucket, including via derivation."""
 
-    def test_aifs_chains_d_and_thw_from_q_t(self):
-        """AIFS natively serves 2d, tp, tcc plus the synoptic-page PL set
-        (t/u/v/q at 850 hPa and tcw). On top, chained derivation adds
+    def test_aifs_cf_chains_d_and_thw_from_q_t(self):
+        """AIFS (cf) natively serves 2d, tp, tcc plus the synoptic-page PL
+        set (t/u/v/q at 850 hPa and tcw). On top, chained derivation adds
         ``dpt@850hPa`` (from q+t) and ``thw@850hPa`` (from t+derived d).
         The thw recipe declares deps on ``dpt@850hPa``, which isn't native
         to AIFS — the fixpoint catches it because d is itself derivable."""
-        assert servable_params("aifs") == {
+        assert servable_params("aifs", "cf") == {
             "2t", "2d", "10u", "10v", "tp", "tcc",
             "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "tcw",
             "dpt@850hPa",
@@ -373,17 +373,35 @@ class TestServableParams:
             "ws@850hPa",
         }
 
-    def test_arome_gains_2d_tp_tcc_via_derivation(self):
-        """AROME publishes 2t+2r (→2d), tirf+tsnowp+tgrp (→tp),
+    def test_arome_fc_gains_2d_tp_tcc_via_derivation(self):
+        """AROME (fc) publishes 2t+2r (→2d), tirf+tsnowp+tgrp (→tp),
         hcc+mcc+lcc (→tcc) — all three derivations apply."""
-        ps = servable_params("arome-france")
+        ps = servable_params("arome-france", "fc")
         assert "2d" in ps and "tp" in ps and "tcc" in ps
         # Natives still present
         assert "2t" in ps and "2r" in ps and "hcc" in ps
 
+    def test_gem_pf_picks_r_t_variant_for_dpt_at_850(self):
+        """GEPS publishes r@850hPa + t@850hPa for pf, not q. The servable
+        set for (gem, pf) must include dpt@850hPa via the r+t recipe
+        variant — the q+t variant doesn't apply because q@850hPa isn't
+        in this bucket."""
+        ps = servable_params("gem", "pf")
+        assert "dpt@850hPa" in ps
+        # r@850hPa is the actual native in this bucket; q@850hPa is not.
+        assert "r@850hPa" in ps and "q@850hPa" not in ps
+
+    def test_gem_fc_picks_q_t_variant_for_dpt_at_850(self):
+        """GDPS publishes q@850hPa + t@850hPa for fc. servable for
+        (gem, fc) includes dpt@850hPa via the q+t variant, and q@850hPa
+        is the native dep here (r@850hPa isn't)."""
+        ps = servable_params("gem", "fc")
+        assert "dpt@850hPa" in ps
+        assert "q@850hPa" in ps and "r@850hPa" not in ps
+
     def test_raises_for_unknown_model(self):
         with pytest.raises(ValueError):
-            servable_params("nonexistent-model")
+            servable_params("nonexistent-model", "fc")
 
 
 # -- derived_stream wrapper --
@@ -671,3 +689,106 @@ class TestDerivedStreamEmission:
         result = await derived_stream(inner, ["2t", "2d"], 48.86, 2.35, [arome])
         # AROME serves both 2t (native) and 2d (derived)
         assert set(result.expected[arome.id].params) == {"2t", "2d"}
+
+
+def _gem_run():
+    return Run(model="gem", init_time=datetime(2026, 5, 1, 0))
+
+
+class TestPerMemberTypeRouting:
+    """gem has two products with disjoint extras per bucket: GDPS (fc)
+    publishes native 2d and q@850hPa, GEPS (pf) publishes 2r and r@850hPa
+    instead. The wrapper must route per (run, mt) so a request for 2d on
+    gem serves fc directly and pf via the bolton recipe, and a request
+    for dpt@850hPa picks the q+t variant for fc but the r+t variant for
+    pf -- the same model, the same output param, different recipes per
+    bucket."""
+
+    @pytest.mark.asyncio
+    async def test_2d_direct_for_fc_derived_for_pf(self):
+        """fc-2d arrives native from GDPS and passes through; pf-2d is not
+        native to GEPS and must be derived from pf-2t+pf-2r."""
+        gem = _gem_run()
+        vt = "2026-05-01T03:00:00"
+        fc_2d = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                           member_type="fc", param="2d", values=[5.0])
+        pf_2t = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                           member_type="pf", param="2t", values=[20.0, 22.0])
+        pf_2r = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                           member_type="pf", param="2r", values=[100.0, 50.0])
+        inner = _fake_inner(
+            inner_points=[fc_2d, pf_2t, pf_2r],
+            expected_per_run={gem.id: RunExpected(
+                model="gem", init_time="2026-05-01T00:00:00",
+                valid_times=[vt], member_types=["fc", "pf"],
+                # Inner advertises union of natives across mts; the wrapper
+                # rewrites this to the client surface.
+                params=["2d", "2t", "2r"],
+            )},
+        )
+        result = await derived_stream(inner, ["2d"], 45.0, -75.0, [gem])
+        points = await _collect(result.points)
+        by_mt = {p.member_type: p for p in points if p.param == "2d"}
+        # Both buckets emit 2d, but via different paths.
+        assert set(by_mt) == {"fc", "pf"}
+        # fc-2d passed through unchanged
+        assert by_mt["fc"].values == [5.0]
+        # pf-2d derived: RH=100 -> Td == T; RH=50 at T=22 -> ~11.1
+        assert abs(by_mt["pf"].values[0] - 20.0) < 0.01
+        assert abs(by_mt["pf"].values[1] - 11.1) < 0.1
+
+    @pytest.mark.asyncio
+    async def test_dpt_at_850_picks_per_mt_variant(self):
+        """gem fc has q+t native, gem pf has r+t native -- the same output
+        param ``dpt@850hPa`` must derive from the q+t variant in the fc
+        bucket and the r+t variant in the pf bucket."""
+        gem = _gem_run()
+        vt = "2026-05-01T03:00:00"
+        # fc bucket: q + t in g/kg and degC
+        fc_t = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                          member_type="fc", param="t@850hPa", values=[10.0])
+        fc_q = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                          member_type="fc", param="q@850hPa", values=[5.0])
+        # pf bucket: r + t in % and degC
+        pf_t = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                          member_type="pf", param="t@850hPa", values=[10.0])
+        pf_r = StepResult(run_id=gem.id, model="gem", valid_time=vt,
+                          member_type="pf", param="r@850hPa", values=[80.0])
+        inner = _fake_inner(
+            inner_points=[fc_t, fc_q, pf_t, pf_r],
+            expected_per_run={gem.id: RunExpected(
+                model="gem", init_time="2026-05-01T00:00:00",
+                valid_times=[vt], member_types=["fc", "pf"],
+                params=["t@850hPa", "q@850hPa", "r@850hPa"],
+            )},
+        )
+        result = await derived_stream(
+            inner, ["dpt@850hPa"], 45.0, -75.0, [gem],
+        )
+        points = await _collect(result.points)
+        by_mt = {p.member_type: p for p in points if p.param == "dpt@850hPa"}
+        # Both buckets must emit dpt@850hPa via their respective recipe.
+        assert set(by_mt) == {"fc", "pf"}
+        # Sanity: both produce a finite value (different physics inputs,
+        # different magnitudes, but both valid dewpoints below 10°C).
+        assert by_mt["fc"].values[0] is not None
+        assert by_mt["pf"].values[0] is not None
+        assert by_mt["fc"].values[0] < 10.0
+        assert by_mt["pf"].values[0] < 10.0
+
+    @pytest.mark.asyncio
+    async def test_inner_fetch_unions_per_mt_deps(self):
+        """For a 2d request on gem, fc needs 2d directly and pf needs the
+        bolton deps 2t+2r -- inner_fetch is the union across mts."""
+        gem = _gem_run()
+        inner = _fake_inner(
+            inner_points=[],
+            expected_per_run={gem.id: RunExpected(
+                model="gem", init_time="2026-05-01T00:00:00",
+                valid_times=[], member_types=["fc", "pf"],
+                params=["2d", "2t", "2r"],
+            )},
+        )
+        await derived_stream(inner, ["2d"], 45.0, -75.0, [gem])
+        # fc contributes {2d} (direct); pf contributes {2t, 2r} (deps).
+        assert set(inner.captured["params"]) == {"2d", "2t", "2r"}

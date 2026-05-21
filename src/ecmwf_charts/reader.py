@@ -444,7 +444,12 @@ class Reader:
             valid_times, member_types = expected_for_run(
                 run, since=run_since, until=until,
             )
-            run_native = native_params(run.model)
+            # Union of per-mt natives so a param is kept if any of the
+            # run's buckets serves it (per-mt expected pruning is handled
+            # upstream in the derivation middleware).
+            run_native: set[str] = set()
+            for mt in member_types:
+                run_native |= native_params(run.model, mt)
             expected[run.id] = RunExpected(
                 model=run.model,
                 init_time=run.init_time.isoformat() if run.init_time else None,
