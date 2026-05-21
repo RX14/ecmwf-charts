@@ -154,7 +154,12 @@ class CMCSource:
 
     @property
     def stored_member_types(self) -> list[str]:
-        return self.member_types
+        # The ingester strips the control member (number 0) and remaps
+        # ef → pf at storage time; the Reader keys its expected set on
+        # this property, so it must reflect what's actually in the store
+        # rather than what the source's URL builder uses. Mirrors the
+        # ECMWFSource pattern.
+        return ["pf" if mt == "ef" else mt for mt in self.member_types]
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
