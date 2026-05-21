@@ -738,10 +738,17 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
   const [, yMax] = chart.convertFromPixel('grid', [gridX, gridY])
   const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
 
-  // Determine x range from data
-  const allTimes = pairs[0].temp.times
-  const xMinData = allTimes[0]
-  const xMaxData = allTimes[allTimes.length - 1]
+  // Determine x range from the union of all pairs -- fc pairs end at the
+  // deterministic horizon, pf pairs run further out into the ensemble
+  // tail. Clipping to pairs[0] would erase the pf-only tail from the
+  // canvas even though those values are in the traces.
+  let xMinData = Infinity, xMaxData = -Infinity
+  for (const { temp } of pairs) {
+    if (temp.times.length === 0) continue
+    if (temp.times[0] < xMinData) xMinData = temp.times[0]
+    if (temp.times[temp.times.length - 1] > xMaxData) xMaxData = temp.times[temp.times.length - 1]
+  }
+  if (xMaxData === -Infinity) return
   const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
   const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
   const dataW = dataRight - dataLeft
