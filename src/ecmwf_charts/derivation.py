@@ -20,7 +20,7 @@ from datetime import datetime
 from math import log
 from typing import Callable
 
-from ecmwf_charts.offices import expected_for_run, native_params
+from ecmwf_charts.offices import expected_for_run, stored_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
 from ecmwf_charts.store import Run
 
@@ -245,9 +245,9 @@ def servable_params(model: str, member_type: str) -> set[str]:
     has r@PL instead), and the chosen recipe variant depends on which
     deps are actually available in that bucket.
 
-    Raises like ``native_params`` if no office handles the model. Returns
+    Raises like ``stored_params`` if no office handles the model. Returns
     the empty set if the model has no product serving ``mt``."""
-    servable = set(native_params(model, member_type))
+    servable = set(stored_params(model, member_type))
     changed = True
     while changed:
         changed = False
@@ -315,7 +315,7 @@ async def derived_stream(
         _, member_types = expected_for_run(run, since=run_since, until=until)
         advertised: set[str] = set()
         for mt in member_types:
-            natives = native_params(run.model, mt)
+            natives = stored_params(run.model, mt)
             servable = servable_params(run.model, mt)
             direct = {p for p in params if p in natives}
             derived_recipes: dict[str, Recipe] = {}

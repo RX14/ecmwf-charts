@@ -354,7 +354,7 @@ class TestSumTpArpege:
 # -- servable_params helper --
 
 class TestServableParams:
-    """servable_params(model, mt) = native_params(model, mt) ∪ {derivable
+    """servable_params(model, mt) = stored_params(model, mt) ∪ {derivable
     via RECIPES}. The reader uses this to decide which (run, param) pairs
     the stream will emit per bucket, including via derivation."""
 
@@ -465,7 +465,7 @@ class TestDerivedStreamRouting:
         assert set(inner.captured["params"]) == {"2t", "2r"}
 
     @pytest.mark.asyncio
-    async def test_passes_through_native_params_unchanged(self):
+    async def test_passes_through_stored_params_unchanged(self):
         """Client wants 2t for AROME; AROME has it natively. Inner gets
         [2t] verbatim and the StepResult passes through as-is."""
         arome = _arome_run()

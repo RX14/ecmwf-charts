@@ -1854,7 +1854,7 @@ class TestMeteoFranceArpegeSourceUrls:
 
     def test_source_params_union_of_packages(self, mock_office):
         """Source.params is the flat union -- the reader uses this for
-        native_params(model). Per-package subsets live on each RemoteFile,
+        stored_params(model). Per-package subsets live on each RemoteFile,
         not here."""
         source = MeteoFranceArpegeSource(
             office=mock_office(),
@@ -1967,7 +1967,7 @@ class TestMeteoFrancePEArpegeSourceUrls:
 
     def test_source_params_union(self, mock_office):
         """``Source.params`` -- the flat union the reader uses for
-        native_params(model) -- is full ∪ thin."""
+        stored_params(model) -- is full ∪ thin."""
         source = MeteoFrancePEArpegeSource(
             office=mock_office(),
             endpoint="arpege", subgroup="eurat01", member_type="pf",
@@ -2240,5 +2240,5 @@ class TestRemoteFileExpectedParams:
         assert sp1.expected_params == frozenset({"2t", "10u", "10v"})
         assert sp2.expected_params == frozenset({"sp", "cape"})
         # Union still surfaces as source.params so the reader can use it
-        # to compute native_params for the model.
+        # to compute stored_params for the model.
         assert set(source.params) == {"2t", "10u", "10v", "sp", "cape"}

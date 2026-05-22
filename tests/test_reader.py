@@ -793,7 +793,7 @@ class TestStream:
         store.close()
 
     @pytest.mark.asyncio
-    async def test_init_event_carries_units_for_arome_native_params(self, tmp_path):
+    async def test_init_event_carries_units_for_arome_stored_params(self, tmp_path):
         """The stream's init event sends each requested param's display unit
         to the client. AROME native params (sp, cape, etc.) must have
         meaningful unit strings, not empty fallbacks."""

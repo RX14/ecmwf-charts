@@ -179,6 +179,15 @@ def main():
                 write_message(f, param, base, step)
         print(f"wrote {cf_path} ({cf_path.stat().st_size} bytes)")
 
+        # FC file: content-identical to CF (one message per param, no member
+        # tag); the filename mt is what differentiates the URL convention
+        # for deterministic-only sources (IFS oper, GDPS, AROME).
+        fc_path = FIXTURE_DIR / f"fc_{step:03d}.grib2"
+        with open(fc_path, "wb") as f:
+            for param, base in PARAMS.items():
+                write_message(f, param, base, step)
+        print(f"wrote {fc_path} ({fc_path.stat().st_size} bytes)")
+
         # PF file: one message per param per member
         pf_path = FIXTURE_DIR / f"pf_{step:03d}.grib2"
         with open(pf_path, "wb") as f:

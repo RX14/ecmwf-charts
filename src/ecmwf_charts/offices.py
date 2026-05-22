@@ -38,28 +38,35 @@ def expected_for_run(
     raise ValueError(f"no office handles model {run.model!r}")
 
 
-def native_params(model: str, member_type: str) -> set[str]:
-    """The params a model produces natively for a given member-type bucket,
-    unioned across products that serve that (model, mt) pair. A product
-    serves ``mt`` iff ``mt in source.stored_member_types``.
+def stored_params(model: str, member_type: str) -> set[str]:
+    """The params present on disk in the (model, mt) OM files.
 
-    Per-mt because two products of the same model can publish different
-    param sets per bucket -- e.g. GDPS (fc) publishes native 2d and q@PL,
-    while GEPS (pf) publishes 2r and r@PL instead, requiring different
-    recipe variants in the derivation layer. A model-level union would
-    paper over that distinction and pick the wrong variant for one of
-    the buckets.
+    Mirrors ``Source.stored_member_types`` -- both name storage-side
+    facts (what the ingester wrote) rather than producer-side ones
+    (what the source publishes upstream).
 
-    Returns the empty set when no product of ``model`` serves ``mt`` --
-    that's a real answer (this model has no data for that bucket), not
-    an error. Raises like ``expected_for_run`` only when the model name
-    itself is unknown."""
+    For source-declared mts (fc, cf, pf, ef): union of source.params
+    across products of ``model`` whose ``stored_member_types`` contains
+    ``mt``. Per-mt because two products of the same model can store
+    different param sets in their files -- GDPS (fc) writes 2d and
+    q@PL OMs, GEPS (pf) writes 2r and r@PL OMs instead -- which the
+    derivation layer needs to disambiguate.
+
+    For the analysis mt (``an``): the ingester copies forecast OMs into
+    the analysis dir for steps in ``analysis_steps`` regardless of which
+    source produced them, so the analysis files can hold any of the
+    model's source params.
+
+    Returns the empty set when no product of ``model`` serves ``mt``
+    (a real answer, not an error). Raises like ``expected_for_run``
+    only when the model name itself is unknown."""
     for office in OFFICES:
         if office.handles(model):
             return {
                 p
                 for product in office.products if product.model == model
                 if member_type in product.source.stored_member_types
+                or (member_type == "an" and product.analysis_steps)
                 for p in product.source.params
             }
     raise ValueError(f"no office handles model {model!r}")

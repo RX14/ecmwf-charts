@@ -25,7 +25,7 @@ from scipy.spatial import cKDTree
 
 from ecmwf_charts.param import Param
 
-from ecmwf_charts.offices import expected_for_run, native_params
+from ecmwf_charts.offices import expected_for_run, stored_params
 from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
@@ -449,7 +449,7 @@ class Reader:
             # upstream in the derivation middleware).
             run_native: set[str] = set()
             for mt in member_types:
-                run_native |= native_params(run.model, mt)
+                run_native |= stored_params(run.model, mt)
             expected[run.id] = RunExpected(
                 model=run.model,
                 init_time=run.init_time.isoformat() if run.init_time else None,

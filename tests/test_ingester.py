@@ -1002,6 +1002,50 @@ class TestIngester:
         assert analysis_forecasts[0].file_path.exists()
         assert "analysis" in str(analysis_forecasts[0].file_path)
 
+    @pytest.mark.asyncio
+    async def test_reader_serves_analysis_data_ingested_normally(self, store, ingester):
+        """End-to-end: data ingested via the normal analysis path must
+        be readable back through ``reader.read``. The model is ``ifs``
+        because IFS_SINGLE declares ``analysis_steps=[0,3]`` so the
+        reader's expected-set actually covers what the ingester wrote."""
+        from ecmwf_charts.reader import Reader
+
+        run = store.create_run("ifs", datetime(2026, 4, 10, 12))
+        ingester.submit(make_job(run, step=0, member_type="fc", analysis=True))
+        _drain(ingester)
+
+        analysis_run = store.analysis_run("ifs")
+        reader = Reader(store)
+        since = datetime(2026, 4, 10, 12)
+        result = await reader.read("2t", 52.5, 13.5, [analysis_run], since=since)
+        assert len(result.traces) == 1
+        assert result.traces[0].valid_times == ["2026-04-10T12:00:00"]
+
+    @pytest.mark.asyncio
+    async def test_reader_streams_analysis_data_ingested_normally(self, store, ingester):
+        """Same setup as the read test but exercises ``reader.stream``:
+        the SSE init must advertise the requested param and the inner
+        loop must emit a StepResult for the analysis row."""
+        from ecmwf_charts.reader import Reader, StepResult
+
+        run = store.create_run("ifs", datetime(2026, 4, 10, 12))
+        ingester.submit(make_job(run, step=0, member_type="fc", analysis=True))
+        _drain(ingester)
+
+        analysis_run = store.analysis_run("ifs")
+        reader = Reader(store)
+        since = datetime(2026, 4, 10, 12)
+        stream = await reader.stream(
+            ["2t"], 52.5, 13.5, [analysis_run], since=since,
+        )
+        try:
+            assert stream.expected[analysis_run.id].params == ["2t"]
+            stream.stop()
+            results: list[StepResult] = [sr async for sr in stream.points]
+            assert any(sr.param == "2t" for sr in results)
+        finally:
+            stream.stop()
+
     def test_ingests_with_real_meteofrance_source(self, store, ingester, mock_office):
         """Ingester must handle a real MeteoFranceAromeSource through the
         full convert pipeline — exercises the source protocol contract that

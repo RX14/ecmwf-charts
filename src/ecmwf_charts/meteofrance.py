@@ -68,7 +68,7 @@ class MeteoFranceAromeSource:
         self.member_types = [member_type]
         self._packages = packages if packages is not None else _AROME_FRANCE_PACKAGES
         # Flat union surfaces the Source.params Protocol -- the reader uses
-        # this to compute native_params for the model. Per-package subsets
+        # this to compute stored_params for the model. Per-package subsets
         # land on RemoteFile.expected_params, not here.
         self.params = sorted({p for ps in self._packages.values() for p in ps})
 
@@ -154,7 +154,7 @@ class MeteoFranceArpegeSource:
         self._packages = packages if packages is not None else _ARPEGE_EURAT01_PACKAGES
         self._step_ranges = step_ranges
         # Flat union surfaces the Source.params Protocol -- the reader
-        # uses this to compute native_params for the model. Per-package
+        # uses this to compute stored_params for the model. Per-package
         # subsets land on RemoteFile.expected_params, not here.
         self.params = sorted({p for ps in self._packages.values() for p in ps})
 
@@ -264,7 +264,7 @@ class MeteoFrancePEArpegeSource:
         self._full_params = sorted(set(full_params))
         self._thin_params = sorted(set(thin_params))
         # Flat union surfaces the Source.params Protocol -- the reader
-        # uses this to compute native_params for the model.
+        # uses this to compute stored_params for the model.
         self.params = sorted(set(full_params) | set(thin_params))
 
     @property

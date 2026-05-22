@@ -454,7 +454,7 @@ class TestExpectedForModel:
 
 
 class TestNativeParams:
-    """native_params(model, member_type) returns the union of source.params
+    """stored_params(model, member_type) returns the union of source.params
     across products that serve that (model, mt) bucket — i.e. products
     whose stored_member_types contain ``mt``. Per-mt because two products
     of the same model can publish different param sets per bucket (GDPS
@@ -463,18 +463,18 @@ class TestNativeParams:
     def test_dwd_icon_d2_homogeneous_across_mts(self):
         """icon-d2 has a single-fc and an eps-pf product; both publish
         _ICON_D2_PARAMS, so fc and pf natives equal that set."""
-        from ecmwf_charts.offices import native_params
+        from ecmwf_charts.offices import stored_params
         expected = {"2t", "2d", "10u", "10v", "tp", "tcc"}
-        assert native_params("icon-d2", "fc") == expected
-        assert native_params("icon-d2", "pf") == expected
+        assert stored_params("icon-d2", "fc") == expected
+        assert stored_params("icon-d2", "pf") == expected
 
     def test_cmc_gem_fc_has_2d_pf_has_2r(self):
         """GDPS (fc) publishes native 2d + q@PL; GEPS (pf, stored from ef)
         has neither but publishes 2r + r@PL instead. Per-mt natives
         differ within the same model."""
-        from ecmwf_charts.offices import native_params
-        fc = native_params("gem", "fc")
-        pf = native_params("gem", "pf")
+        from ecmwf_charts.offices import stored_params
+        fc = stored_params("gem", "fc")
+        pf = stored_params("gem", "pf")
         assert "2d" in fc and "2d" not in pf
         assert "q@850hPa" in fc and "q@850hPa" not in pf
         assert "2r" in pf and "2r" not in fc
@@ -485,8 +485,8 @@ class TestNativeParams:
 
     def test_arome_france_fc_returns_native_set(self):
         """AROME's MeteoFranceAromeSource declares the 14 params from SP1+SP2."""
-        from ecmwf_charts.offices import native_params
-        ps = native_params("arome-france", "fc")
+        from ecmwf_charts.offices import stored_params
+        ps = stored_params("arome-france", "fc")
         assert "2t" in ps and "2r" in ps and "sp" in ps and "cape" in ps
         assert "2d" not in ps  # AROME doesn't natively publish 2d
         assert "tp" not in ps  # AROME publishes tirf/tsnowp/tgrp instead
@@ -495,13 +495,13 @@ class TestNativeParams:
     def test_returns_empty_for_unserved_mt(self):
         """A model that has no product serving a given mt returns empty —
         e.g. arome-france has no ensemble, so pf is empty."""
-        from ecmwf_charts.offices import native_params
-        assert native_params("arome-france", "pf") == set()
+        from ecmwf_charts.offices import stored_params
+        assert stored_params("arome-france", "pf") == set()
 
     def test_raises_for_unknown_model(self):
-        from ecmwf_charts.offices import native_params
+        from ecmwf_charts.offices import stored_params
         with pytest.raises(ValueError):
-            native_params("nonexistent-model", "fc")
+            stored_params("nonexistent-model", "fc")
 
 
 class TestChase:
