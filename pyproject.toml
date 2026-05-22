@@ -26,9 +26,22 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/ecmwf_charts"]
 
+# Vendored omfiles -- patched at vendor/rust-omfiles to mark mmap
+# regions MADV_RANDOM, eliminating the kernel's mmap read-around path
+# that otherwise inflates a single-cell read into tens of MB of disk
+# traffic on filesystems with a fat ra_pages (e.g. bcachefs default
+# 2 MiB-per-device sums to 24 MiB on a 12-device fs). uv resolves this
+# from the path source, runs maturin, builds the patched extension.
+[tool.uv.sources]
+omfiles = { path = "vendor/python-omfiles" }
+
 [tool.pytest.ini_options]
 timeout = 10
 timeout_method = "thread"
+# Constrain pytest discovery to our tests; otherwise it walks the
+# vendored python-omfiles checkout and fails to import its conftest
+# (which depends on fsspec, not in our deps).
+testpaths = ["tests"]
 
 [dependency-groups]
 dev = [
