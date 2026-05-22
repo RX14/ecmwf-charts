@@ -386,12 +386,10 @@ class ECMWFSource:
                     url=ref.url,
                     relative_path=f"{mt}_{step:03d}.grib2",
                     member_type=mt,
+                    dedup_key=ref.url,
                     expected_params=expected,
                 ))
         return files
-
-    def dedup_url(self, url: str) -> str:
-        return url
 
     def download(self, file: RemoteFile, target: Path) -> None:
         """Try the S3 mirror first (fast on a server in Europe, offloads

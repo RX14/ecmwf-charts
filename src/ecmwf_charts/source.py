@@ -37,6 +37,13 @@ class RemoteFile:
     url: str
     relative_path: str   # under {model}/{init_time:%Y-%m-%d-%Hz}/
     member_type: str
+    # Normalised dedup identity for the store's ``source_url`` column --
+    # equal to ``url`` for most sources; DWD ensembles collapse the
+    # ``/e/NN/`` member segment so all N member URLs of one ensemble
+    # bucket share the same key. Set by the source when constructing
+    # the RemoteFile, so the ingester can dedup without consulting the
+    # source afterwards. No default: silent identity-dedup is a footgun.
+    dedup_key: str
     member: int | None = None   # ensemble member number (1-based), None for det
     n_members: int | None = None  # expected total members, None for det
     # The params this specific file is expected to contain — bulk grib files
@@ -68,16 +75,6 @@ class Source(Protocol):
     ) -> list[RemoteFile]: ...
 
     def download(self, file: RemoteFile, target: Path) -> None: ...
-
-    def dedup_url(self, url: str) -> str:
-        """Normalise a download URL to its dedup-bucket identity. The
-        store's ``source_url`` column is used only as a dedup key —
-        not for re-fetch or display — so per-member URLs that all land
-        in the same bucket (DWDV1 ensembles, where each member is its
-        own URL but the bucket converts as one) collapse to a shared
-        identity. Default: identity. Sources whose URL shape needs
-        collapsing override."""
-        ...
 
 
 def _fetch_plain(

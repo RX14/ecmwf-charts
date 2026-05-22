@@ -42,18 +42,17 @@ class FakeSource:
         files = []
         for step in steps:
             for mt in self.member_types:
+                url = f"http://fake/{mt}_{step:03d}.grib2"
                 files.append(RemoteFile(
-                    url=f"http://fake/{mt}_{step:03d}.grib2",
+                    url=url,
                     relative_path=f"{mt}_{step:03d}.grib2",
                     member_type=mt,
+                    dedup_key=url,
                 ))
         return files
 
     def download(self, file, target):
         pass
-
-    def dedup_url(self, url):
-        return url
 
 
 def make_config(**overrides):
@@ -816,7 +815,7 @@ class TestSweepBackburner:
 
         file = RemoteFile(
             url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
-            member_type="cf",
+            member_type="cf", dedup_key="http://fake/cf_000.grib2",
         )
         await scheduler._sweep_backburner(run, [file], dt(hour=11), stop)
 
@@ -834,7 +833,7 @@ class TestSweepBackburner:
 
         file = RemoteFile(
             url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
-            member_type="cf",
+            member_type="cf", dedup_key="http://fake/cf_000.grib2",
         )
         await scheduler._sweep_backburner(run, [file], dt(hour=11), stop)
 

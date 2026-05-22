@@ -28,10 +28,12 @@ def make_run(store, model="aifs", hour=12):
 
 
 def make_file(step=24, member_type="cf", expected_params=None):
+    url = f"http://fake/{member_type}_{step:03d}.grib2"
     return RemoteFile(
-        url=f"http://fake/{member_type}_{step:03d}.grib2",
+        url=url,
         relative_path=f"{member_type}_{step:03d}.grib2",
         member_type=member_type,
+        dedup_key=url,
         # Default matches the AIFS fixtures used by these tests.
         expected_params=frozenset(expected_params) if expected_params is not None
                         else _AIFS_FIXTURE_PARAMS,
@@ -55,7 +57,6 @@ def fake_source(side_effect=None, params=None):
 
     source = MagicMock()
     source.download.side_effect = side_effect or default_download
-    source.dedup_url.side_effect = lambda url: url
     source.params = params if params is not None else list(_AIFS_FIXTURE_PARAMS)
     # Default storage policy matches make_job's default member_type ("cf").
     # Tests that pass a different member_type (or exercise the ef-split)
@@ -501,7 +502,6 @@ class TestParamVerification:
         run = make_run(store)
         # File declares 3 expected params, but cf_000 only has 2t + 2d.
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d", "nonexistent"]
         source.stored_member_types = ["cf"]
         source.download.side_effect = lambda file, target: shutil.copy(FIXTURES / "cf_000.grib2", target)
@@ -515,7 +515,6 @@ class TestParamVerification:
         run = make_run(store)
         # Default fake_source copies cf_000.grib2 which has 2t, 2d
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.stored_member_types = ["cf"]
         source.download.side_effect = lambda file, target: __import__('shutil').copy(FIXTURES / "cf_000.grib2", target)
@@ -539,6 +538,7 @@ class TestParamVerification:
         file = RemoteFile(
             url="http://fake/cf_000.grib2", relative_path="cf_000.grib2",
             member_type="cf",
+            dedup_key="http://fake/cf_000.grib2",
             expected_params=frozenset({"2t"}),
         )
         ingester.submit(DownloadJob(run=run, file=file, source=source))
@@ -671,10 +671,12 @@ class TestConvertEnsembleMember:
                         eccodes.codes_release(msgid)
             paths.append(dst)
         # Return the last member's path and a matching RemoteFile
+        bucket_key = "https://example.com/e/*/s/PT000H00M.grib2"
         file = RemoteFile(
             url=f"https://example.com/e/{members[-1]:02d}/s/PT000H00M.grib2",
             relative_path=f"pf_{param}_{0:03d}_m{members[-1]:02d}.grib2",
             member_type="pf",
+            dedup_key=bucket_key,
             member=members[-1],
             n_members=3,
         )
@@ -830,7 +832,6 @@ class TestIngester:
         run = make_run(store)
 
         fail_source = MagicMock()
-        fail_source.dedup_url.side_effect = lambda u: u
         fail_source.params = ["2t", "2d"]
         fail_source.download.side_effect = ConnectionError("down")
 
@@ -859,7 +860,6 @@ class TestIngester:
             shutil.copy(FIXTURES / "cf_000.grib2", target)
 
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.stored_member_types = ["cf"]
         source.download.side_effect = fail_then_succeed
@@ -883,7 +883,6 @@ class TestIngester:
             raise httpx.ConnectError("connection refused")
 
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = always_fail
 
@@ -906,7 +905,6 @@ class TestIngester:
             )
 
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = always_fail
 
@@ -931,7 +929,6 @@ class TestIngester:
             shutil.copy(FIXTURES / "cf_000.grib2", target)
 
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.stored_member_types = ["cf"]
         source.download.side_effect = fail_then_succeed
@@ -954,7 +951,6 @@ class TestIngester:
             raise httpx.ReadError("peer closed connection")
 
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = ["2t", "2d"]
         source.download.side_effect = always_fail
 
@@ -1056,7 +1052,6 @@ class TestIngester:
             shutil.copy(FIXTURES / "cf_multistep_000H012H.grib2", target)
 
         source = MagicMock()
-        source.dedup_url.side_effect = lambda u: u
         source.params = list(_AIFS_FIXTURE_PARAMS)
         source.stored_member_types = ["cf"]
         source.download.side_effect = deliver_multistep

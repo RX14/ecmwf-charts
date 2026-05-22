@@ -145,10 +145,12 @@ class _DWDSourceBase:
         files = []
         for step in steps:
             for param in self.params:
+                url = self._forecast_url(init_time, step, param)
                 files.append(RemoteFile(
-                    url=self._forecast_url(init_time, step, param),
+                    url=url,
                     relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
                     member_type=self.member_types[0],
+                    dedup_key=url,
                     expected_params=frozenset({param}),
                 ))
         return files
@@ -158,9 +160,6 @@ class _DWDSourceBase:
 
     def download(self, file: RemoteFile, target: Path) -> None:
         raise NotImplementedError
-
-    def dedup_url(self, url: str) -> str:
-        return url
 
 
 class DWDSource(_DWDSourceBase):
@@ -204,10 +203,12 @@ class DWDSource(_DWDSourceBase):
         if init_time.hour != int(m["hh"]):
             return None
         step = int(m["step"])
+        url = self._forecast_url(init_time, step, wmo)
         file = RemoteFile(
-            url=self._forecast_url(init_time, step, wmo),
+            url=url,
             relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
             member_type=self.member_types[0],
+            dedup_key=url,
             expected_params=frozenset({wmo}),
         )
         return LogMatch(init_time=init_time, file=file)
@@ -246,18 +247,29 @@ class DWDV1Source(_DWDSourceBase):
             for param in self.params:
                 param_expected = frozenset({param})
                 if self._n_members == 0:
+                    url = self._forecast_url(init_time, step, param)
                     files.append(RemoteFile(
-                        url=self._forecast_url(init_time, step, param),
+                        url=url,
                         relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
                         member_type=self.member_types[0],
+                        dedup_key=url,
                         expected_params=param_expected,
                     ))
                 else:
+                    # Per-member URLs collapse to one dedup key (the bucket)
+                    # so member-2's arrival doesn't re-register as a fresh
+                    # bucket. Member 1's URL with /e/*/ substituted is the
+                    # canonical bucket id; we use it for every member.
+                    bucket_key = re.sub(
+                        r"/e/\d+/", "/e/*/",
+                        self._forecast_url(init_time, step, param, member=1),
+                    )
                     for m in range(1, self._n_members + 1):
                         files.append(RemoteFile(
                             url=self._forecast_url(init_time, step, param, member=m),
                             relative_path=f"{self.member_types[0]}_{param}_{step:03d}_m{m:02d}.grib2",
                             member_type=self.member_types[0],
+                            dedup_key=bucket_key,
                             member=m,
                             n_members=self._n_members,
                             expected_params=param_expected,
@@ -266,14 +278,6 @@ class DWDV1Source(_DWDSourceBase):
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
-
-    def dedup_url(self, url: str) -> str:
-        """Collapse the ``/e/NN/`` member segment so all N member URLs
-        of one ensemble bucket share the same dedup key. The store sees
-        one row per bucket regardless of which member's arrival
-        triggered the final conversion — replay of any member's
-        alda.log entry then matches and skips."""
-        return re.sub(r"/e/\d+/", "/e/*/", url)
 
     def _forecast_url(
         self, init_time: datetime, step: int, param: str, *, member: int | None = None,
@@ -326,19 +330,24 @@ class DWDV1Source(_DWDSourceBase):
                         self._endpoint, member, self._n_members,
                     )
                 return None
+            member_url = self._forecast_url(init_time, step, wmo, member=member)
+            bucket_key = re.sub(r"/e/\d+/", "/e/*/", member_url)
             file = RemoteFile(
-                url=self._forecast_url(init_time, step, wmo, member=member),
+                url=member_url,
                 relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}_m{member:02d}.grib2",
                 member_type=self.member_types[0],
+                dedup_key=bucket_key,
                 member=member,
                 n_members=self._n_members,
                 expected_params=frozenset({wmo}),
             )
         else:
+            url = self._forecast_url(init_time, step, wmo)
             file = RemoteFile(
-                url=self._forecast_url(init_time, step, wmo),
+                url=url,
                 relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
                 member_type=self.member_types[0],
+                dedup_key=url,
                 expected_params=frozenset({wmo}),
             )
         return LogMatch(init_time=init_time, file=file)

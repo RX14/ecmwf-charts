@@ -50,10 +50,12 @@ class RecordingSource:
         files = []
         for step in steps:
             for mt in self.member_types:
+                url = f"http://fake/{mt}_{step:03d}.grib2"
                 files.append(RemoteFile(
-                    url=f"http://fake/{mt}_{step:03d}.grib2",
+                    url=url,
                     relative_path=f"{mt}_{step:03d}.grib2",
                     member_type=mt,
+                    dedup_key=url,
                     expected_params=expected,
                 ))
         return files
@@ -66,9 +68,6 @@ class RecordingSource:
         # matching fixture exists, the FileNotFoundError surfaces as a
         # signal to add the fixture rather than fall back silently.
         shutil.copy(FIXTURES / file.relative_path, target)
-
-    def dedup_url(self, url):
-        return url
 
 
 def _make_config(source, steps=(0, 6)):

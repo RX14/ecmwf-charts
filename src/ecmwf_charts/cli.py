@@ -53,13 +53,16 @@ def _scan_runs(data_dir: Path) -> list[tuple[str, Path, datetime]]:
     return runs
 
 
-def _url_lookup(model: str, init_time: datetime, steps: list[int]) -> dict[str, str]:
-    """Build relative_path → URL mapping from the Source's files_for_run."""
+def _dedup_lookup(model: str, init_time: datetime, steps: list[int]) -> dict[str, str]:
+    """Build relative_path → dedup_key mapping from the Source's
+    files_for_run. The store's source_url column is the dedup_key, not
+    the raw download URL, so the rebuild matches what the ingester
+    would have written on first ingest."""
     source = _source_for_model(model)
     if source is None:
         return {}
     files = source.files_for_run(init_time, steps)
-    return {f.relative_path: f.url for f in files}
+    return {f.relative_path: f.dedup_key for f in files}
 
 
 # -- rebuild --
@@ -86,23 +89,22 @@ def rebuild(store: Store):
             continue
 
         steps = sorted(set(step for _, step, _, _ in om_files))
-        urls = _url_lookup(model, init_time, steps)
-        source = _source_for_model(model)
+        dedup_keys = _dedup_lookup(model, init_time, steps)
 
-        # Group by (valid_time, member_type, source_url) for atomic registration
+        # Group by (valid_time, member_type, dedup_key) for atomic registration
         from collections import defaultdict
         groups: dict[tuple[str, MemberType, str], list[tuple[str, Path]]] = defaultdict(list)
         for param, step, mt, path in om_files:
             valid_time = (init_time + timedelta(hours=step)).isoformat()
-            url = ""
-            for rel_path, u in urls.items():
+            dedup_key = ""
+            for rel_path, k in dedup_keys.items():
                 if f"_{step:03d}." in rel_path and rel_path.startswith(mt.value):
-                    url = u
+                    dedup_key = k
                     break
                 if f"_{step:03d}." in rel_path and f"_{param}_" in rel_path:
-                    url = u
+                    dedup_key = k
                     break
-            groups[(valid_time, mt, source.dedup_url(url))].append((param, path))
+            groups[(valid_time, mt, dedup_key)].append((param, path))
 
         for (valid_time, mt, url), param_files in groups.items():
             store.register_forecasts(run, valid_time, mt, url, param_files)

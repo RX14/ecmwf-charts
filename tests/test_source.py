@@ -1343,36 +1343,36 @@ class TestFetchPlain:
         assert not target.with_suffix(target.suffix + ".tmp").exists()
 
 
-class TestDWDV1DedupUrl:
+class TestDWDV1DedupKey:
     """Per-member URLs all collapse to one bucket-identity key via
-    ``dedup_url``. The store uses ``source_url`` solely as a dedup
-    identifier (not as authoritative provenance), so normalising the
-    ``/e/NN/`` segment to ``/e/*/`` lets a single forecast row cover
+    ``RemoteFile.dedup_key``. The store uses ``source_url`` solely as a
+    dedup identifier (not as authoritative provenance), so normalising
+    the ``/e/NN/`` segment to ``/e/*/`` lets a single forecast row cover
     every member of an ensemble bucket — no schema change, no row
     bloat, fast indexed exact-match lookup unchanged."""
 
     def test_normalises_member_segment_for_ensemble_sources(self, mock_office):
         source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20)
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
-        keys = {source.dedup_url(f.url) for f in files}
+        keys = {f.dedup_key for f in files}
         # All 20 member URLs hash to the same dedup identity.
         assert len(keys) == 1
         assert "/e/*/" in next(iter(keys))
 
     def test_identity_for_deterministic_source(self, mock_office):
-        # Deterministic v1 source has no /e/NN/ segment — dedup_url
-        # is identity.
+        # Deterministic v1 source has no /e/NN/ segment — dedup_key
+        # equals the file's url.
         source = DWDV1Source(mock_office(), "icon-d2-ruc", "fc", ["2t"])
         files = source.files_for_run(datetime(2026, 4, 21, 0), [0])
-        assert source.dedup_url(files[0].url) == files[0].url
+        assert files[0].dedup_key == files[0].url
 
     def test_one_member_registration_dedups_all(self, tmp_path, mock_office):
-        """End-to-end outcome: registering ONE member's bucket via
-        ``source.dedup_url`` makes ``is_source_registered`` return True
-        for every other member URL passed through the same normaliser.
-        This is what the alda.log dispatch relies on to skip the
-        remaining 19 redundant downloads after one ensemble member
-        has been ingested as part of a completed bucket."""
+        """End-to-end outcome: registering ONE member's bucket via its
+        ``dedup_key`` makes ``is_source_registered`` return True for
+        every other member of the same bucket. This is what the alda.log
+        dispatch relies on to skip the remaining 19 redundant downloads
+        after one ensemble member has been ingested as part of a
+        completed bucket."""
         from ecmwf_charts.store import MemberType, Run, Store
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         source = DWDV1Source(mock_office(), "icon-d2-ruc-eps", "pf", ["2t"], n_members=20)
@@ -1380,17 +1380,16 @@ class TestDWDV1DedupUrl:
         files = source.files_for_run(init_time, [0])
         run = store.create_run("icon-d2-ruc-eps", init_time)
 
-        # Ingester would normalise via dedup_url before registering.
         store.register_forecasts(
             run, init_time.isoformat(), MemberType.PF,
-            source.dedup_url(files[0].url),  # member 01's URL → bucket key
+            files[0].dedup_key,  # member 01's URL → bucket key
             [("2t", tmp_path / "pf_2t_000.om")],
         )
 
-        # Dispatch must also normalise — looking up any of the 20
-        # member URLs returns True against the single bucket row.
+        # Dispatch looks up by dedup_key — any of the 20 member files
+        # returns True against the single bucket row.
         for f in files:
-            assert store.is_source_registered(source.dedup_url(f.url)) is True
+            assert store.is_source_registered(f.dedup_key) is True
         store.close()
 
 

@@ -173,9 +173,6 @@ class CMCSource:
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
 
-    def dedup_url(self, url: str) -> str:
-        return url
-
     def files_for_run(
         self, init_time: datetime, steps: list[int],
     ) -> list[RemoteFile]:
@@ -209,6 +206,7 @@ class CMCSource:
                     url=url,
                     relative_path=f"{mt}_{param}_{step:03d}.grib2",
                     member_type=mt,
+                    dedup_key=url,
                     expected_params=frozenset({param}),
                 ))
         return files
@@ -281,10 +279,12 @@ class CMCSource:
 
         step = int(m["step"])
         mt = self.member_types[0]
+        url = f"{CMC_BASE}/{path}"
         file = RemoteFile(
-            url=f"{CMC_BASE}/{path}",
+            url=url,
             relative_path=f"{mt}_{param.code}_{step:03d}.grib2",
             member_type=mt,
+            dedup_key=url,
             expected_params=frozenset({param.code}),
         )
         return LogMatch(init_time=init_time, file=file)

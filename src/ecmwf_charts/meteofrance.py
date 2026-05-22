@@ -83,10 +83,12 @@ class MeteoFranceAromeSource:
         files = []
         for step in steps:
             for package, package_params in self._packages.items():
+                url = self._forecast_url(init_time, step, package)
                 files.append(RemoteFile(
-                    url=self._forecast_url(init_time, step, package),
+                    url=url,
                     relative_path=f"{self.member_types[0]}_{package}_{step:03d}.grib2",
                     member_type=self.member_types[0],
+                    dedup_key=url,
                     expected_params=frozenset(package_params),
                 ))
         return files
@@ -100,9 +102,6 @@ class MeteoFranceAromeSource:
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
-
-    def dedup_url(self, url: str) -> str:
-        return url
 
 
 # ARPEGE 0.1° EURAT01 step-range layout (the 9 ranges MF publishes
@@ -181,10 +180,12 @@ class MeteoFranceArpegeSource:
         for start, end in needed_ranges:
             for package, package_params in self._packages.items():
                 label = f"{start:03d}H{end:03d}H"
+                url = self._forecast_url(init_time, label, package)
                 files.append(RemoteFile(
-                    url=self._forecast_url(init_time, label, package),
+                    url=url,
                     relative_path=f"{self.member_types[0]}_{package}_{label}.grib2",
                     member_type=self.member_types[0],
+                    dedup_key=url,
                     expected_params=frozenset(package_params),
                 ))
         return files
@@ -200,9 +201,6 @@ class MeteoFranceArpegeSource:
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
-
-    def dedup_url(self, url: str) -> str:
-        return url
 
 
 # Direct OVH backend for PE-ARPEGE -- no data.gouv.fr redirector exists
@@ -294,10 +292,12 @@ class MeteoFrancePEArpegeSource:
             )
             if not expected:
                 continue
+            url = self._forecast_url(init_ts, step)
             files.append(RemoteFile(
-                url=self._forecast_url(init_ts, step),
+                url=url,
                 relative_path=f"{self.member_types[0]}_{step:03d}.grib",
                 member_type=self.member_types[0],
+                dedup_key=url,
                 expected_params=frozenset(expected),
             ))
         return files
@@ -413,9 +413,6 @@ class MeteoFrancePEArpegeSource:
                     )
                 total_size = int(m.group(1))
             return r.read(), total_size
-
-    def dedup_url(self, url: str) -> str:
-        return url
 
     @staticmethod
     def _message_wanted(header_buf: bytes, wanted_params: set[str]) -> bool:
