@@ -159,14 +159,19 @@ impl OmFileReader {
     fn new(source: Py<PyAny>) -> PyResult<Self> {
         Python::attach(|py| {
             if let Ok(path) = source.extract::<String>(py) {
-                // If source is a string, treat it as a file path
-                Self::from_path(&path)
+                // File::open + mmap setup + trailer read happen here;
+                // the trailer read faults a cold page on the bcachefs
+                // HDD pool. Detaching the GIL across those syscalls
+                // lets concurrent constructor calls actually run in
+                // parallel from the worker pool.
+                py.detach(|| Self::from_path(&path))
             } else {
                 let obj = source.bind(py);
                 if obj.hasattr("path")? && obj.hasattr("fs")? {
                     let fs = obj.getattr("fs")?.unbind();
                     let path = obj.getattr("path")?.extract::<String>()?;
-                    // If source has fsspec-like attributes, treat it as a fsspec file object
+                    // fsspec path stays GIL-held because the backend
+                    // calls back into Python (cat_file/size).
                     Self::from_fsspec(fs, path)
                 } else {
                     Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(
