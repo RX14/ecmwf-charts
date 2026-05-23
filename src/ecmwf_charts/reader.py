@@ -522,13 +522,26 @@ class Reader:
             loop = asyncio.get_running_loop()
             n_files = 0
             t0 = time.perf_counter()
+            iteration = 0
+            first_yield_logged = False
+            log.info("[stream-instr] entered _points, expected=%d", len(expected_keys))
             try:
                 while True:
+                    iteration += 1
+                    submit_t0 = time.perf_counter()
+                    submitted_this_iter = 0
+                    log.info("[stream-instr] iter %d submit phase start, sent=%d, inflight=%d",
+                             iteration, len(sent), len(inflight))
                     # Submit any newly-pending forecasts to the worker pool.
                     # Tasks already in flight or already sent are skipped.
                     for run in runs:
                         for param in params:
-                            for fc in self._store.get_forecasts(run, param):
+                            sql_t0 = time.perf_counter()
+                            forecasts = list(self._store.get_forecasts(run, param))
+                            sql_ms = (time.perf_counter() - sql_t0) * 1000
+                            log.info("[stream-instr] get_forecasts(%s, %s) -> %d rows in %.1fms",
+                                     run.id, param, len(forecasts), sql_ms)
+                            for fc in forecasts:
                                 key = (run.id, fc.valid_time, fc.member_type.value, param)
                                 if key in sent or key in inflight or key not in expected_keys:
                                     continue
@@ -542,16 +555,30 @@ class Reader:
                                     fc.file_path, param, lat, lon,
                                     self._resolve_grid, nearest_cache,
                                 )
+                                submitted_this_iter += 1
+                    submit_elapsed = time.perf_counter() - submit_t0
+                    log.info("[stream-instr] iter %d submit phase end: submitted=%d, "
+                             "inflight=%d, took %.3fs",
+                             iteration, submitted_this_iter, len(inflight), submit_elapsed)
 
                     # Drain the whole batch we just submitted before
                     # re-polling the store. Workers run in parallel; we
                     # yield results as they complete (out-of-order vs
                     # valid_time is fine -- consumers re-sort).
+                    drain_t0 = time.perf_counter()
+                    wait_calls = 0
                     while inflight:
+                        wait_t0 = time.perf_counter()
+                        wait_calls += 1
                         done, _ = await asyncio.wait(
                             list(inflight.values()),
                             return_when=asyncio.FIRST_COMPLETED,
                         )
+                        wait_elapsed = time.perf_counter() - wait_t0
+                        if wait_calls <= 3 or wait_calls % 50 == 0:
+                            log.info("[stream-instr] wait #%d: %d done out of %d in flight, "
+                                     "took %.3fs",
+                                     wait_calls, len(done), len(inflight), wait_elapsed)
                         key_for = {f: k for k, f in inflight.items()}
                         for fut in done:
                             key = key_for[fut]
@@ -564,6 +591,13 @@ class Reader:
                                 continue
                             sent.add(key)
                             n_files += 1
+                            if not first_yield_logged:
+                                log.info("[stream-instr] FIRST YIELD at t+%.3fs (key=%s)",
+                                         time.perf_counter() - t0, key)
+                                first_yield_logged = True
+                            elif n_files % 200 == 0:
+                                log.info("[stream-instr] yielded %d at t+%.3fs",
+                                         n_files, time.perf_counter() - t0)
                             run_id, vt, mt, param = key
                             yield StepResult(
                                 run_id=run_id,
@@ -573,9 +607,17 @@ class Reader:
                                 param=param,
                                 values=values,
                             )
+                    log.info("[stream-instr] iter %d drain done: %d wait calls, took %.3fs, "
+                             "total yielded=%d",
+                             iteration, wait_calls,
+                             time.perf_counter() - drain_t0, n_files)
 
                     if sent == expected_keys or stop_event.is_set():
+                        log.info("[stream-instr] terminating: sent==expected=%s, stop=%s",
+                                 sent == expected_keys, stop_event.is_set())
                         break
+                    log.info("[stream-instr] iter %d sleeping 1s (sent=%d/%d)",
+                             iteration, len(sent), len(expected_keys))
                     await asyncio.sleep(1)
             finally:
                 # Cancel any inflight reads so an early break (stop_event
