@@ -425,13 +425,15 @@ impl OmFileReader {
     ///
     /// Returns:
     ///     OmFileReader: Child reader at the specified index if exists.
-    fn get_child_by_index(&self, index: u32) -> PyResult<Self> {
-        self.with_reader(|reader| match reader.get_child_by_index(index) {
-            Some(child) => Self::from_reader(child),
-            None => Err(PyValueError::new_err(format!(
-                "Child at index {} does not exist",
-                index
-            ))),
+    fn get_child_by_index(&self, py: Python<'_>, index: u32) -> PyResult<Self> {
+        py.detach(|| {
+            self.with_reader(|reader| match reader.get_child_by_index(index) {
+                Some(child) => Self::from_reader(child),
+                None => Err(PyValueError::new_err(format!(
+                    "Child at index {} does not exist",
+                    index
+                ))),
+            })
         })
     }
 
@@ -439,13 +441,15 @@ impl OmFileReader {
     ///
     /// Returns:
     ///     OmFileReader: Child reader with the specified name if exists.
-    fn get_child_by_name(&self, name: &str) -> PyResult<Self> {
-        self.with_reader(|reader| match reader.get_child_by_name(name) {
-            Some(child) => Self::from_reader(child),
-            None => Err(PyValueError::new_err(format!(
-                "Child with name '{}' does not exist",
-                name
-            ))),
+    fn get_child_by_name(&self, py: Python<'_>, name: &str) -> PyResult<Self> {
+        py.detach(|| {
+            self.with_reader(|reader| match reader.get_child_by_name(name) {
+                Some(child) => Self::from_reader(child),
+                None => Err(PyValueError::new_err(format!(
+                    "Child with name '{}' does not exist",
+                    name
+                ))),
+            })
         })
     }
 
