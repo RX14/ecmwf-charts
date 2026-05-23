@@ -178,6 +178,19 @@ class Store:
             "ON forecasts(source_url)"
         )
 
+        # Reader hot path is ``get_forecasts(run, param)``, which filters
+        # by (model, init_time, param) and orders by (valid_time,
+        # member_type). The PK has param as its 5th column so the
+        # autoindex only seeks (model, init_time); the param filter
+        # falls back to a per-row scan, which on a populated gem run
+        # turns each call into hundreds of milliseconds. Indexing the
+        # exact filter+sort tuple drops it to a single seek + linear
+        # walk in index order.
+        self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS forecasts_get_idx "
+            "ON forecasts(model, init_time, param, valid_time, member_type)"
+        )
+
         self._conn.commit()
 
     # -- Write side (ingester) --

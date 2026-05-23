@@ -536,11 +536,22 @@ class Reader:
                     # Tasks already in flight or already sent are skipped.
                     for run in runs:
                         for param in params:
+                            # Count futures we've already submitted that
+                            # haven't completed yet. Workers are processing
+                            # at most _READ_POOL._max_workers of these at
+                            # once; the rest are queued. Either way, that's
+                            # the concurrent pressure the SQLite call sees.
+                            in_flight_before_sql = sum(
+                                1 for f in inflight.values() if not f.done()
+                            )
+                            running = min(in_flight_before_sql, _READ_POOL._max_workers)
                             sql_t0 = time.perf_counter()
                             forecasts = list(self._store.get_forecasts(run, param))
                             sql_ms = (time.perf_counter() - sql_t0) * 1000
-                            log.info("[stream-instr] get_forecasts(%s, %s) -> %d rows in %.1fms",
-                                     run.id, param, len(forecasts), sql_ms)
+                            log.info("[stream-instr] get_forecasts(%s, %s) -> %d rows in %.1fms "
+                                     "(workers running~%d, queued+running=%d)",
+                                     run.id, param, len(forecasts), sql_ms,
+                                     running, in_flight_before_sql)
                             for fc in forecasts:
                                 key = (run.id, fc.valid_time, fc.member_type.value, param)
                                 if key in sent or key in inflight or key not in expected_keys:
