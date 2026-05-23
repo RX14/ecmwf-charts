@@ -399,6 +399,101 @@ class TestConvertToOm:
         assert list(result.keys()) == ["cf"]
 
 
+class TestReadGribFields:
+    """Unit tests for ``read_grib_fields``: the raw GRIB reader that yields
+    one ``Field`` per message. Exercises the same code paths as the
+    inner while-loop of ``_convert_to_om`` in isolation so they can
+    be tested without the surrounding bucket/write logic."""
+
+    def test_yields_one_field_per_message(self, tmp_path):
+        """cf_000.grib2 has 2 params × 1 member = 2 messages → 2 Fields."""
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", _AIFS_FIXTURE_PARAMS))
+        assert len(fields) == 2
+
+    def test_pressure_level_shortname_rewritten_to_at_code(self, tmp_path):
+        """The GRIB shortName for temperature at 850 hPa is plain ``t``, but
+        our canonical code is ``t@850hPa``. The reader must route through
+        Param.from_grib (which combines shortName + typeOfLevel + level) to
+        build the canonical code -- using the shortName directly would yield
+        the wrong param identity."""
+        from ecmwf_charts.ingester import read_grib_fields
+        params = {f.param for f in read_grib_fields(
+            FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", "fc",
+            {"t@850hPa", "r@850hPa", "q@850hPa", "t@500hPa"},
+        )}
+        assert "t@850hPa" in params
+        assert "t" not in params  # shortName must not leak through
+
+    def test_member_type_set_from_arg(self, tmp_path):
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", _AIFS_FIXTURE_PARAMS))
+        assert all(f.member_type == "cf" for f in fields)
+
+    def test_member_number_extracted_from_ensemble_file(self, tmp_path):
+        """PF fixture has members 1, 2, 3. Each message carries its member
+        number in ``number``; read_grib_fields must forward it onto Field."""
+        from ecmwf_charts.ingester import read_grib_fields
+        members = {f.member for f in read_grib_fields(FIXTURES / "pf_000.grib2", "pf", _AIFS_FIXTURE_PARAMS)}
+        assert members == {1, 2, 3}
+
+    def test_non_ensemble_file_defaults_to_member_zero(self, tmp_path):
+        """cf_000.grib2 has no ``number`` key; the reader defaults member=0."""
+        from ecmwf_charts.ingester import read_grib_fields
+        members = {f.member for f in read_grib_fields(FIXTURES / "cf_000.grib2", "cf", _AIFS_FIXTURE_PARAMS)}
+        assert members == {0}
+
+    def test_expected_params_filter_applied(self, tmp_path):
+        """Messages for params outside expected_params are silently dropped."""
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", {"2t"}))
+        assert all(f.param == "2t" for f in fields)
+        assert len(fields) == 1
+
+    def test_unit_conversion_applied(self, tmp_path):
+        """2t values are in °C (offset by -273.15 from Kelvin), not raw K."""
+        from ecmwf_charts.ingester import read_grib_fields
+        import numpy as np
+        fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", {"2t"}))
+        val = float(fields[0].vals.flatten()[0])
+        assert -50 < val < 60
+
+    def test_display_unit_and_scale_factor_set(self, tmp_path):
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", {"2t"}))
+        assert fields[0].display_unit == "°C"
+        assert fields[0].scale_factor == 20.0  # 0.05°C quantisation
+
+    def test_grid_id_identifies_ecmwf_quarter_degree(self, tmp_path):
+        from ecmwf_charts.ingester import read_grib_fields, GRID_REGISTRY
+        fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", {"2t"}))
+        assert fields[0].grid_id in GRID_REGISTRY
+
+    def test_step_read_from_end_step(self, tmp_path):
+        """step comes from the GRIB endStep, not from a caller argument."""
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = list(read_grib_fields(FIXTURES / "cf_024.grib2", "cf", {"2t"}))
+        assert fields[0].step == 24
+
+    def test_wmo_triplet_fallback_resolves_unknown_shortname(self, tmp_path):
+        """cmc_wmo_triplet.grib2 encodes tp and tcc with WMO triplets that
+        eccodes reports as shortName='unknown'. The reader must resolve
+        them via resolve_unknown_triplet and yield them as canonical Fields."""
+        from ecmwf_charts.ingester import read_grib_fields
+        params = {f.param for f in read_grib_fields(FIXTURES / "cmc_wmo_triplet.grib2", "fc", {"tp", "tcc"})}
+        assert params == {"tp", "tcc"}
+
+    def test_unknown_wmo_triplet_skipped_silently(self, tmp_path):
+        """The third message in cmc_wmo_triplet.grib2 has an unknown triplet
+        with no fallback entry. It must be silently dropped."""
+        from ecmwf_charts.ingester import read_grib_fields
+        # The fixture contains 3 messages: tp, tcc, and one unknown.
+        # Requesting all three by declaring a param we don't know how to
+        # canonicalise is the nearest we can get to "what does it skip".
+        fields = list(read_grib_fields(FIXTURES / "cmc_wmo_triplet.grib2", "fc", {"tp", "tcc"}))
+        assert len(fields) == 2  # unknown third message was dropped
+
+
 class TestGribVerification:
     """Structural check on what the file produced: each bucket the convert
     derived must show up in ``stored_member_types``, and vice versa. A

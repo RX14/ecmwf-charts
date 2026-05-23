@@ -20,6 +20,7 @@ import threading
 import time
 from datetime import timedelta
 from dataclasses import dataclass
+from typing import Iterator
 from pathlib import Path
 
 import eccodes
@@ -71,6 +72,120 @@ _OM_SCALE_FACTOR: dict[str, float] = {
 }
 
 
+@dataclass(frozen=True)
+class Field:
+    """A single 2D atmospheric field read from one GRIB message.
+
+    Values are in display units (°C, mm, %, m/s …) — unit conversion
+    is applied at read time. ``member_type`` carries the file-declared
+    mt (e.g. ``"ef"``); the router rewrites it to the storage target
+    (``"cf"`` / ``"pf"``) before bucketing.
+    """
+    param: str
+    step: int
+    member: int
+    member_type: str
+    vals: np.ndarray
+    grid_id: str
+    display_unit: str
+    scale_factor: float
+
+
+def _grib_param(msgid) -> tuple[str, str] | None:
+    """Resolve a GRIB message to (canonical_param_code, grib_unit).
+    Returns None for unrecognised params that should be skipped."""
+    short = eccodes.codes_get(msgid, "shortName")
+    units = eccodes.codes_get(msgid, "units")
+    if short == "unknown":
+        resolved = resolve_unknown_triplet(
+            eccodes.codes_get(msgid, "discipline"),
+            eccodes.codes_get(msgid, "parameterCategory"),
+            eccodes.codes_get(msgid, "parameterNumber"),
+        )
+        if resolved is None:
+            return None
+        short, units = resolved
+    try:
+        p = Param.from_grib(
+            short,
+            eccodes.codes_get(msgid, "typeOfLevel"),
+            eccodes.codes_get(msgid, "level"),
+        )
+    except ValueError:
+        return None
+    return p.code, units
+
+
+def _grib_unit(msgid, units: str) -> str:
+    """Normalise the GRIB unit string. Accumulated fields carry the base
+    rate label (``kg m**-2 s**-1``) even though the value is a time-
+    integral; detect via typeOfStatisticalProcessing=1 and correct."""
+    if units == "kg m**-2 s**-1":
+        try:
+            if eccodes.codes_get(msgid, "typeOfStatisticalProcessing") == 1:
+                return "kg m**-2"
+        except eccodes.KeyValueNotFoundError:
+            pass
+    return units
+
+
+def _grib_member(msgid) -> int:
+    try:
+        return eccodes.codes_get(msgid, "number")
+    except eccodes.KeyValueNotFoundError:
+        return 0
+
+
+def read_grib_fields(
+    grib_path: Path,
+    member_type: str,
+    expected_params: set[str],
+) -> Iterator[Field]:
+    """Read a GRIB file and yield one Field per message.
+
+    Applies param identification, expected-params filtering, and unit
+    conversion. Yields the raw per-message data without bucketing or
+    writing — the router and bucketer compose with this output.
+    """
+    grid_id: str | None = None
+    with open(grib_path, "rb") as f:
+        while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
+            try:
+                resolved = _grib_param(msgid)
+                if resolved is None:
+                    continue
+                param, raw_units = resolved
+                if param not in expected_params:
+                    continue
+
+                units = _grib_unit(msgid, raw_units)
+                if units not in _UNIT_CONVERSIONS:
+                    raise ValueError(
+                        f"Unknown GRIB unit '{units}' for param {param} in {grib_path}"
+                    )
+
+                if grid_id is None:
+                    grid_id = _identify_grid(msgid)
+
+                display_unit, add, mul = _UNIT_CONVERSIONS[units]
+                vals = eccodes.codes_get_values(msgid).astype(np.float32)
+                vals[vals == 9999.0] = np.nan
+                vals = (vals + add) * mul
+
+                yield Field(
+                    param=param,
+                    step=eccodes.codes_get_long(msgid, "endStep"),
+                    member=_grib_member(msgid),
+                    member_type=member_type,
+                    vals=vals,
+                    grid_id=grid_id,
+                    display_unit=display_unit,
+                    scale_factor=_OM_SCALE_FACTOR[display_unit],
+                )
+            finally:
+                eccodes.codes_release(msgid)
+
+
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str,
     expected_params: set[str],
@@ -102,87 +217,21 @@ def _convert_to_om(
         tuple[str, int, str],
         tuple[float, str, dict[int, np.ndarray]],
     ] = {}
-    grid_id: str | None = None
 
-    with open(grib_path, "rb") as f:
-        while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
-            try:
-                short = eccodes.codes_get(msgid, "shortName")
-                units = eccodes.codes_get(msgid, "units")
-                # eccodes returns 'unknown' for valid WMO triplets that
-                # ECMWF's local table doesn't cover (notably (0,1,8) tp
-                # and (0,6,1) tcc as published by CMC and other WMO-
-                # strict centres). Fall back to triplet lookup; skip
-                # the message only if the triplet isn't one we want.
-                if short == "unknown":
-                    resolved = resolve_unknown_triplet(
-                        eccodes.codes_get(msgid, "discipline"),
-                        eccodes.codes_get(msgid, "parameterCategory"),
-                        eccodes.codes_get(msgid, "parameterNumber"),
-                    )
-                    if resolved is None:
-                        continue
-                    short, units = resolved
-                leveltype = eccodes.codes_get(msgid, "typeOfLevel")
-                level = eccodes.codes_get(msgid, "level")
-                try:
-                    p = Param.from_grib(short, leveltype, level)
-                except ValueError:
-                    # Not a param we recognize — local-table "unknown"
-                    # messages or extras in bulk grib files. Silently skip.
-                    continue
-                param = p.code
-                if param not in expected_params:
-                    continue
-                # Accumulated precip: the GRIB stores the integral over
-                # the accumulation window in kg/m², but eccodes reports
-                # the parameter's base "rate" label (kg m**-2 s**-1).
-                # When typeOfStatisticalProcessing=1 (accumulation), the
-                # value is mass per area regardless of the label, so
-                # treat the unit as kg m**-2 for conversion.
-                if units == "kg m**-2 s**-1":
-                    try:
-                        stat = eccodes.codes_get(msgid, "typeOfStatisticalProcessing")
-                    except eccodes.KeyValueNotFoundError:
-                        stat = None
-                    if stat == 1:
-                        units = "kg m**-2"
-                if units not in _UNIT_CONVERSIONS:
-                    raise ValueError(
-                        f"Unknown GRIB unit '{units}' for param {param} in {grib_path}"
-                    )
-                if grid_id is None:
-                    grid_id = _identify_grid(msgid)
-                try:
-                    member = eccodes.codes_get(msgid, "number")
-                except eccodes.KeyValueNotFoundError:
-                    member = 0
-                # ef inputs split member 0 (the control) into a cf bucket
-                # and the rest into pf; other inputs pass through.
-                if member_type == "ef":
-                    target_mt = "cf" if member == 0 else "pf"
-                else:
-                    target_mt = member_type
-                if target_mt not in stored_set:
-                    continue
-                # endStep is the forecast hour at the end of the step;
-                # for instantaneous fields it's just the step, for
-                # accumulations it's the end of the accumulation window.
-                # ``step`` is unreliable: eccodes returns it as a string
-                # like "0m" for some DWD encodings.
-                step = eccodes.codes_get_long(msgid, "endStep")
-                display_unit, add, mul = _UNIT_CONVERSIONS[units]
-                vals = eccodes.codes_get_values(msgid).astype(np.float32)
-                vals[vals == 9999.0] = np.nan
-                vals = (vals + add) * mul
-                key = (param, step, target_mt)
-                if key not in bucket_members:
-                    bucket_members[key] = (
-                        _OM_SCALE_FACTOR[display_unit], display_unit, {},
-                    )
-                bucket_members[key][2][member] = vals
-            finally:
-                eccodes.codes_release(msgid)
+    grid_id: str | None = None
+    for field in read_grib_fields(grib_path, member_type, expected_params):
+        target_mt = member_type
+        if member_type == "ef":
+            target_mt = "cf" if field.member == 0 else "pf"
+        if target_mt not in stored_set:
+            continue
+
+        if grid_id is None:
+            grid_id = field.grid_id
+        key = (field.param, field.step, target_mt)
+        if key not in bucket_members:
+            bucket_members[key] = (field.scale_factor, field.display_unit, {})
+        bucket_members[key][2][field.member] = field.vals
 
     result: dict[str, list[tuple[str, int, Path]]] = {}
     for (param, step, target_mt), (sf, display_unit, members) in bucket_members.items():
