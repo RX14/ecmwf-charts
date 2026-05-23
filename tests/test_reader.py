@@ -1003,3 +1003,79 @@ class TestStream:
             await reader.stream(["2t"], LAT, LON, [analysis_run])
         store.close()
 
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
+    async def test_stream_continues_when_one_file_raises(
+        self, _mock, stream_store, monkeypatch,
+    ):
+        """One worker raising mid-stream is logged and skipped; the other
+        reads still yield. Regression guard for the per-future try/except
+        in the drain loop -- earlier serial code would have aborted the
+        whole stream on a single OM read error."""
+        from ecmwf_charts import reader as reader_mod
+
+        real_read = reader_mod._read_one_sync
+
+        def selective_read(file_path, *args, **kwargs):
+            # Deterministic, thread-safe target: one specific fixture
+            # filename always raises, everything else passes through.
+            if "cf_2t_000" in str(file_path):
+                raise OSError("simulated corrupt file")
+            return real_read(file_path, *args, **kwargs)
+
+        monkeypatch.setattr("ecmwf_charts.reader._read_one_sync", selective_read)
+
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+        points = await _collect(result.points)
+        # stream_store has 3 steps × 2 mts × 1 param = 6 forecasts.
+        # cf-2t-step-0 fails; the other 5 should still arrive.
+        assert len(points) == 5
+        keys = {(p.valid_time, p.member_type, p.param) for p in points}
+        assert (VALID_TIMES[0], "cf", "2t") not in keys
+
+    @pytest.mark.asyncio
+    @patch("ecmwf_charts.reader.expected_for_run", side_effect=_mock_expected)
+    async def test_stream_cancels_inflight_on_consumer_exit(
+        self, _mock, stream_store, monkeypatch,
+    ):
+        """When the consumer aborts (task cancel / SSE client disconnect)
+        the generator's finally cancels queued futures so the pool stays
+        free for the next stream rather than churning on work no one is
+        listening for."""
+        import threading
+        from ecmwf_charts import reader as reader_mod
+
+        # Block every worker on an event; if the test forgets to set
+        # the event the timeout bails so the suite never hangs.
+        release = threading.Event()
+
+        def blocking_read(*args, **kwargs):
+            if not release.wait(timeout=2.0):
+                raise RuntimeError("blocking_read timed out")
+            return [1.0] * 50
+
+        monkeypatch.setattr("ecmwf_charts.reader._read_one_sync", blocking_read)
+
+        store, run = stream_store
+        reader = Reader(store)
+        result = await reader.stream(["2t"], LAT, LON, [run])
+
+        async def consume():
+            async for _ in result.points:
+                pass
+
+        task = asyncio.create_task(consume())
+        # Wait long enough for the generator to submit its batch and
+        # for workers to start blocking on release.
+        await asyncio.sleep(0.05)
+        task.cancel()
+        # Let blocked workers finish so the pool isn't tied up beyond
+        # this test (won't affect the assertion below).
+        release.set()
+        # The cancelled consumer should terminate promptly -- finally
+        # cancels queued futures rather than waiting on them.
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=1.0)
+

@@ -13,6 +13,7 @@ import asyncio
 import logging
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Protocol
 from datetime import datetime
@@ -31,6 +32,17 @@ from ecmwf_charts.store import ForecastFile, Run, Store
 _GRIDS_DIR = Path(__file__).parent / "grids"
 
 log = logging.getLogger(__name__)
+
+# Per-process thread pool for synchronous OM reads. Each read is one
+# open + mmap + chunk-decompress and is I/O-bound (waiting on the
+# bcachefs HDD pool for the chunk page). 12 workers sits comfortably
+# at typical HDD NCQ depth with headroom for the SSD tier; raising
+# past ~16 mostly queues at the disk scheduler without further
+# wall-time gain.
+_READ_POOL = ThreadPoolExecutor(
+    max_workers=12,
+    thread_name_prefix="om-read",
+)
 
 
 # -- Regular lat-lon grid spec --
@@ -289,6 +301,33 @@ class StreamFn(Protocol):
         self._stop_event.set()
 
 
+def _read_one_sync(
+    file_path: Path, param: str, lat: float, lon: float,
+    resolve_grid, nearest_cache: dict,
+) -> list[float | None]:
+    """Open one OM, read one cell across all members, return display-unit
+    values. Called from worker threads via ``_READ_POOL``.
+
+    The ``nearest_cache`` dict is shared across worker threads. Race
+    semantics: two threads computing the same ``grid_id`` both produce
+    the same ``cached`` tuple and both write it; CPython dict assignment
+    is atomic at the bytecode level, so the last write wins with a
+    value that's identical to the first -- safe without a lock.
+    """
+    reader = OmFileReader(str(file_path))
+    try:
+        grid_id, data_var = _om_grid_and_data(reader, param)
+        cached = nearest_cache.get(grid_id)
+        if cached is None:
+            cached = resolve_grid(grid_id).nearest(lat, lon)
+            nearest_cache[grid_id] = cached
+        point_slices = cached[0]
+        data = np.array(data_var[(*point_slices, slice(None))]).flatten()
+        return [None if math.isnan(float(v)) else float(v) for v in data]
+    finally:
+        reader.close()
+
+
 def _om_grid_and_data(reader: OmFileReader, param: str) -> tuple[str, OmFileReader]:
     """Extract grid ID and data variable from an OM file.
 
@@ -478,54 +517,74 @@ class Reader:
 
         async def _points():
             sent: set[tuple[str, str, str, str]] = set()
+            inflight: dict[tuple[str, str, str, str], asyncio.Future] = {}
+            run_by_id = {r.id: r for r in runs}
+            loop = asyncio.get_running_loop()
             n_files = 0
             t0 = time.perf_counter()
             try:
                 while True:
-                    pending: list[tuple[str, Run, str, ForecastFile]] = []
+                    # Submit any newly-pending forecasts to the worker pool.
+                    # Tasks already in flight or already sent are skipped.
                     for run in runs:
                         for param in params:
                             for fc in self._store.get_forecasts(run, param):
                                 key = (run.id, fc.valid_time, fc.member_type.value, param)
-                                if key in sent or key not in expected_keys:
+                                if key in sent or key in inflight or key not in expected_keys:
                                     continue
-                                pending.append((fc.valid_time, run, param, fc))
-                    pending.sort(key=lambda t: t[0])
+                                if not fc.file_path.exists():
+                                    log.warning("[stream] %s: missing %s, skipping",
+                                                run.id, fc.file_path.name)
+                                    sent.add(key)
+                                    continue
+                                inflight[key] = loop.run_in_executor(
+                                    _READ_POOL, _read_one_sync,
+                                    fc.file_path, param, lat, lon,
+                                    self._resolve_grid, nearest_cache,
+                                )
 
-                    found_new = False
-                    for _, run, param, fc in pending:
-                        key = (run.id, fc.valid_time, fc.member_type.value, param)
-                        if not fc.file_path.exists():
-                            log.warning("[stream] %s: missing %s, skipping",
-                                        run.id, fc.file_path.name)
-                            sent.add(key)
-                            found_new = True
-                            continue
-                        reader = OmFileReader(str(fc.file_path))
-                        grid_id, data_var = _om_grid_and_data(reader, param)
-                        if grid_id not in nearest_cache:
-                            nearest_cache[grid_id] = self._resolve_grid(grid_id).nearest(lat, lon)
-                        point_slices = nearest_cache[grid_id][0]
-                        data = np.array(data_var[(*point_slices, slice(None))]).flatten()
-                        reader.close()
-                        n_files += 1
-                        values = [None if math.isnan(float(v)) else float(v) for v in data]
-                        yield StepResult(
-                            run_id=run.id,
-                            model=run.model,
-                            valid_time=fc.valid_time,
-                            member_type=fc.member_type.value,
-                            param=param,
-                            values=values,
+                    # Drain the whole batch we just submitted before
+                    # re-polling the store. Workers run in parallel; we
+                    # yield results as they complete (out-of-order vs
+                    # valid_time is fine -- consumers re-sort).
+                    while inflight:
+                        done, _ = await asyncio.wait(
+                            list(inflight.values()),
+                            return_when=asyncio.FIRST_COMPLETED,
                         )
-                        sent.add(key)
-                        found_new = True
-                        await asyncio.sleep(0)  # yield to event loop between reads
+                        key_for = {f: k for k, f in inflight.items()}
+                        for fut in done:
+                            key = key_for[fut]
+                            del inflight[key]
+                            try:
+                                values = fut.result()
+                            except Exception:
+                                log.exception("[stream] read failed for %s", key)
+                                sent.add(key)
+                                continue
+                            sent.add(key)
+                            n_files += 1
+                            run_id, vt, mt, param = key
+                            yield StepResult(
+                                run_id=run_id,
+                                model=run_by_id[run_id].model,
+                                valid_time=vt,
+                                member_type=mt,
+                                param=param,
+                                values=values,
+                            )
+
                     if sent == expected_keys or stop_event.is_set():
                         break
-                    if not found_new:
-                        await asyncio.sleep(1)
+                    await asyncio.sleep(1)
             finally:
+                # Cancel any inflight reads so an early break (stop_event
+                # set, consumer disconnects) doesn't leave the pool churning
+                # on work no one is listening for. cancel() succeeds for
+                # queued-but-not-started reads; at most max_workers stragglers
+                # finish naturally because Python can't preempt a thread.
+                for fut in inflight.values():
+                    fut.cancel()
                 elapsed = time.perf_counter() - t0
                 status = "done" if sent == expected_keys else "stopped"
                 log.info("[stream] %s params=%s: %s in %.3fs (%d/%d files)",
