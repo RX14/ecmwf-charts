@@ -246,6 +246,83 @@ class TestRegisterForecasts:
         assert [f.valid_time for f in forecasts] == [_vt(12, 0), _vt(12, 6), _vt(12, 12)]
 
 
+class TestGetForecastsMultiplexed:
+    """``get_forecasts`` is variadic over both arguments: pass a single
+    run or a list, a single param or a list. Reader's hot path passes
+    everything at once so a whole stream's SQL collapses to one query."""
+
+    def test_list_of_params_returns_union(self, store):
+        run = make_run(store)
+        store.register_forecasts(
+            run, _vt(12, 0), MemberType.CF, "https://test/cf_000",
+            [("2t", Path("2t_000_cf.om")), ("2d", Path("2d_000_cf.om")),
+             ("tp", Path("tp_000_cf.om"))],
+        )
+        forecasts = store.get_forecasts(run, ["2t", "2d"])
+        params = sorted(f.param for f in forecasts)
+        assert params == ["2d", "2t"]
+
+    def test_list_of_runs_returns_union(self, store):
+        run_a = store.create_run("aifs", datetime(2026, 4, 10, 0))
+        run_b = store.create_run("aifs", datetime(2026, 4, 10, 12))
+        store.register_forecasts(run_a, _vt(0, 0), MemberType.CF,
+                                 "https://a", [("2t", Path("a.om"))])
+        store.register_forecasts(run_b, _vt(12, 0), MemberType.CF,
+                                 "https://b", [("2t", Path("b.om"))])
+        forecasts = store.get_forecasts([run_a, run_b], "2t")
+        assert {f.file_path for f in forecasts} == {Path("a.om"), Path("b.om")}
+
+    def test_returned_run_attr_matches_each_row(self, store):
+        """The reader keys traces by run id, so each ForecastFile's
+        ``run`` attribute must come back as the actual Run instance
+        the caller passed in, not a synthetic from the row's columns."""
+        run_a = store.create_run("aifs", datetime(2026, 4, 10, 0))
+        run_b = store.create_run("aifs", datetime(2026, 4, 10, 12))
+        store.register_forecasts(run_a, _vt(0, 0), MemberType.CF,
+                                 "https://a", [("2t", Path("a.om"))])
+        store.register_forecasts(run_b, _vt(12, 0), MemberType.CF,
+                                 "https://b", [("2t", Path("b.om"))])
+        by_path = {f.file_path: f for f in
+                   store.get_forecasts([run_a, run_b], "2t")}
+        assert by_path[Path("a.om")].run is run_a
+        assert by_path[Path("b.om")].run is run_b
+
+    def test_full_cross_product_in_one_call(self, store):
+        """Two runs × two params returns four rows in one query."""
+        run_a = store.create_run("aifs", datetime(2026, 4, 10, 0))
+        run_b = store.create_run("aifs", datetime(2026, 4, 10, 12))
+        for run, hour in [(run_a, 0), (run_b, 12)]:
+            store.register_forecasts(
+                run, _vt(hour, 0), MemberType.CF, f"https://r/{hour}",
+                [("2t", Path(f"2t_{hour}.om")), ("2d", Path(f"2d_{hour}.om"))],
+            )
+        forecasts = store.get_forecasts([run_a, run_b], ["2t", "2d"])
+        assert len(forecasts) == 4
+
+    def test_empty_params_returns_empty(self, store):
+        run = make_run(store)
+        store.register_forecasts(
+            run, _vt(12, 0), MemberType.CF, "https://x",
+            [("2t", Path("x.om"))],
+        )
+        assert store.get_forecasts(run, []) == []
+
+    def test_empty_runs_returns_empty(self, store):
+        assert store.get_forecasts([], "2t") == []
+
+    def test_single_run_single_param_unchanged_api(self, store):
+        """The existing callsite shape -- one Run, one string -- still
+        works without wrapping. This is the regression guard for the
+        many callers in cli.py and tests."""
+        run = make_run(store)
+        store.register_forecasts(
+            run, _vt(12, 0), MemberType.CF, "https://x",
+            [("2t", Path("x.om"))],
+        )
+        forecasts = store.get_forecasts(run, "2t")
+        assert len(forecasts) == 1 and forecasts[0].run is run
+
+
 class TestAifsMigration:
     """Opening a store with old aifs-ens/aifs-single model names renames them to aifs."""
 

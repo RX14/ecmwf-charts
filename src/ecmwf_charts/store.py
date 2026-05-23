@@ -313,17 +313,37 @@ class Store:
             init_time=None if row["init_time"] == "analysis" else datetime.fromisoformat(row["init_time"]),
         )
 
-    def get_forecasts(self, run: Run, param: str) -> list[ForecastFile]:
-        """Get all OM forecast files for a run+param, ordered by valid_time."""
+    def get_forecasts(
+        self,
+        runs: "Run | list[Run]",
+        params: "str | list[str]",
+    ) -> list[ForecastFile]:
+        """Get all OM forecast files across one-or-more runs filtered to
+        one-or-more params. Returns rows ordered by run key, then
+        valid_time, member_type, param.
+
+        Single-run / single-param callers stay unchanged: pass a Run
+        and a string. The reader's hot path passes the full lists so
+        the whole stream's SQL collapses to a single query."""
+        runs_list = [runs] if isinstance(runs, Run) else list(runs)
+        params_list = [params] if isinstance(params, str) else list(params)
+        if not runs_list or not params_list:
+            return []
+        run_by_key = {run._key: run for run in runs_list}
+        run_keys = list(run_by_key)
+        run_ph = ",".join("(?,?)" for _ in run_keys)
+        param_ph = ",".join("?" * len(params_list))
         rows = self._conn.execute(
-            """SELECT valid_time, member_type, param, file_path FROM forecasts
-               WHERE model = ? AND init_time = ? AND param = ?
-               ORDER BY valid_time, member_type""",
-            (*run._key, param),
+            f"""SELECT model, init_time, valid_time, member_type, param, file_path
+                FROM forecasts
+                WHERE (model, init_time) IN ({run_ph})
+                  AND param IN ({param_ph})
+                ORDER BY model, init_time, valid_time, member_type, param""",
+            (*[v for k in run_keys for v in k], *params_list),
         ).fetchall()
         return [
             ForecastFile(
-                run=run,
+                run=run_by_key[(r["model"], r["init_time"])],
                 valid_time=r["valid_time"],
                 member_type=MemberType(r["member_type"]),
                 param=r["param"],

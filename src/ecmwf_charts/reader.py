@@ -532,36 +532,26 @@ class Reader:
                     submitted_this_iter = 0
                     log.info("[stream-instr] iter %d submit phase start, sent=%d, inflight=%d",
                              iteration, len(sent), len(inflight))
-                    # Submit any newly-pending forecasts to the worker pool.
-                    # Tasks already in flight or already sent are skipped.
-                    for run in runs:
-                        for param in params:
-                            # Count futures we've already submitted that
-                            # haven't completed yet. Workers are processing
-                            # at most _READ_POOL._max_workers of these at
-                            # once; the rest are queued. Either way, that's
-                            # the concurrent pressure the SQLite call sees.
-                            in_flight_before_sql = sum(
-                                1 for f in inflight.values() if not f.done()
-                            )
-                            running = min(in_flight_before_sql, _READ_POOL._max_workers)
-                            sql_t0 = time.perf_counter()
-                            forecasts = list(self._store.get_forecasts(run, param))
-                            sql_ms = (time.perf_counter() - sql_t0) * 1000
-                            log.info("[stream-instr] get_forecasts(%s, %s) -> %d rows in %.1fms "
-                                     "(workers running~%d, queued+running=%d)",
-                                     run.id, param, len(forecasts), sql_ms,
-                                     running, in_flight_before_sql)
-                            for fc in forecasts:
-                                key = (run.id, fc.valid_time, fc.member_type.value, param)
-                                if key in sent or key in inflight or key not in expected_keys:
-                                    continue
-                                inflight[key] = loop.run_in_executor(
-                                    _READ_POOL, _read_one_sync,
-                                    fc.file_path, param, lat, lon,
-                                    self._resolve_grid, nearest_cache,
-                                )
-                                submitted_this_iter += 1
+                    # One SQL across every (run, param) combo: the
+                    # previous per-(run, param) loop interleaved SQL
+                    # with already-running workers and the main thread
+                    # stalled seconds per call when reads were cold.
+                    sql_t0 = time.perf_counter()
+                    forecasts = self._store.get_forecasts(runs, list(params))
+                    sql_ms = (time.perf_counter() - sql_t0) * 1000
+                    log.info("[stream-instr] get_forecasts(%d runs, %d params) -> "
+                             "%d rows in %.1fms",
+                             len(runs), len(params), len(forecasts), sql_ms)
+                    for fc in forecasts:
+                        key = (fc.run.id, fc.valid_time, fc.member_type.value, fc.param)
+                        if key in sent or key in inflight or key not in expected_keys:
+                            continue
+                        inflight[key] = loop.run_in_executor(
+                            _READ_POOL, _read_one_sync,
+                            fc.file_path, fc.param, lat, lon,
+                            self._resolve_grid, nearest_cache,
+                        )
+                        submitted_this_iter += 1
                     submit_elapsed = time.perf_counter() - submit_t0
                     log.info("[stream-instr] iter %d submit phase end: submitted=%d, "
                              "inflight=%d, took %.3fs",
