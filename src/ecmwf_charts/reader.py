@@ -545,11 +545,6 @@ class Reader:
                                 key = (run.id, fc.valid_time, fc.member_type.value, param)
                                 if key in sent or key in inflight or key not in expected_keys:
                                     continue
-                                if not fc.file_path.exists():
-                                    log.warning("[stream] %s: missing %s, skipping",
-                                                run.id, fc.file_path.name)
-                                    sent.add(key)
-                                    continue
                                 inflight[key] = loop.run_in_executor(
                                     _READ_POOL, _read_one_sync,
                                     fc.file_path, param, lat, lon,
