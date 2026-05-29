@@ -16,6 +16,7 @@ per-office modules (``ecmwf.py``, ``dwd.py``, ``meteofrance.py``);
 """
 
 import asyncio
+import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
@@ -24,6 +25,30 @@ from httpx_retries import Retry, RetryTransport
 
 from ecmwf_charts.source import Source
 from ecmwf_charts.store import Run, Store
+
+
+def augment_with_analysis(files, analysis_steps):
+    """Add ("an", param, step) slots to each file's ``expected_outputs``
+    for steps in ``analysis_steps``. The source builds the forecast slots
+    (it knows the per-file param/step layout); the product layer knows
+    which steps are copied into the analysis dir, so it adds the analysis
+    slots here. The ingester then drives both the forecast write and the
+    analysis copy off the one ``expected_outputs`` manifest."""
+    from ecmwf_charts.source import RemoteFile
+    analysis = frozenset(analysis_steps)
+    if not analysis:
+        return list(files)
+    out = []
+    for f in files:
+        an = frozenset(
+            ("an", param, step)
+            for _, param, step in f.expected_outputs
+            if step in analysis
+        )
+        if an:
+            f = dataclasses.replace(f, expected_outputs=f.expected_outputs | an)
+        out.append(f)
+    return out
 
 
 @dataclass
@@ -38,6 +63,11 @@ class ProductConfig:
     chase_file_timeout_seconds: int       # per-file polling budget in _chase before backburning
     source: Source   # the Source protocol from source.py
     analysis_steps: list[int] = ()  # steps to store as analysis (empty = no analysis)
+
+    def files_for_run(self, init_time: datetime, steps: list[int]):
+        return augment_with_analysis(
+            self.source.files_for_run(init_time, steps), self.analysis_steps,
+        )
 
     def steps_for(self, init_time: datetime) -> list[int]:
         if isinstance(self.steps, dict):

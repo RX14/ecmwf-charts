@@ -22,7 +22,7 @@ import eccodes
 import httpx
 
 from ecmwf_charts.products import Office, ProductConfig
-from ecmwf_charts.source import RemoteFile, _fetch_plain
+from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
 
 
 MF_DATA_GOUV_BASE = "https://files.data.gouv.fr/meteofrance-pnt/pnt"
@@ -84,12 +84,14 @@ class MeteoFranceAromeSource:
         for step in steps:
             for package, package_params in self._packages.items():
                 url = self._forecast_url(init_time, step, package)
+                ep = frozenset(package_params)
                 files.append(RemoteFile(
                     url=url,
                     relative_path=f"{self.member_types[0]}_{package}_{step:03d}.grib2",
                     member_type=self.member_types[0],
                     dedup_key=url,
-                    expected_params=frozenset(package_params),
+                    expected_params=ep,
+                    expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
                 ))
         return files
 
@@ -178,15 +180,22 @@ class MeteoFranceArpegeSource:
 
         files: list[RemoteFile] = []
         for start, end in needed_ranges:
+            steps_in_range = [s for s in steps if start <= s <= end]
             for package, package_params in self._packages.items():
                 label = f"{start:03d}H{end:03d}H"
                 url = self._forecast_url(init_time, label, package)
+                ep = frozenset(package_params)
+                eo = frozenset().union(*(
+                    forecast_outputs(self.stored_member_types, ep, s)
+                    for s in steps_in_range
+                ))
                 files.append(RemoteFile(
                     url=url,
                     relative_path=f"{self.member_types[0]}_{package}_{label}.grib2",
                     member_type=self.member_types[0],
                     dedup_key=url,
-                    expected_params=frozenset(package_params),
+                    expected_params=ep,
+                    expected_outputs=eo,
                 ))
         return files
 
@@ -293,12 +302,14 @@ class MeteoFrancePEArpegeSource:
             if not expected:
                 continue
             url = self._forecast_url(init_ts, step)
+            ep = frozenset(expected)
             files.append(RemoteFile(
                 url=url,
                 relative_path=f"{self.member_types[0]}_{step:03d}.grib",
                 member_type=self.member_types[0],
                 dedup_key=url,
-                expected_params=frozenset(expected),
+                expected_params=ep,
+                expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
             ))
         return files
 

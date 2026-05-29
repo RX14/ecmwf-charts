@@ -38,6 +38,8 @@ class FakeSource:
     def __init__(self, member_types=None):
         self.member_types = member_types or ["cf", "pf"]
 
+    params = ("2t",)
+
     def files_for_run(self, init_time, steps):
         files = []
         for step in steps:
@@ -48,6 +50,7 @@ class FakeSource:
                     relative_path=f"{mt}_{step:03d}.grib2",
                     member_type=mt,
                     dedup_key=url,
+                    expected_outputs=frozenset((mt, p, step) for p in self.params),
                 ))
         return files
 
@@ -559,14 +562,14 @@ class TestChase:
         assert list(scheduler._sweep_backburner.call_args.args[1]) == []
 
     @pytest.mark.asyncio
-    async def test_chase_sets_analysis_steps_on_download_job(
+    async def test_chase_carries_analysis_slots_on_submitted_files(
         self, mock_store, mock_ingester,
     ):
-        """Every DownloadJob submitted by the chase carries the product's
-        ``analysis_steps`` frozenset so the ingester can decide per-message-step
-        whether to copy the OM to the analysis dir. This is the only place the
-        product's analysis_steps reach the worker — the RemoteFile doesn't
-        carry it (it's per-product, not per-file)."""
+        """The files the chase submits carry ("an", param, step) slots in
+        their expected_outputs for analysis-eligible steps, so the worker
+        copies those OMs into the analysis dir. The product's
+        ``files_for_run`` adds the slots (step 0 is in analysis_steps=[0,3],
+        step 6 is not), and the chase submits those files unchanged."""
         config = make_config(
             steps=[0, 6],
             source=FakeSource(member_types=["fc"]),
@@ -577,16 +580,19 @@ class TestChase:
         scheduler._sweep_backburner = AsyncMock()
 
         run = Run(model="test-model", init_time=dt(hour=0))
-        files = config.source.files_for_run(dt(hour=0), [0, 6])
+        files = config.files_for_run(dt(hour=0), [0, 6])
         stop = asyncio.Event()
 
         await scheduler._chase(run, files, dt(hour=11), stop)
 
-        # Every submitted job carries the product's analysis_steps.
-        assert mock_ingester.submit.call_args_list, "expected at least one submitted job"
-        for c in mock_ingester.submit.call_args_list:
-            job = c.args[0]
-            assert job.analysis_steps == frozenset({0, 3})
+        submitted = {c.args[0].file.relative_path: c.args[0].file
+                     for c in mock_ingester.submit.call_args_list}
+        assert submitted, "expected at least one submitted job"
+        # step 0 is analysis-eligible → its file has an "an" slot
+        assert ("an", "2t", 0) in submitted["fc_000.grib2"].expected_outputs
+        # step 6 is not → no "an" slot
+        assert not any(mt == "an"
+                       for mt, _, _ in submitted["fc_006.grib2"].expected_outputs)
 
     @pytest.mark.asyncio
     async def test_files_iterated_in_source_order(self, mock_store, mock_ingester):

@@ -31,8 +31,9 @@ class RemoteFile:
     No ``step`` field: a file can carry one step (most sources) or many
     (Météo-France's multi-step deterministic packages), and the ingester
     reads step from each GRIB message at conversion time. Analysis-dir
-    routing is decided per-message-step against ``DownloadJob.analysis_steps``
-    rather than via a per-file flag, for the same reason.
+    routing is decided per (param, step) against the ``"an"`` slots in
+    ``expected_outputs`` rather than via a per-file flag, for the same
+    reason.
     """
     url: str
     relative_path: str   # under {model}/{init_time:%Y-%m-%d-%Hz}/
@@ -52,6 +53,30 @@ class RemoteFile:
     # so it doesn't fire spuriously when a per-param file legitimately has
     # only one of the source's declared params.
     expected_params: frozenset[str] = frozenset()
+    # The set of (target_mt, param, step) OM files the ingester should produce
+    # from this download. Populated by the source when building the file; the
+    # ingester uses it to preallocate TargetFiles, route Fields into them, and
+    # warn precisely when a slot arrives empty. Forecast slots come from the
+    # source (stored_member_types × expected_params × steps_in_file);
+    # ProductConfig.files_for_run adds ("an", param, step) entries for steps
+    # in analysis_steps.
+    expected_outputs: frozenset[tuple[str, str, int]] = frozenset()
+
+
+def forecast_outputs(
+    stored_member_types: list[str],
+    expected_params: frozenset[str],
+    step: int,
+) -> frozenset[tuple[str, str, int]]:
+    """Compute the forecast slots for one file: the set of
+    (target_mt, param, step) OM files the ingester will produce.
+    Used by Source.files_for_run and path_to_remote_file so both
+    agree on expected_outputs and the round-trip equality holds."""
+    return frozenset(
+        (mt, param, step)
+        for mt in stored_member_types
+        for param in expected_params
+    )
 
 
 class Source(Protocol):

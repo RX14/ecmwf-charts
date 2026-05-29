@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 
 from ecmwf_charts.param import Param
-from ecmwf_charts.source import RemoteFile, _fetch_plain
+from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
 
 log = logging.getLogger(__name__)
 
@@ -202,12 +202,14 @@ class CMCSource:
                     f"{self._filename_prefix}_{token}_{self._grid_string}"
                     f"_{ts}_P{step:03d}{self._filename_suffix}.grib2"
                 )
+                ep = frozenset({param})
                 files.append(RemoteFile(
                     url=url,
                     relative_path=f"{mt}_{param}_{step:03d}.grib2",
                     member_type=mt,
                     dedup_key=url,
-                    expected_params=frozenset({param}),
+                    expected_params=ep,
+                    expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
                 ))
         return files
 
@@ -280,11 +282,13 @@ class CMCSource:
         step = int(m["step"])
         mt = self.member_types[0]
         url = f"{CMC_BASE}/{path}"
+        ep = frozenset({param.code})
         file = RemoteFile(
             url=url,
             relative_path=f"{mt}_{param.code}_{step:03d}.grib2",
             member_type=mt,
             dedup_key=url,
-            expected_params=frozenset({param.code}),
+            expected_params=ep,
+            expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
         )
         return LogMatch(init_time=init_time, file=file)

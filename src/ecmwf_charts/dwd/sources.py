@@ -17,7 +17,7 @@ from pathlib import Path
 
 import httpx
 
-from ecmwf_charts.source import RemoteFile, _fetch_plain
+from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
 
 log = logging.getLogger(__name__)
 
@@ -146,12 +146,14 @@ class _DWDSourceBase:
         for step in steps:
             for param in self.params:
                 url = self._forecast_url(init_time, step, param)
+                ep = frozenset({param})
                 files.append(RemoteFile(
                     url=url,
                     relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
                     member_type=self.member_types[0],
                     dedup_key=url,
-                    expected_params=frozenset({param}),
+                    expected_params=ep,
+                    expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
                 ))
         return files
 
@@ -204,12 +206,14 @@ class DWDSource(_DWDSourceBase):
             return None
         step = int(m["step"])
         url = self._forecast_url(init_time, step, wmo)
+        ep = frozenset({wmo})
         file = RemoteFile(
             url=url,
             relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
             member_type=self.member_types[0],
             dedup_key=url,
-            expected_params=frozenset({wmo}),
+            expected_params=ep,
+            expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
         )
         return LogMatch(init_time=init_time, file=file)
 
@@ -246,6 +250,7 @@ class DWDV1Source(_DWDSourceBase):
         for step in steps:
             for param in self.params:
                 param_expected = frozenset({param})
+                eo = forecast_outputs(self.stored_member_types, param_expected, step)
                 if self._n_members == 0:
                     url = self._forecast_url(init_time, step, param)
                     files.append(RemoteFile(
@@ -254,12 +259,9 @@ class DWDV1Source(_DWDSourceBase):
                         member_type=self.member_types[0],
                         dedup_key=url,
                         expected_params=param_expected,
+                        expected_outputs=eo,
                     ))
                 else:
-                    # Per-member URLs collapse to one dedup key (the bucket)
-                    # so member-2's arrival doesn't re-register as a fresh
-                    # bucket. Member 1's URL with /e/*/ substituted is the
-                    # canonical bucket id; we use it for every member.
                     bucket_key = re.sub(
                         r"/e/\d+/", "/e/*/",
                         self._forecast_url(init_time, step, param, member=1),
@@ -273,6 +275,7 @@ class DWDV1Source(_DWDSourceBase):
                             member=m,
                             n_members=self._n_members,
                             expected_params=param_expected,
+                            expected_outputs=eo,
                         ))
         return files
 
@@ -330,6 +333,7 @@ class DWDV1Source(_DWDSourceBase):
                         self._endpoint, member, self._n_members,
                     )
                 return None
+            ep = frozenset({wmo})
             member_url = self._forecast_url(init_time, step, wmo, member=member)
             bucket_key = re.sub(r"/e/\d+/", "/e/*/", member_url)
             file = RemoteFile(
@@ -339,15 +343,18 @@ class DWDV1Source(_DWDSourceBase):
                 dedup_key=bucket_key,
                 member=member,
                 n_members=self._n_members,
-                expected_params=frozenset({wmo}),
+                expected_params=ep,
+                expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
             )
         else:
+            ep = frozenset({wmo})
             url = self._forecast_url(init_time, step, wmo)
             file = RemoteFile(
                 url=url,
                 relative_path=f"{self.member_types[0]}_{wmo}_{step:03d}.grib2",
                 member_type=self.member_types[0],
                 dedup_key=url,
-                expected_params=frozenset({wmo}),
+                expected_params=ep,
+                expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
             )
         return LogMatch(init_time=init_time, file=file)

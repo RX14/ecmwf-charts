@@ -23,20 +23,35 @@ _AIFS_FIXTURE_PARAMS = {"2t", "2d"}
 _AROME_FIXTURE_PARAMS = {"sp", "cape"}  # CAPE_INS in the GRIB → cape via alias
 
 
+def _outputs(stored_mts, params, steps=(0,)):
+    """Build an ``expected_outputs`` manifest (the frozenset of
+    (target_mt, param, step) slots) for ``_convert_to_om``, the way the
+    source + product layer would. Inline so each test states its stored
+    member-types, params, and steps explicitly -- mirrors
+    ``forecast_outputs`` in source.py."""
+    return frozenset((mt, p, s) for mt in stored_mts for p in params for s in steps)
+
+
 def make_run(store, model="aifs", hour=12):
     return store.create_run(model, datetime(2026, 4, 10, hour))
 
 
-def make_file(step=24, member_type="cf", expected_params=None):
+def make_file(step=24, member_type="cf", expected_params=None, analysis=False):
     url = f"http://fake/{member_type}_{step:03d}.grib2"
+    params = (frozenset(expected_params) if expected_params is not None
+              else _AIFS_FIXTURE_PARAMS)
+    # Forecast slots are stored under the file's own mt (these helpers
+    # never use "ef" — the cf/pf split is exercised in TestConvertToOm).
+    eo = frozenset((member_type, p, step) for p in params)
+    if analysis:
+        eo |= frozenset(("an", p, step) for p in params)
     return RemoteFile(
         url=url,
         relative_path=f"{member_type}_{step:03d}.grib2",
         member_type=member_type,
         dedup_key=url,
-        # Default matches the AIFS fixtures used by these tests.
-        expected_params=frozenset(expected_params) if expected_params is not None
-                        else _AIFS_FIXTURE_PARAMS,
+        expected_params=params,  # default matches the AIFS fixtures
+        expected_outputs=eo,
     )
 
 
@@ -69,21 +84,15 @@ def make_job(run, step=24, member_type="cf", source=None, analysis=False):
     """Build a DownloadJob. ``step`` selects the fixture
     ``{member_type}_{step:03d}.grib2`` whose messages carry that step,
     so the ingester's per-message-step routing lands the OM at the
-    expected step. When ``analysis=True``, the step is added to the
-    job's analysis_steps so the ingester treats it as analysis-eligible.
-
-    If ``source`` is omitted, a default fake source is built whose
-    ``stored_member_types`` matches the file's ``member_type`` -- so the
-    test's declared mt round-trips through the storage filter without
-    each test having to spell it out."""
+    expected step. When ``analysis=True``, the file's expected_outputs
+    gains ("an", param, step) slots so the ingester copies the converted
+    OMs into the analysis dir."""
     if source is None:
         source = fake_source()
-        source.stored_member_types = [member_type]
     return DownloadJob(
         run=run,
-        file=make_file(step, member_type),
+        file=make_file(step, member_type, analysis=analysis),
         source=source,
-        analysis_steps=frozenset({step}) if analysis else frozenset(),
     )
 
 
@@ -112,14 +121,14 @@ class TestConvertToOm:
 
     def test_produces_one_om_per_param(self, tmp_path):
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", expected_outputs=_outputs(["cf"], _AIFS_FIXTURE_PARAMS))["cf"]
         params = sorted(p for p, _, _ in result)
         assert params == ["2d", "2t"]
         assert all(path.exists() for _, _, path in result)
 
     def test_om_file_naming(self, tmp_path):
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", _AIFS_FIXTURE_PARAMS, stored_member_types=["pf"])["pf"]
+        result = _convert_to_om(FIXTURES / "pf_006.grib2", tmp_path, "pf", expected_outputs=_outputs(["pf"], _AIFS_FIXTURE_PARAMS, [6]))["pf"]
         paths = {p: path.name for p, _, path in result}
         assert paths["2t"] == "2t_006_pf.om"
         assert paths["2d"] == "2d_006_pf.om"
@@ -128,7 +137,7 @@ class TestConvertToOm:
         """Regular-grid OM files should be [ny, nx, n_members]."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", _AIFS_FIXTURE_PARAMS, stored_member_types=["pf"])["pf"]
+        result = _convert_to_om(FIXTURES / "pf_000.grib2", tmp_path, "pf", expected_outputs=_outputs(["pf"], _AIFS_FIXTURE_PARAMS))["pf"]
         om_path = next(path for p, _, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -140,7 +149,7 @@ class TestConvertToOm:
         """OM files should contain grid ID and display unit as scalars."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", expected_outputs=_outputs(["cf"], _AIFS_FIXTURE_PARAMS))["cf"]
         om_path = next(path for p, _, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("grid").read_scalar() == "ecmwf_0.25_180"
@@ -152,7 +161,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", expected_outputs=_outputs(["cf"], _AIFS_FIXTURE_PARAMS))["cf"]
         om_path = next(path for p, _, path in result if p == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -163,7 +172,7 @@ class TestConvertToOm:
     def test_ingests_all_params_with_known_units(self, tmp_path):
         """All params whose GRIB unit is known get ingested."""
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", _AIFS_FIXTURE_PARAMS, stored_member_types=["cf"])["cf"]
+        result = _convert_to_om(FIXTURES / "cf_000.grib2", tmp_path, "cf", expected_outputs=_outputs(["cf"], _AIFS_FIXTURE_PARAMS))["cf"]
         params = sorted(p for p, _, _ in result)
         assert params == ["2d", "2t"]
 
@@ -171,7 +180,7 @@ class TestConvertToOm:
         """OM files from AROME GRIBs carry the meteofrance_eurw1s100 grid id."""
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
         om_path = next(path for p, _, path in result if p == "sp")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("grid").read_scalar() == "meteofrance_eurw1s100"
@@ -183,7 +192,7 @@ class TestConvertToOm:
         'unknown') are dropped via the expected_params filter rather than
         failing the whole conversion."""
         from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["cape", "sp"]
 
@@ -199,8 +208,8 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         result = _convert_to_om(
-            FIXTURES / "cmc_wmo_triplet.grib2", tmp_path, "fc", {"tp", "tcc"},
-            stored_member_types=["fc"],
+            FIXTURES / "cmc_wmo_triplet.grib2", tmp_path, "fc",
+            expected_outputs=_outputs(["fc"], {"tp", "tcc"}, [3]),
         )["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["tcc", "tp"]
@@ -222,7 +231,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
         om_path = next(path for p, _, path in result if p == "sp")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "hPa"
@@ -237,7 +246,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         import numpy as np
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", _AROME_FIXTURE_PARAMS, stored_member_types=["fc"])["fc"]
+        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
         om_path = next(path for p, _, path in result if p == "cape")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "J/kg"
@@ -254,8 +263,8 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
-            {"t@850hPa", "r@850hPa"},  # t@500hPa in the file but not requested
-            stored_member_types=["fc"],
+            # t@500hPa is in the file but not requested
+            expected_outputs=_outputs(["fc"], {"t@850hPa", "r@850hPa"}),
         )["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["r@850hPa", "t@850hPa"]
@@ -271,8 +280,7 @@ class TestConvertToOm:
         import numpy as np
         result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
-            {"q@850hPa"},
-            stored_member_types=["fc"],
+            expected_outputs=_outputs(["fc"], {"q@850hPa"}),
         )["fc"]
         om_path = next(path for p, _, path in result if p == "q@850hPa")
         reader = OmFileReader(str(om_path))
@@ -291,8 +299,8 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
-            {"t@850hPa", "v@850hPa"},  # v not in the fixture
-            stored_member_types=["fc"],
+            # v@850hPa is requested but not in the fixture
+            expected_outputs=_outputs(["fc"], {"t@850hPa", "v@850hPa"}),
         )["fc"]
         params = sorted(p for p, _, _ in result)
         assert params == ["t@850hPa"]
@@ -306,8 +314,7 @@ class TestConvertToOm:
         # cf_000.grib2 contains both 2t and 2d. Restrict to just 2t.
         result = _convert_to_om(
             FIXTURES / "cf_000.grib2", tmp_path, "cf",
-            expected_params={"2t"},
-            stored_member_types=["cf"],
+            expected_outputs=_outputs(["cf"], {"2t"}),
         )["cf"]
         params = sorted(p for p, _, _ in result)
         assert params == ["2t"]
@@ -323,8 +330,7 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         result = _convert_to_om(
             FIXTURES / "cf_multistep_000H012H.grib2", tmp_path, "cf",
-            _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["cf"],
+            expected_outputs=_outputs(["cf"], _AIFS_FIXTURE_PARAMS, [0, 6, 12]),
         )["cf"]
         keys = sorted((p, s) for p, s, _ in result)
         assert keys == [
@@ -350,8 +356,8 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         result = _convert_to_om(
-            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["pf"],
+            FIXTURES / "ef_000.grib2", tmp_path, "ef",
+            expected_outputs=_outputs(["pf"], _AIFS_FIXTURE_PARAMS),
         )
         assert list(result.keys()) == ["pf"]
         om_path = next(path for p, _, path in result["pf"] if p == "2t")
@@ -370,8 +376,8 @@ class TestConvertToOm:
         from ecmwf_charts.ingester import _convert_to_om
         from omfiles import OmFileReader
         result = _convert_to_om(
-            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["cf", "pf"],
+            FIXTURES / "ef_000.grib2", tmp_path, "ef",
+            expected_outputs=_outputs(["cf", "pf"], _AIFS_FIXTURE_PARAMS),
         )
         assert sorted(result.keys()) == ["cf", "pf"]
         cf_path = next(path for p, _, path in result["cf"] if p == "2t")
@@ -393,8 +399,8 @@ class TestConvertToOm:
         configures this, but it exercises the filter end of the API)."""
         from ecmwf_charts.ingester import _convert_to_om
         result = _convert_to_om(
-            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["cf"],
+            FIXTURES / "ef_000.grib2", tmp_path, "ef",
+            expected_outputs=_outputs(["cf"], _AIFS_FIXTURE_PARAMS),
         )
         assert list(result.keys()) == ["cf"]
 
@@ -494,41 +500,129 @@ class TestReadGribFields:
         assert len(fields) == 2  # unknown third message was dropped
 
 
-class TestGribVerification:
-    """Structural check on what the file produced: each bucket the convert
-    derived must show up in ``stored_member_types``, and vice versa. A
-    mismatch surfaces broken expectations (cf missing from a GEPS file,
-    perturbed members missing from ef, etc.)."""
+def _make_field(param="2t", step=0, member=0, member_type="fc",
+                grid_id="ecmwf_0.25_180", display_unit="°C",
+                scale_factor=20.0, shape=(4, 4)):
+    import numpy as np
+    from ecmwf_charts.ingester import Field
+    return Field(
+        param=param, step=step, member=member, member_type=member_type,
+        vals=np.zeros(shape, dtype=np.float32),
+        grid_id=grid_id, display_unit=display_unit, scale_factor=scale_factor,
+    )
 
-    def test_no_warning_when_buckets_match_stored(self, tmp_path, caplog):
+
+class TestRouteFields:
+    """``route_fields`` preallocates one TargetFile per slot in
+    ``expected_outputs``, routes each Field into its slot, and warns on
+    unexpected Fields or empty slots."""
+
+    def test_preallocates_from_expected_outputs(self):
+        from ecmwf_charts.ingester import Field, TargetFile, route_fields
+        expected = frozenset({("fc", "2t", 0), ("fc", "2d", 0)})
+        result = route_fields([], "fc", expected)
+        assert set(result) == {("fc", "2t", 0), ("fc", "2d", 0)}
+
+    def test_routes_fc_field_into_slot(self):
+        from ecmwf_charts.ingester import TargetFile, route_fields
+        expected = frozenset({("fc", "2t", 0)})
+        fields = [_make_field(param="2t", step=0, member_type="fc")]
+        result = route_fields(fields, "fc", expected)
+        assert 0 in result[("fc", "2t", 0)].members
+
+    def test_ef_member_0_routes_to_cf_slot(self):
+        from ecmwf_charts.ingester import route_fields
+        expected = frozenset({("cf", "2t", 0), ("pf", "2t", 0)})
+        fields = [
+            _make_field(param="2t", step=0, member=0, member_type="ef"),
+            _make_field(param="2t", step=0, member=1, member_type="ef"),
+            _make_field(param="2t", step=0, member=2, member_type="ef"),
+        ]
+        result = route_fields(fields, "ef", expected)
+        assert 0 in result[("cf", "2t", 0)].members
+        assert 1 in result[("pf", "2t", 0)].members
+        assert 2 in result[("pf", "2t", 0)].members
+
+    def test_field_routing_to_unstored_mt_is_dropped_silently(self, caplog):
+        """A Field whose slot isn't in expected_outputs is dropped without
+        a warning — it's a deliberate member-type drop (IFS ef control
+        routes to a cf slot we don't keep). Genuinely-unexpected params
+        never reach route_fields (read_grib_fields filters upstream), so
+        there's nothing to warn about here."""
+        import logging
+        from ecmwf_charts.ingester import route_fields
+        expected = frozenset({("pf", "2t", 0)})  # ef control → cf slot, not kept
+        fields = [
+            _make_field(param="2t", step=0, member=0, member_type="ef"),
+            _make_field(param="2t", step=0, member=1, member_type="ef"),
+        ]
+        with caplog.at_level(logging.WARNING, logger="ecmwf_charts.ingester"):
+            result = route_fields(fields, "ef", expected)
+        assert ("cf", "2t", 0) not in result  # control dropped
+        assert set(result[("pf", "2t", 0)].members) == {1}  # only perturbed kept
+        assert not any("unexpected" in r.getMessage().lower() for r in caplog.records)
+
+    def test_empty_slot_warns_after_routing(self, caplog):
+        """A preallocated slot that receives no Fields must warn at the
+        end of routing -- this surfaces missing data (e.g. a GEPS file
+        missing its control member)."""
+        import logging
+        from ecmwf_charts.ingester import route_fields
+        expected = frozenset({("cf", "2t", 0), ("pf", "2t", 0)})
+        # Only pf members arrive; cf slot stays empty
+        fields = [_make_field(param="2t", step=0, member=1, member_type="ef")]
+        with caplog.at_level(logging.WARNING, logger="ecmwf_charts.ingester"):
+            result = route_fields(fields, "ef", expected)
+        assert result[("cf", "2t", 0)].members == {}
+        assert any("empty" in r.getMessage().lower() or "missing" in r.getMessage().lower()
+                   for r in caplog.records)
+
+    def test_grid_id_set_from_first_field_in_slot(self):
+        """TargetFile.grid_id is populated from the first Field routed
+        into that slot."""
+        from ecmwf_charts.ingester import route_fields
+        expected = frozenset({("fc", "2t", 0)})
+        fields = [_make_field(param="2t", step=0, member_type="fc",
+                              grid_id="ecmwf_0.25_180")]
+        result = route_fields(fields, "fc", expected)
+        assert result[("fc", "2t", 0)].grid_id == "ecmwf_0.25_180"
+
+
+class TestGribVerification:
+    """End-to-end (read + route) check that ``_convert_to_om`` warns when an
+    expected output slot ends up empty. Every (target_mt, param, step) in
+    ``expected_outputs`` should be filled by the file's messages; a slot
+    with no data surfaces a "Missing data" warning so the operator notices
+    (e.g. a GEPS file missing its control, a package short of a param)."""
+
+    def test_no_warning_when_all_slots_filled(self, tmp_path, caplog):
         from ecmwf_charts.ingester import _convert_to_om
         _convert_to_om(
-            FIXTURES / "cf_000.grib2", tmp_path, "fc", _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["fc"],
+            FIXTURES / "cf_000.grib2", tmp_path, "fc",
+            expected_outputs=_outputs(["fc"], _AIFS_FIXTURE_PARAMS),
         )
-        assert not any("Member-type mismatch" in m for m in caplog.messages)
+        assert not any("Missing data" in m for m in caplog.messages)
 
     def test_no_warning_when_ef_splits_to_cf_and_pf(self, tmp_path, caplog):
-        """The ef fixture has members {0,1,2,3}; with stored=[cf,pf] the
-        convert produces both buckets, so the warning is silent."""
+        """The ef fixture has members {0,1,2,3}; with cf+pf slots the
+        convert fills both (member 0 → cf, rest → pf), so it's silent."""
         from ecmwf_charts.ingester import _convert_to_om
         _convert_to_om(
-            FIXTURES / "ef_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["cf", "pf"],
+            FIXTURES / "ef_000.grib2", tmp_path, "ef",
+            expected_outputs=_outputs(["cf", "pf"], _AIFS_FIXTURE_PARAMS),
         )
-        assert not any("Member-type mismatch" in m for m in caplog.messages)
+        assert not any("Missing data" in m for m in caplog.messages)
 
-    def test_warns_when_a_stored_bucket_is_missing(self, tmp_path, caplog):
-        """If we ask for cf+pf but the file only has perturbed members
-        (member 0 absent — a 50r1-shape ef file), only the pf bucket
-        ends up populated, which surfaces as a mismatch warning so the
-        operator notices the missing control."""
+    def test_warns_when_a_slot_is_missing(self, tmp_path, caplog):
+        """cf+pf slots expected but the file (pf_000) has only perturbed
+        members — no member 0 — so the cf slot stays empty and warns,
+        flagging the missing control to the operator."""
         from ecmwf_charts.ingester import _convert_to_om
         _convert_to_om(
-            FIXTURES / "pf_000.grib2", tmp_path, "ef", _AIFS_FIXTURE_PARAMS,
-            stored_member_types=["cf", "pf"],
+            FIXTURES / "pf_000.grib2", tmp_path, "ef",
+            expected_outputs=_outputs(["cf", "pf"], _AIFS_FIXTURE_PARAMS),
         )
-        assert any("Member-type mismatch" in m for m in caplog.messages)
+        assert any("Missing data" in m and "cf" in m for m in caplog.messages)
 
 
 class TestAccumulatedRateUnit:
@@ -579,7 +673,8 @@ class TestAccumulatedRateUnit:
         from omfiles import OmFileReader
         import numpy as np
         grib = self._build_accumulated_crr(tmp_path)
-        result = _convert_to_om(grib, tmp_path, "fc", expected_params={"crr"}, stored_member_types=["fc"])["fc"]
+        # 0..12h accumulation window → endStep 12.
+        result = _convert_to_om(grib, tmp_path, "fc", expected_outputs=_outputs(["fc"], {"crr"}, [12]))["fc"]
         om_path = next(path for p, _, path in result if p == "crr")
         reader = OmFileReader(str(om_path))
         assert reader.get_child_by_name("unit").read_scalar() == "mm"
@@ -765,7 +860,8 @@ class TestConvertEnsembleMember:
                     finally:
                         eccodes.codes_release(msgid)
             paths.append(dst)
-        # Return the last member's path and a matching RemoteFile
+        # Return the last member's path and a matching RemoteFile whose
+        # expected_outputs names the pf slot for this param at step 0.
         bucket_key = "https://example.com/e/*/s/PT000H00M.grib2"
         file = RemoteFile(
             url=f"https://example.com/e/{members[-1]:02d}/s/PT000H00M.grib2",
@@ -774,16 +870,16 @@ class TestConvertEnsembleMember:
             dedup_key=bucket_key,
             member=members[-1],
             n_members=3,
+            expected_params=frozenset({param}),
+            expected_outputs=frozenset({("pf", param, 0)}),
         )
-        source = MagicMock()
-        source.stored_member_types = ["pf"]
-        return paths[-1], file, source
+        return paths[-1], file
 
     def test_builds_om_from_available_members(self, tmp_path):
         from ecmwf_charts.ingester import _convert_ensemble_member
         from omfiles import OmFileReader
-        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)["pf"]
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        result = _convert_ensemble_member(last_grib, file)["pf"]
         assert len(result) > 0
         om_path = next(p for param, _, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
@@ -795,8 +891,8 @@ class TestConvertEnsembleMember:
     def test_partial_set_skips_conversion(self, tmp_path):
         """Only 2 of 3 expected members → no OM written, GRIBs kept."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2])
-        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2])
+        result = _convert_ensemble_member(last_grib, file)
         assert result == {}
         # No OM file written
         assert list(tmp_path.glob("*.om")) == []
@@ -807,8 +903,8 @@ class TestConvertEnsembleMember:
     def test_complete_set_cleans_up_gribs(self, tmp_path):
         """All 3 members present → OM written AND member GRIBs deleted."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        _convert_ensemble_member(last_grib, file)
         for m in [1, 2, 3]:
             assert not (tmp_path / f"pf_2t_000_m{m:02d}.grib2").exists()
 
@@ -818,8 +914,8 @@ class TestConvertEnsembleMember:
         from omfiles import OmFileReader
         # Create members for both 2t and 2d (all 3 members each)
         self._setup_member_gribs(tmp_path, [1, 2, 3], param="2d")
-        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3], param="2t")
-        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)["pf"]
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3], param="2t")
+        result = _convert_ensemble_member(last_grib, file)["pf"]
         om_path = next(p for param, _, p in result if param == "2t")
         reader = OmFileReader(str(om_path))
         data = reader.get_child_by_name("data")
@@ -830,8 +926,8 @@ class TestConvertEnsembleMember:
     def test_om_written_atomically(self, tmp_path):
         """The OM file should exist at the final path, no stale .tmp files."""
         from ecmwf_charts.ingester import _convert_ensemble_member
-        last_grib, file, source = self._setup_member_gribs(tmp_path, [1, 2, 3])
-        result = _convert_ensemble_member(last_grib, file, source, _AIFS_FIXTURE_PARAMS)["pf"]
+        last_grib, file = self._setup_member_gribs(tmp_path, [1, 2, 3])
+        result = _convert_ensemble_member(last_grib, file)["pf"]
         om_path = next(p for _, _, p in result)
         assert om_path.exists()
         # No tmp files left behind
@@ -952,7 +1048,7 @@ class TestIngester:
             call_count += 1
             if call_count == 1:
                 raise httpx.ReadError("peer closed connection")
-            shutil.copy(FIXTURES / "cf_000.grib2", target)
+            shutil.copy(FIXTURES / "cf_024.grib2", target)  # step matches make_job
 
         source = MagicMock()
         source.params = ["2t", "2d"]
@@ -1021,7 +1117,7 @@ class TestIngester:
                 raise httpx.HTTPStatusError(
                     "404", request=httpx.Request("GET", "http://x"), response=httpx.Response(404),
                 )
-            shutil.copy(FIXTURES / "cf_000.grib2", target)
+            shutil.copy(FIXTURES / "cf_024.grib2", target)  # step matches make_job
 
         source = MagicMock()
         source.params = ["2t", "2d"]
@@ -1179,12 +1275,12 @@ class TestIngester:
         assert store.get_forecasts(analysis_run, "2t") == []
 
     def test_analysis_steps_filters_per_message_step(self, store, ingester):
-        """A multi-step downloaded file may contain messages at steps that
-        should and shouldn't land in the analysis dir. The decision is made
-        per-message-step against ``job.analysis_steps``: a step in the set
-        copies the OM to the analysis dir, a step outside it doesn't. This
-        is the only place analysis decisions are made — there is no
-        per-file ``analysis`` flag anymore."""
+        """A multi-step downloaded file may contain steps that should and
+        shouldn't land in the analysis dir. The decision is per (param,
+        step) against the file's ``"an"`` expected_outputs slots: a step
+        with an "an" slot is copied into the analysis dir, one without
+        isn't. Here the file declares forecast slots for steps 0/6/12 but
+        "an" slots only for 0 and 6."""
         run = make_run(store)
 
         def deliver_multistep(file, target):
@@ -1195,12 +1291,15 @@ class TestIngester:
         source.stored_member_types = ["cf"]
         source.download.side_effect = deliver_multistep
 
-        ingester.submit(DownloadJob(
-            run=run,
-            file=make_file(member_type="cf"),
-            source=source,
-            analysis_steps=frozenset({0, 6}),  # excludes step 12
-        ))
+        url = "http://fake/cf_multistep.grib2"
+        eo = (_outputs(["cf"], _AIFS_FIXTURE_PARAMS, [0, 6, 12])
+              | _outputs(["an"], _AIFS_FIXTURE_PARAMS, [0, 6]))  # step 12 excluded
+        file = RemoteFile(
+            url=url, relative_path="cf_multistep_000H012H.grib2",
+            member_type="cf", dedup_key=url,
+            expected_params=_AIFS_FIXTURE_PARAMS, expected_outputs=eo,
+        )
+        ingester.submit(DownloadJob(run=run, file=file, source=source))
         _drain(ingester)
 
         # All three steps register as forecasts.

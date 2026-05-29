@@ -15,7 +15,7 @@ import httpx
 
 from ecmwf_charts.dwd.events import DWDEventSource
 from ecmwf_charts.dwd.sources import DWDSource, DWDV1Source
-from ecmwf_charts.products import Office
+from ecmwf_charts.products import Office, augment_with_analysis
 from ecmwf_charts.store import Store
 
 log = logging.getLogger(__name__)
@@ -51,6 +51,11 @@ class DWDProduct:
         if isinstance(self.steps, dict):
             return self.steps[init_time.hour]
         return self.steps
+
+    def files_for_run(self, init_time: datetime, steps: list[int]):
+        return augment_with_analysis(
+            self.source.files_for_run(init_time, steps), self.analysis_steps,
+        )
 
 
 class _DWDOffice(Office):
@@ -109,10 +114,13 @@ class _DWDOffice(Office):
                     continue
                 if store.is_source_registered(match.file.dedup_key):
                     break  # already ingested earlier; don't submit
+                # path_to_remote_file builds the file with forecast slots
+                # only; add the product's analysis slots so the ingester
+                # copies the analysis-eligible steps into the analysis dir.
+                (file,) = augment_with_analysis([match.file], product.analysis_steps)
                 run = store.create_run(product.model, match.init_time)
                 ingester.submit(DownloadJob(
-                    run=run, file=match.file, source=product.source,
-                    analysis_steps=frozenset(product.analysis_steps),
+                    run=run, file=file, source=product.source,
                 ))
                 break
 

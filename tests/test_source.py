@@ -1169,6 +1169,33 @@ class TestCMCEnsSourcePathToRemoteFile:
             assert match.init_time == init
             assert match.file == original
 
+    def test_files_for_run_populates_expected_outputs(self, mock_office):
+        """files_for_run populates expected_outputs with the forecast
+        slots this file will produce: stored_member_types × expected_params
+        × {step}. The ingester uses this to preallocate TargetFiles."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        init = datetime(2026, 5, 21, 0)
+        files = source.files_for_run(init, [3])
+        # GEPS stored_member_types = ["cf","pf"], one param per file, step=3
+        for f in files:
+            (param,) = f.expected_params
+            assert ("cf", param, 3) in f.expected_outputs
+            assert ("pf", param, 3) in f.expected_outputs
+            assert len(f.expected_outputs) == 2  # cf+pf, one param, one step
+
+    def test_path_to_remote_file_populates_expected_outputs(self, mock_office):
+        """path_to_remote_file must populate expected_outputs with the
+        same slots as files_for_run so the round-trip equality holds."""
+        source = _make_geps_source(mock_office(), self._GEM_PARAMS)
+        path = (
+            "20260521/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+            "CMC_geps-raw_TMP_TGL_2m_latlon0p5x0p5_2026052100_P003_allmbrs.grib2"
+        )
+        match = source.path_to_remote_file(path)
+        assert match is not None
+        assert ("cf", "2t", 3) in match.file.expected_outputs
+        assert ("pf", "2t", 3) in match.file.expected_outputs
+
     def test_stored_member_types_splits_ef_into_cf_and_pf(self, mock_office):
         """The ingester splits each GEPS file into two storage buckets:
         member 0 (the unperturbed control) lands as cf, members 1..N

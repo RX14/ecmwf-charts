@@ -57,6 +57,9 @@ class RecordingSource:
                     member_type=mt,
                     dedup_key=url,
                     expected_params=expected,
+                    expected_outputs=frozenset(
+                        (mt, p, step) for p in self.params
+                    ),
                 ))
         return files
 
@@ -428,11 +431,11 @@ async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office
 
 
 @pytest.mark.asyncio
-async def test_dwd_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_office):
-    """DWD's reactive dispatcher constructs DownloadJobs with the
-    product's ``analysis_steps`` so the worker can decide per-message
-    whether to copy the OM to the analysis dir. Mirrors the scheduler-side
-    contract from ``test_chase_sets_analysis_steps_on_download_job``.
+async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock_office):
+    """DWD's reactive dispatcher augments the matched file's expected_outputs
+    with ("an", param, step) slots for analysis-eligible steps, so the
+    worker copies those OMs into the analysis dir. Mirrors the scheduler-side
+    contract from ``test_chase_carries_analysis_slots_on_submitted_files``.
     """
     from types import SimpleNamespace
     from ecmwf_charts.dwd.events import LogEvent
@@ -465,7 +468,8 @@ async def test_dwd_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_o
     await test_office._dispatch_events(event_source, fake_ingester, store)
 
     assert len(submitted) == 1
-    assert submitted[0].analysis_steps == frozenset({0, 1, 2})
+    # Step 0 is in analysis_steps → the file gains an "an" slot.
+    assert ("an", "2t", 0) in submitted[0].file.expected_outputs
 
     store.close()
 
@@ -694,8 +698,8 @@ async def test_meteofrance_arome_source_saves_analysis_end_to_end(tmp_path, mock
 @pytest.mark.asyncio
 async def test_meteofrance_arpege_source_saves_analysis_end_to_end(tmp_path, mock_office):
     """MeteoFranceArpegeSource -- multi-step bundle. Analysis decision is
-    per-message-step against ``job.analysis_steps``: a single download yields
-    multiple analysis valid_times."""
+    per (param, step) against the file's ``"an"`` expected_outputs slots:
+    a single download yields multiple analysis valid_times."""
     from ecmwf_charts.meteofrance import MeteoFranceArpegeSource
 
     init_time = datetime(2026, 4, 10, 0)

@@ -19,6 +19,7 @@ import shutil
 import threading
 import time
 from datetime import timedelta
+import dataclasses
 from dataclasses import dataclass
 from typing import Iterator
 from pathlib import Path
@@ -89,6 +90,76 @@ class Field:
     grid_id: str
     display_unit: str
     scale_factor: float
+
+
+@dataclass
+class TargetFile:
+    """One output OM file being assembled from a stream of Fields.
+
+    Keyed by (target_mt, param, step) — the identity of the OM file
+    on disk. ``members`` accumulates per-member arrays as Fields arrive;
+    the writer stacks them into the final 3-D layout.
+    """
+    param: str
+    step: int
+    target_mt: str
+    grid_id: str
+    display_unit: str
+    scale_factor: float
+    members: dict[int, np.ndarray] = dataclasses.field(default_factory=dict)
+
+
+def route_fields(
+    fields,
+    member_type: str,
+    expected_outputs: frozenset[tuple[str, str, int]],
+) -> dict[tuple[str, str, int], TargetFile]:
+    """Route an iterable of Fields into preallocated TargetFiles.
+
+    One empty TargetFile is preallocated per slot in ``expected_outputs``;
+    each Field is placed into its (target_mt, param, step) slot via the
+    ef split rule (member 0 → cf, others → pf). A Field whose slot isn't
+    in ``expected_outputs`` is dropped silently -- that's a deliberate
+    member-type drop, e.g. IFS ef where the control (member 0) routes to
+    a cf slot we don't keep because oper provides the control. Genuinely
+    unexpected params can't arrive here: ``read_grib_fields`` already
+    filters to ``expected_params`` upstream.
+
+    A slot that receives no Fields is warned at the end -- that surfaces
+    real missing data (a GEPS file missing its control, a package short
+    of a param).
+    """
+    result: dict[tuple[str, str, int], TargetFile] = {
+        (mt, param, step): TargetFile(
+            param=param, step=step, target_mt=mt,
+            grid_id="", display_unit="", scale_factor=0.0,
+        )
+        for mt, param, step in expected_outputs
+    }
+
+    for field in fields:
+        target_mt = member_type
+        if member_type == "ef":
+            target_mt = "cf" if field.member == 0 else "pf"
+
+        tf = result.get((target_mt, field.param, field.step))
+        if tf is None:
+            continue  # deliberate member-type drop
+
+        if not tf.members:
+            tf.grid_id = field.grid_id
+            tf.display_unit = field.display_unit
+            tf.scale_factor = field.scale_factor
+        tf.members[field.member] = field.vals
+
+    for (mt, param, step), tf in result.items():
+        if not tf.members:
+            log.warning(
+                "Missing data for expected output (%s, %s, step=%d)",
+                mt, param, step,
+            )
+
+    return result
 
 
 def _grib_param(msgid) -> tuple[str, str] | None:
@@ -186,98 +257,84 @@ def read_grib_fields(
                 eccodes.codes_release(msgid)
 
 
+def _write_om(tf: "TargetFile", out_dir: Path) -> Path:
+    """Stack a TargetFile's per-member arrays into the OM layout and write
+    it atomically. Regular grids land as [nj, ni, n_members]; unstructured
+    grids as [n_cells, n_members]. Returns the written path."""
+    sorted_members = sorted(tf.members)
+    n_members = len(sorted_members)
+
+    if tf.grid_id in GRID_REGISTRY:
+        grid = GRID_REGISTRY[tf.grid_id]
+        arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
+        for i, m in enumerate(sorted_members):
+            arr[:, :, i] = tf.members[m].reshape(grid.nj, grid.ni)
+        chunks = [8, 8, n_members]
+    else:
+        n_grid = next(iter(tf.members.values())).shape[0]
+        arr = np.full((n_grid, n_members), np.nan, dtype=np.float32)
+        for i, m in enumerate(sorted_members):
+            arr[:, i] = tf.members[m]
+        chunks = [min(128, n_grid), n_members]
+
+    om_path = out_dir / f"{tf.param}_{tf.step:03d}_{tf.target_mt}.om"
+    om_tmp = om_path.with_suffix(f".{threading.get_ident()}.tmp")
+    writer = OmFileWriter(str(om_tmp))
+    data_var = writer.write_array(
+        arr, chunks=chunks,
+        scale_factor=tf.scale_factor, add_offset=0.0,
+        compression="pfor_delta_2d",
+        name="data",
+    )
+    grid_var = writer.write_scalar(tf.grid_id, name="grid")
+    unit_var = writer.write_scalar(tf.display_unit, name="unit")
+    root = writer.write_group("root", children=[data_var, grid_var, unit_var])
+    writer.close(root)
+    om_tmp.rename(om_path)
+    return om_path
+
+
 def _convert_to_om(
     grib_path: Path, out_dir: Path, member_type: str,
-    expected_params: set[str],
     *,
-    stored_member_types: list[str],
+    expected_outputs: frozenset[tuple[str, str, int]],
 ) -> dict[str, list[tuple[str, int, Path]]]:
-    """Read a GRIB file, convert each (param, step) to an OM file in display units.
+    """Read a GRIB file and write one OM per forecast slot in display units.
 
-    Returns ``{target_mt: [(param, step, om_path), ...]}``. ef inputs split
-    per-member into ``cf`` (member 0) and ``pf`` (others); other inputs land
-    in a single bucket keyed by ``member_type``. Buckets whose target_mt
-    isn't in ``stored_member_types`` are dropped before OM write -- IFS
-    passes ``["pf"]`` to strip its throwaway control, GEPS passes
-    ``["cf", "pf"]`` to keep both.
+    Returns ``{target_mt: [(param, step, om_path), ...]}``. The pipeline is
+    read → route → write: ``read_grib_fields`` yields one Field per message
+    (filtered to the params named in ``expected_outputs``), ``route_fields``
+    places each into its preallocated (target_mt, param, step) slot, and each
+    non-empty slot is written to disk.
+
+    Only the forecast slots of ``expected_outputs`` drive conversion; the
+    ``"an"`` slots are a copy-time concern handled by the caller (the same
+    field's OM is copied into the analysis dir), so they're filtered out
+    before routing.
 
     Step is read from each message rather than taken as an argument: a
-    multi-step package emits one OM per (param, step) bucket; a single-step
+    multi-step package emits one OM per (param, step) slot; a single-step
     file collapses naturally to one OM per param.
-
-    GRIB messages whose shortName isn't in expected_params are skipped — this
-    defends against bulk GRIB files (Météo-France packages, ECMWF full-file
-    downloads) that bundle many params we don't want and may use units we
-    don't have conversions for.
     """
-    stored_set = set(stored_member_types)
-
-    # {(param, step, target_mt): (scale_factor, display_unit, {member: vals})}
-    bucket_members: dict[
-        tuple[str, int, str],
-        tuple[float, str, dict[int, np.ndarray]],
-    ] = {}
-
-    grid_id: str | None = None
-    for field in read_grib_fields(grib_path, member_type, expected_params):
-        target_mt = member_type
-        if member_type == "ef":
-            target_mt = "cf" if field.member == 0 else "pf"
-        if target_mt not in stored_set:
-            continue
-
-        if grid_id is None:
-            grid_id = field.grid_id
-        key = (field.param, field.step, target_mt)
-        if key not in bucket_members:
-            bucket_members[key] = (field.scale_factor, field.display_unit, {})
-        bucket_members[key][2][field.member] = field.vals
+    forecast_slots = frozenset(s for s in expected_outputs if s[0] != "an")
+    expected_params = {param for _, param, _ in forecast_slots}
+    target_files = route_fields(
+        read_grib_fields(grib_path, member_type, expected_params),
+        member_type,
+        forecast_slots,
+    )
 
     result: dict[str, list[tuple[str, int, Path]]] = {}
-    for (param, step, target_mt), (sf, display_unit, members) in bucket_members.items():
-        sorted_keys = sorted(members.keys())
-        n_members = len(sorted_keys)
-        n_grid = next(iter(members.values())).shape[0]
-
-        if grid_id in GRID_REGISTRY:
-            grid = GRID_REGISTRY[grid_id]
-            arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
-            for i, m in enumerate(sorted_keys):
-                arr[:, :, i] = members[m].reshape(grid.nj, grid.ni)
-            chunks = [8, 8, n_members]
-        else:
-            # Unstructured grid → 2D [n_cells, n_members]
-            arr = np.full((n_grid, n_members), np.nan, dtype=np.float32)
-            for i, m in enumerate(sorted_keys):
-                arr[:, i] = members[m]
-            chunks = [min(128, n_grid), n_members]
-
-        om_path = out_dir / f"{param}_{step:03d}_{target_mt}.om"
-        om_tmp = om_path.with_suffix(f".{threading.get_ident()}.tmp")
-        writer = OmFileWriter(str(om_tmp))
-        data_var = writer.write_array(
-            arr, chunks=chunks,
-            scale_factor=sf, add_offset=0.0,
-            compression="pfor_delta_2d",
-            name="data",
-        )
-        grid_var = writer.write_scalar(grid_id, name="grid")
-        unit_var = writer.write_scalar(display_unit, name="unit")
-        root = writer.write_group("root", children=[data_var, grid_var, unit_var])
-        writer.close(root)
-        om_tmp.rename(om_path)
-        result.setdefault(target_mt, []).append((param, step, om_path))
-
-    if set(result) != stored_set:
-        log.warning(
-            "Member-type mismatch in %s: expected %s, got %s",
-            grib_path.name, sorted(stored_set), sorted(result),
-        )
+    for tf in target_files.values():
+        if not tf.members:
+            continue  # route_fields already warned the slot is empty
+        om_path = _write_om(tf, out_dir)
+        result.setdefault(tf.target_mt, []).append((tf.param, tf.step, om_path))
     return result
 
 
 def _convert_ensemble_member(
-    member_grib: Path, file: RemoteFile, source, expected_params: set[str],
+    member_grib: Path, file: RemoteFile,
 ) -> dict[str, list[tuple[str, int, Path]]]:
     """After downloading one ensemble member GRIB, check if all members
     for this (step, member_type, param) are present. If so, concatenate
@@ -302,8 +359,8 @@ def _convert_ensemble_member(
                 f.write(mg.read_bytes())
 
         out = _convert_to_om(
-            concat_tmp, run_dir, file.member_type, expected_params,
-            stored_member_types=source.stored_member_types,
+            concat_tmp, run_dir, file.member_type,
+            expected_outputs=file.expected_outputs,
         )
     finally:
         concat_tmp.unlink(missing_ok=True)
@@ -352,12 +409,6 @@ class DownloadJob:
     run: Run
     file: RemoteFile
     source: object  # duck-typed: has .download(file, target) using its own .http
-    # Steps whose converted OMs the ingester should also copy into the
-    # analysis dir (and register under the model's analysis run). Per-job
-    # rather than per-file because the policy is per-product/run, not
-    # per-file -- a multi-step package can contain both analysis-eligible
-    # and not-eligible steps, decided per-message-step at conversion.
-    analysis_steps: frozenset[int] = frozenset()
 
 
 class Ingester:
@@ -431,22 +482,17 @@ class Ingester:
                             job.run.model, attempt, self.MAX_RETRIES, job.file.relative_path, delay, e)
                 time.sleep(delay)
 
-        # Every RemoteFile from a real Source.files_for_run declares the params
-        # that specific file is expected to contain — bulk grib files (ECMWF, MF)
-        # declare the source's full set, per-param sources (DWD) declare just
-        # their one param. The conversion filter and the mismatch warning both
-        # use this per-file declaration.
+        # The per-file expected_params (bulk files declare the source's full
+        # set, per-param sources just their one) feeds the mismatch warning
+        # below; the conversion itself routes off expected_outputs.
         expected_params = set(job.file.expected_params)
         if job.file.n_members:
             # Ensemble member — accumulate with siblings and reconvert
-            mt_to_files = _convert_ensemble_member(
-                target, job.file, job.source, expected_params,
-            )
+            mt_to_files = _convert_ensemble_member(target, job.file)
         else:
             mt_to_files = _convert_to_om(
                 target, target.parent, job.file.member_type,
-                expected_params,
-                stored_member_types=job.source.stored_member_types,
+                expected_outputs=job.file.expected_outputs,
             )
             target.unlink()
 
@@ -460,15 +506,22 @@ class Ingester:
                         job.run.model, job.file.relative_path,
                         sorted(expected_params), sorted(got_params))
 
+        # (param, step) pairs to also copy into the analysis dir, read off
+        # the file's manifest -- the "an" slots the product layer added.
+        analysis_pairs = {
+            (param, step) for mt, param, step in job.file.expected_outputs
+            if mt == "an"
+        }
+
         analysis_run = None
         analysis_dir: Path | None = None
         total_analysis = 0
         total_files = 0
 
         # Group by step so a multi-step file produces one register_forecasts
-        # call per (step, member_type) bucket. Per-step grouping is structural
-        # -- the OM filename + valid_time are step-dependent, and analysis-dir
-        # routing is decided per-step against job.analysis_steps.
+        # call per (step, member_type) bucket. The OM filename + valid_time
+        # are step-dependent, and analysis-dir routing is decided per
+        # (param, step) against the file's "an" slots.
         for actual_mt, param_files in mt_to_files.items():
             mt = MemberType(actual_mt)
             total_files += len(param_files)
@@ -482,14 +535,15 @@ class Ingester:
 
                 # Copy to analysis dir before any DB registration (crash safety)
                 analysis_step_files: list[tuple[str, Path]] = []
-                if step in job.analysis_steps:
+                for param, om_path in step_files:
+                    if (param, step) not in analysis_pairs:
+                        continue
                     if analysis_dir is None:
                         analysis_dir = self.store.data_dir / job.run.model / "analysis"
                         analysis_dir.mkdir(parents=True, exist_ok=True)
-                    for param, om_path in step_files:
-                        analysis_path = analysis_dir / f"{valid_time}_{param}.om"
-                        shutil.copyfile(om_path, analysis_path)
-                        analysis_step_files.append((param, analysis_path))
+                    analysis_path = analysis_dir / f"{valid_time}_{param}.om"
+                    shutil.copyfile(om_path, analysis_path)
+                    analysis_step_files.append((param, analysis_path))
 
                 self.store.register_forecasts(
                     job.run, valid_time, mt, job.file.dedup_key, step_files,

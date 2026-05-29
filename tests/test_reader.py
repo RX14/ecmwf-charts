@@ -152,8 +152,8 @@ class TestReaderUnstructuredDispatch:
         om_dir = tmp_path / "om"
         om_dir.mkdir()
         param_step_files = _convert_to_om(
-            grib, om_dir, "fc", expected_params={"2t"},
-            stored_member_types=["fc"],
+            grib, om_dir, "fc",
+            expected_outputs=frozenset({("fc", "2t", 0)}),
         )["fc"]
         # The fixture has only step 0 — flatten (param, step, path) to (param, path).
         param_files = [(p, path) for p, _, path in param_step_files]

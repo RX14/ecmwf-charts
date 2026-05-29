@@ -38,7 +38,7 @@ RetryQuota.acquire = lambda self, capacity_amount: True
 
 from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
-from ecmwf_charts.source import RemoteFile, _fetch_plain
+from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
 
 log = logging.getLogger(__name__)
 
@@ -382,12 +382,14 @@ class ECMWFSource:
         for step in steps:
             for mt in self.member_types:
                 ref = _GribRef(self.model, stream, init_time, step, mt)
+                stored_mt = "pf" if mt == "ef" else mt
                 files.append(RemoteFile(
                     url=ref.url,
                     relative_path=f"{mt}_{step:03d}.grib2",
                     member_type=mt,
                     dedup_key=ref.url,
                     expected_params=expected,
+                    expected_outputs=forecast_outputs([stored_mt], expected, step),
                 ))
         return files
 

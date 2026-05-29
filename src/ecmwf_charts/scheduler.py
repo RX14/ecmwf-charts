@@ -83,7 +83,7 @@ class Scheduler:
             return
 
         steps = self.config.steps_for(init_time)
-        files = self.config.source.files_for_run(init_time, steps)
+        files = self.config.files_for_run(init_time, steps)
         if not files:
             return
 
@@ -188,7 +188,6 @@ class Scheduler:
                               self.config.name, file.relative_path)
                     self.ingester.submit(DownloadJob(
                         run=run, file=file, source=self.config.source,
-                        analysis_steps=frozenset(self.config.analysis_steps),
                     ))
                     submitted = True
                     break
@@ -233,7 +232,6 @@ class Scheduler:
                              self.config.name, file.relative_path)
                     self.ingester.submit(DownloadJob(
                         run=run, file=file, source=self.config.source,
-                        analysis_steps=frozenset(self.config.analysis_steps),
                     ))
                 else:
                     still_missing.append(file)

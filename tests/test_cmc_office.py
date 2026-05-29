@@ -158,10 +158,12 @@ async def test_dispatch_skips_already_registered_urls(tmp_path, mock_office):
 
 
 @pytest.mark.asyncio
-async def test_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_office):
-    """The product's ``analysis_steps`` flows into the DownloadJob so the
-    worker can decide per-message whether to copy the OM to the analysis
-    dir. Same contract DWD's dispatcher honours."""
+async def test_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock_office):
+    """The product's ``analysis_steps`` flows onto the submitted file's
+    expected_outputs as ("an", param, step) slots, so the worker copies
+    the analysis-eligible OMs into the analysis dir. The dispatch augments
+    the file matched by path_to_remote_file (which carries forecast slots
+    only). Same contract DWD's dispatcher honours."""
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
     source = _make_source(mock_office(), _GEM_PARAMS)
     office = _CMCOffice()
@@ -184,7 +186,8 @@ async def test_dispatch_sets_analysis_steps_on_download_job(tmp_path, mock_offic
     await office._dispatch_events(event_source, fake_ingester, store)
 
     assert len(submitted) == 1
-    assert submitted[0].analysis_steps == frozenset({0, 3})
+    # Step 0 is in analysis_steps → the 2t file gains an "an" slot.
+    assert ("an", "2t", 0) in submitted[0].file.expected_outputs
     store.close()
 
 
