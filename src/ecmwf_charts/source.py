@@ -126,32 +126,37 @@ def _fetch_plain(
         raise
 
 
-def _s3_get(client, bucket: str, log_label: str, **get_object_kwargs):
-    """Wrap ``client.get_object`` with the standard fallback handling: a
-    NoSuchKey is logged silently (the publication race -- a file HEAD-detected
-    but not yet replicated), every other ClientError as a warning, and either
-    returns None. Callers treat None as "S3 didn't serve it" and decide
-    whether to fall back to an HTTP origin or raise."""
+def _s3_get(client, bucket: str, log_label: str | None = None, **get_object_kwargs):
+    """Wrap ``client.get_object`` and return None on any ClientError so the
+    caller can decide to fall back to an HTTP origin or raise. Logging is
+    opt-in via ``log_label`` (like ``_fetch_plain``): with a label, non-
+    NoSuchKey errors warn (NoSuchKey stays quiet -- it's the publication
+    race); without one, the helper is silent and the caller owns error
+    reporting."""
     try:
         return client.get_object(Bucket=bucket, **get_object_kwargs)
     except ClientError as e:
-        if e.response["Error"]["Code"] != "NoSuchKey":
+        if log_label and e.response["Error"]["Code"] != "NoSuchKey":
             log.warning("%s S3 %s", log_label, e.response["Error"]["Code"])
         return None
 
 
 def _s3_full_file(
-    client, bucket: str, key: str, target: Path, log_label: str,
+    client, bucket: str, key: str, target: Path, log_label: str | None = None,
 ) -> bool:
     """Stream a whole S3 object to ``target`` (atomic via .tmp + rename).
     Returns False on any S3 ClientError so the caller can fall back to an
-    HTTP origin (ECMWF) or raise (Met Office, which has no origin)."""
+    HTTP origin (ECMWF) or raise (Met Office, which has no origin). Logging
+    is opt-in via ``log_label``: ECMWF passes one to log per-file size; Met
+    Office leaves it None (the ingester already logs each ingest, and a
+    thousand files a run would otherwise flood the journal)."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
         resp = _s3_get(client, bucket, log_label, Key=key)
         if resp is None:
             return False
-        log.info("%s (%.1f MiB)", log_label, resp["ContentLength"] / (1 << 20))
+        if log_label:
+            log.info("%s (%.1f MiB)", log_label, resp["ContentLength"] / (1 << 20))
         with open(tmp, "wb") as f:
             for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
                 f.write(chunk)

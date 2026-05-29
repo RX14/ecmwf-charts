@@ -160,10 +160,11 @@ class MetOfficeSource:
     def download(self, file: RemoteFile, target: Path) -> None:
         """Stream the S3 object whole. The key is the URL path after the
         bucket host. No HTTP-origin fallback (the bucket is the only source),
-        so a miss raises and the ingester retries."""
+        so a miss raises and the ingester retries -- the ingester logs the
+        failure with the file context, so we pass no log_label (no per-file
+        size spam across a thousand-file run)."""
         key = file.url.split(".amazonaws.com/", 1)[1]
-        label = f"[{self._office.name}] S3 {file.relative_path}"
-        if not _s3_full_file(_s3, self._bucket, key, target, label):
+        if not _s3_full_file(_s3, self._bucket, key, target):
             raise FileNotFoundError(f"S3 object missing: {key}")
 
 
