@@ -25,7 +25,6 @@ import boto3
 import httpx
 from botocore import UNSIGNED
 from botocore.config import Config
-from botocore.exceptions import ClientError
 from botocore.retries.quota import RetryQuota
 
 # Defang botocore's client-wide retry quota. The default 500-token
@@ -38,7 +37,9 @@ RetryQuota.acquire = lambda self, capacity_amount: True
 
 from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
-from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
+from ecmwf_charts.source import (
+    RemoteFile, forecast_outputs, _fetch_plain, _s3_get, _s3_full_file,
+)
 
 log = logging.getLogger(__name__)
 
@@ -66,46 +67,13 @@ _s3 = boto3.client(
 )
 
 
-def _s3_get(log_label: str, **get_object_kwargs):
-    """Wrap ``_s3.get_object`` with the standard fallback handling:
-    any ClientError is logged (NoSuchKey silently, the publication
-    race; everything else as warning) and returns None. Callers treat
-    None as "S3 didn't work, fall back to the ECMWF HTTP origin"."""
-    try:
-        return _s3.get_object(Bucket=S3_BUCKET, **get_object_kwargs)
-    except ClientError as e:
-        if e.response["Error"]["Code"] != "NoSuchKey":
-            log.warning("%s S3 %s, falling back to ECMWF",
-                        log_label, e.response["Error"]["Code"])
-        return None
-
-
-def _s3_full_file(key: str, target: Path, log_label: str) -> bool:
-    """Stream the whole object to target. Returns False on any S3
-    ClientError so the caller falls back to httpx."""
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    try:
-        resp = _s3_get(log_label, Key=key)
-        if resp is None:
-            return False
-        log.info("%s (%.1f MiB)", log_label, resp["ContentLength"] / (1 << 20))
-        with open(tmp, "wb") as f:
-            for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
-                f.write(chunk)
-        tmp.replace(target)
-        return True
-    except Exception:
-        tmp.unlink(missing_ok=True)
-        raise
-
-
 def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> bool:
     """Fetch the .index, select param ranges, parallel single-range GETs,
     concat to target (GRIB messages are self-contained — order is irrelevant).
     Returns False on any S3 ClientError (caller falls back to httpx)."""
     tmp = target.with_suffix(target.suffix + ".tmp")
     try:
-        idx = _s3_get(log_label, Key=key.replace(".grib2", ".index"))
+        idx = _s3_get(_s3, S3_BUCKET, log_label, Key=key.replace(".grib2", ".index"))
         if idx is None:
             return False
         ranges = _compress_parts(_parse_index_lines(idx["Body"].read().decode(), params))
@@ -116,7 +84,7 @@ def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> 
             """Returns the range bytes, or None if S3 refused the range
             (caller abandons the S3 path mid-fetch and falls back)."""
             off, length = part
-            r = _s3_get(log_label, Key=key,
+            r = _s3_get(_s3, S3_BUCKET, log_label, Key=key,
                         Range=f"bytes={off}-{off + length - 1}")
             if r is None:
                 return None
@@ -420,7 +388,7 @@ class ECMWFSource:
             )
         else:
             success = _s3_full_file(
-                key, target, log_label=f"{prefix} S3 full {filename}",
+                _s3, S3_BUCKET, key, target, log_label=f"{prefix} S3 full {filename}",
             )
         if success:
             return

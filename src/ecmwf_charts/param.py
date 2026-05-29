@@ -48,6 +48,7 @@ _FLAT_PARAMS = {
     "10u":       ("heightAboveGround", 10, "m/s"),
     "10v":       ("heightAboveGround", 10, "m/s"),
     "10si":      ("heightAboveGround", 10, "m/s"),
+    "10wdir":    ("heightAboveGround", 10, "degrees"),
     "max_10efg": ("heightAboveGround", 10, "m/s"),
     "max_10nfg": ("heightAboveGround", 10, "m/s"),
     "sp":        ("surface",            0, "hPa"),
@@ -67,6 +68,31 @@ _FLAT_PARAMS = {
     "tcw":       ("entireAtmosphere",   0, "mm"),
     "cape":      ("entireAtmosphere",   0, "J/kg"),
 }
+
+# Met Office NetCDF (CF ``standard_name``, ``height`` coordinate in metres)
+# -> WMO short. CF standard names are coarser than GRIB shortNames
+# (``air_temperature`` is screen temperature *or* pressure-level
+# temperature), so the height coordinate disambiguates: 1.5 m = screen,
+# 10 m = 10-metre diagnostics. ``None`` keys the column quantities with no
+# height coordinate (total cloud, precipitation accumulation). The short
+# then resolves through ``_FLAT_PARAMS`` for canonical leveltype/level/unit,
+# exactly as a flat WMO ID from GRIB does.
+#
+# Pressure-level files are intentionally absent: their data var has no
+# height coordinate, so (``air_temperature``, None) misses the table and
+# ``from_netcdf`` raises -- the reader skips the file. That's how Met
+# Office PL self-skips without a dedicated guard (the all-levels PL files
+# are hundreds of MB; we don't ingest them). Adding PL later is a new
+# branch keyed on the ``pressure`` coordinate, not an entry here.
+_NETCDF_CF_TO_SHORT: dict[tuple[str, float | None], str] = {
+    ("air_temperature", 1.5):                        "2t",
+    ("dew_point_temperature", 1.5):                  "2d",
+    ("wind_speed", 10.0):                            "10si",
+    ("wind_from_direction", 10.0):                   "10wdir",
+    ("cloud_area_fraction", None):                   "tcc",
+    ("lwe_thickness_of_precipitation_amount", None): "tp",
+}
+
 
 # Provider-specific GRIB shortNames mapped to canonical WMO names.
 # eccodes reports DWD's CLCT as-is rather than translating to tcc; the
@@ -102,6 +128,7 @@ def resolve_unknown_triplet(
     return _WMO_TRIPLET_TO_SHORT.get((discipline, category, parameter))
 
 _LEVELPART_RE = re.compile(r"^(\d+)([a-zA-Z]+)$")
+_PERIOD_RE = re.compile(r"^(\d+)h$")
 
 
 @dataclass(frozen=True)
@@ -110,15 +137,21 @@ class Param:
     leveltype: str           # canonical GRIB typeOfLevel
     level: int               # canonical level value
     display_unit: str        # our display unit (°C, mm, m/s, %, hPa, J/kg, m)
+    period: int | None = None  # accumulation/statistic window in hours; None = non-windowed
 
     @property
     def code(self) -> str:
         """Canonical string identifier. Flat WMO IDs return ``wmo_short``
-        unchanged (``2t``, ``tcwv``); pressure-level params build the
-        ``{wmo_short}@{level}hPa`` form."""
+        unchanged (``2t``, ``tcwv``); a pressure level appends
+        ``@{level}hPa``; a period window appends ``~{N}h`` last
+        (``tp~1h``, ``t@850hPa~3h``). Period trails so ``~`` is always
+        the final qualifier."""
+        s = self.wmo_short
         if self.leveltype == "isobaricInhPa":
-            return f"{self.wmo_short}@{self.level}hPa"
-        return self.wmo_short
+            s += f"@{self.level}hPa"
+        if self.period is not None:
+            s += f"~{self.period}h"
+        return s
 
     @classmethod
     def from_grib(cls, short: str, leveltype: str, level: int) -> "Param":
@@ -141,12 +174,48 @@ class Param:
         )
 
     @classmethod
+    def from_netcdf(
+        cls, standard_name: str, *,
+        height: float | None = None, period: int | None = None,
+    ) -> "Param":
+        """Construct from a Met Office NetCDF variable's CF metadata: its
+        ``standard_name``, the value of its ``height`` coordinate (metres,
+        or None for column quantities), and -- for accumulations -- the
+        window in hours. The (standard_name, height) pair resolves to a
+        flat WMO short via ``_NETCDF_CF_TO_SHORT``; the short then carries
+        the canonical leveltype/level/unit from ``_FLAT_PARAMS``. ``period``
+        attaches the accumulation window (``tp`` -> ``tp~Nh``). Raises
+        ValueError for any (name, height) we don't ingest -- the reader
+        treats that as "skip this file", which is how pressure-level files
+        (no height coordinate) and unwanted diagnostics fall away."""
+        short = _NETCDF_CF_TO_SHORT.get((standard_name, height))
+        if short is None:
+            raise ValueError(
+                f"unrecognized NetCDF field: standard_name={standard_name!r} "
+                f"height={height!r}"
+            )
+        leveltype, level, unit = _FLAT_PARAMS[short]
+        return cls(wmo_short=short, leveltype=leveltype, level=level,
+                   display_unit=unit, period=period)
+
+    @classmethod
     def from_code(cls, code: str) -> "Param":
         """Parse a canonical string identifier back to a Param. Handles
-        flat WMO IDs (``2t``, ``tcwv``, ...) and pressure-level ``@``-codes
-        (``t@850hPa``, ``r@850hPa``, ...). Raises ValueError on any code
-        that doesn't match a known param — exception type matches
-        ``from_grib`` so callers see one shape for invalid input."""
+        flat WMO IDs (``2t``, ``tcwv``, ...), pressure-level ``@``-codes
+        (``t@850hPa``, ...) and period-qualified ``~``-codes (``tp~1h``,
+        ``t@850hPa~3h``). Raises ValueError on any code that doesn't match
+        a known param — exception type matches ``from_grib`` so callers
+        see one shape for invalid input."""
+        # Period (~Nh) trails any level suffix; peel it off first, then
+        # parse the base as a flat or @-level code and attach the window.
+        period = None
+        if "~" in code:
+            code, periodpart = code.rsplit("~", 1)
+            m = _PERIOD_RE.match(periodpart)
+            if m is None:
+                raise ValueError(f"malformed period suffix: {periodpart!r}")
+            period = int(m.group(1))
+
         if "@" in code:
             short, levelpart = code.split("@", 1)
             if short not in _PRESSURE_PARAMS:
@@ -159,8 +228,10 @@ class Param:
                 leveltype=_UNIT_TO_LEVELTYPE[m.group(2)],
                 level=int(m.group(1)),
                 display_unit=_PRESSURE_PARAMS[short],
+                period=period,
             )
         if code not in _FLAT_PARAMS:
             raise ValueError(f"unknown param code: {code!r}")
         leveltype, level, unit = _FLAT_PARAMS[code]
-        return cls(wmo_short=code, leveltype=leveltype, level=level, display_unit=unit)
+        return cls(wmo_short=code, leveltype=leveltype, level=level,
+                   display_unit=unit, period=period)

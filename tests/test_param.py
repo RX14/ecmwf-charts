@@ -100,6 +100,77 @@ class TestFromGrib:
             Param.from_grib("not_a_param", "isobaricInhPa", 850)
 
 
+class TestFromNetcdf:
+    """``from_netcdf`` constructs a Param from a Met Office NetCDF file's
+    CF metadata: the variable's ``standard_name`` plus the value of its
+    ``height`` coordinate (1.5 m screen, 10 m) and, for accumulations, the
+    window in hours. CF standard names are coarser than GRIB shortNames —
+    ``air_temperature`` is screen *or* pressure-level temperature — so the
+    height coordinate disambiguates, mirroring how ``from_grib`` combines
+    shortName with typeOfLevel + level. The resolved short then resolves
+    through the same flat-param table."""
+
+    def test_screen_temperature_maps_to_2t(self):
+        # air_temperature at the 1.5 m screen height is our 2t.
+        p = Param.from_netcdf("air_temperature", height=1.5)
+        assert p == Param("2t", "heightAboveGround", 2, "°C")
+
+    def test_dewpoint_maps_to_2d(self):
+        p = Param.from_netcdf("dew_point_temperature", height=1.5)
+        assert p.wmo_short == "2d"
+        assert p.display_unit == "°C"
+
+    def test_10m_wind_speed_maps_to_10si(self):
+        p = Param.from_netcdf("wind_speed", height=10.0)
+        assert p.wmo_short == "10si"
+        assert p.display_unit == "m/s"
+
+    def test_10m_wind_direction_maps_to_10wdir(self):
+        p = Param.from_netcdf("wind_from_direction", height=10.0)
+        assert p.wmo_short == "10wdir"
+        assert p.display_unit == "degrees"
+
+    def test_total_cloud_maps_to_tcc(self):
+        # cloud_area_fraction (total cloud) has no height coordinate.
+        p = Param.from_netcdf("cloud_area_fraction")
+        assert p.wmo_short == "tcc"
+
+    def test_typed_cloud_standard_name_is_unrecognised(self):
+        # Low cloud is a distinct standard_name we don't ingest -- it must
+        # not collide with total cloud. Proves disambiguation is by name,
+        # not a substring match.
+        with pytest.raises(ValueError):
+            Param.from_netcdf("low_type_cloud_area_fraction")
+
+    def test_precip_accumulation_window_becomes_period_code(self):
+        # The accumulation window (hours, from forecast_period_bnds) is the
+        # period qualifier: a 1 h window is tp~1h, a 3 h window tp~3h.
+        assert Param.from_netcdf(
+            "lwe_thickness_of_precipitation_amount", period=1,
+        ).code == "tp~1h"
+        assert Param.from_netcdf(
+            "lwe_thickness_of_precipitation_amount", period=3,
+        ).code == "tp~3h"
+
+    def test_pressure_level_temperature_without_height_is_unrecognised(self):
+        # A *_on_pressure_levels temperature file's data var carries no
+        # height coordinate; (air_temperature, None) isn't in the table, so
+        # it raises and the reader skips it. This is how PL files self-skip
+        # without a dedicated guard -- we don't ingest Met Office PL.
+        with pytest.raises(ValueError):
+            Param.from_netcdf("air_temperature")
+
+    def test_screen_temperature_at_wrong_height_is_unrecognised(self):
+        # The (name, height) pair must match exactly: air_temperature at
+        # 10 m is not a thing we map.
+        with pytest.raises(ValueError):
+            Param.from_netcdf("air_temperature", height=10.0)
+
+    def test_unknown_standard_name_raises(self):
+        with pytest.raises(ValueError):
+            Param.from_netcdf("sea_surface_temperature", height=1.5)
+
+
 class TestCode:
     """The ``code`` property is the canonical string identifier — the
     inverse of from_code. Branches on leveltype."""
@@ -112,6 +183,50 @@ class TestCode:
         # All non-pressure-level Params are flat WMO IDs where the
         # shortName already encodes everything; the code is the short.
         assert Param("tcwv", "entireAtmosphere", 0, "mm").code == "tcwv"
+
+
+class TestPeriod:
+    """Period-qualified codes (``tp~1h``, ``tp~3h``, ``tp~6h``): a base
+    param plus an accumulation/statistic window via the ``~`` separator,
+    distinct from the ``@`` level axis. The window is part of the param
+    identity (we store the raw windowed datum, never normalising it away
+    at import), so ``tp~1h`` and ``tp~3h`` are different params."""
+
+    def test_period_parsed_from_suffix(self):
+        p = Param.from_code("tp~1h")
+        assert p.wmo_short == "tp"
+        assert p.period == 1
+        # base metadata still comes from the flat table
+        assert p.leveltype == "surface"
+        assert p.level == 0
+        assert p.display_unit == "mm"
+
+    def test_distinct_windows_are_distinct_params(self):
+        assert Param.from_code("tp~1h") != Param.from_code("tp~3h")
+        assert Param.from_code("tp~6h").period == 6
+
+    def test_non_windowed_param_has_none_period(self):
+        assert Param.from_code("2t").period is None
+        assert Param.from_code("tp").period is None
+
+    def test_code_renders_period_suffix(self):
+        assert Param("tp", "surface", 0, "mm", period=1).code == "tp~1h"
+
+    def test_period_and_level_combine(self):
+        # Both axes on one code: level first, period trailing.
+        p = Param.from_code("t@850hPa~1h")
+        assert p.wmo_short == "t" and p.period == 1 and p.level == 850
+        assert p.code == "t@850hPa~1h"
+
+    def test_malformed_period_raises(self):
+        with pytest.raises(ValueError):
+            Param.from_code("tp~1")    # missing unit
+        with pytest.raises(ValueError):
+            Param.from_code("tp~xh")   # non-numeric
+
+    def test_unknown_base_with_period_raises(self):
+        with pytest.raises(ValueError):
+            Param.from_code("zz~1h")
 
 
 class TestResolveUnknownTriplet:
@@ -151,6 +266,9 @@ class TestRoundTrip:
         "tp",          # flat WMO with surface leveltype
         "t@850hPa",    # pressure level
         "u@250hPa",    # pressure level, different short + level
+        "tp~1h",       # period-qualified accumulation
+        "tp~6h",       # period-qualified, wider window
+        "t@850hPa~3h", # level + period combined
     ])
     def test_from_code_then_code(self, code):
         assert Param.from_code(code).code == code

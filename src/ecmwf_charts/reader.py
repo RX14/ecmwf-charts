@@ -111,6 +111,13 @@ GRID_REGISTRY: dict[str, RegularGrid] = {
     # ensemble queries since both are global and the initial bounds
     # check passes either way.
     "cmc_geps_0.5":           RegularGrid(ni=720, nj=361, lat0=-90.0, lon0=0.0, dlat=-0.5, dlon=0.5),
+    # Met Office UM global deterministic, 10 km. Equirectangular,
+    # cell-centred (lat0/lon0 are the south-west cell centres, not edges),
+    # lon in -180..180. South-first scan → negative dlat.
+    "metoffice_global_10km":  RegularGrid(ni=2560, nj=1920, lat0=-89.953125, lon0=-179.9296875, dlat=-0.09375, dlon=0.140625),
+    # Met Office MOGREPS-G ensemble, 20 km. Same equirectangular
+    # cell-centred layout as the 10 km grid, half the resolution.
+    "metoffice_global_20km":  RegularGrid(ni=1280, nj=960, lat0=-89.90625, lon0=-179.859375, dlat=-0.1875, dlon=0.28125),
 }
 
 # Grid ID for shipped unstructured grids (uuid → model directory name).
@@ -137,6 +144,10 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "arome-france": "meteofrance_eurw1s100",
     "arpege-eurat01": "arpege_eurat01",
     "gem":          "cmc_gem_0.15",
+    # UM-det (10 km) + MOGREPS-G (20 km) share the model; both grids are
+    # global so the 10 km default passes the bounds-check for either, and
+    # each OM's own grid id is read at serve time (the gem pattern).
+    "ukmo-global":  "metoffice_global_10km",
 }
 
 

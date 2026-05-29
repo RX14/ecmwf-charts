@@ -19,6 +19,7 @@ grib/
 
 # Generated test fixtures (rebuilt by conftest.py on first test run)
 tests/fixtures/*.grib2
+tests/fixtures/*.nc
 tests/fixtures/om/
 
 # Prototype outputs

@@ -59,6 +59,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'ARPEGE-EU', apiModels: ['arpege-eurat01'] },
   { label: 'AROME', apiModels: ['arome-france'] },
   { label: 'GEM', apiModels: ['gem'] },
+  { label: 'UKMO', apiModels: ['ukmo-global'] },
 ]
 
 export type PrecipMode = 'rate' | 'accumulated'
@@ -80,6 +81,7 @@ export const MODEL_COLORS: Record<string, string> = {
   'ARPEGE-EU': '#a14d65',   // dusty rose — same family as AROME but muted
   AROME: '#e11d48',
   GEM: '#b91c1c',           // deep red — maple-leaf nod, distinct from the AROME/ARPEGE rose family
+  UKMO: '#c026d3',          // fuchsia — the open gap between RUC violet and the rose-reds
 }
 
 export const PARAMS: ParamConfig[] = [

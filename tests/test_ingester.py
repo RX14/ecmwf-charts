@@ -500,6 +500,191 @@ class TestReadGribFields:
         assert len(fields) == 2  # unknown third message was dropped
 
 
+class TestConvertNetcdfToOm:
+    """``_convert_to_om`` dispatches on the ``.nc`` suffix to the NetCDF
+    reader, then runs the identical route → write pipeline as GRIB. A Met
+    Office ensemble file (all realizations in one .nc) drives the ef →
+    cf/pf split through ``route_fields`` -- no per-member concat path."""
+
+    def test_nc_suffix_dispatches_to_netcdf_reader(self, tmp_path):
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        import numpy as np
+        result = _convert_to_om(
+            FIXTURES / "mo_det_2t.nc", tmp_path, "fc",
+            expected_outputs=_outputs(["fc"], {"2t"}),
+        )["fc"]
+        assert sorted(p for p, _, _ in result) == ["2t"]
+        om_path = next(path for p, _, path in result if p == "2t")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("grid").read_scalar() == "metoffice_global_10km"
+        assert reader.get_child_by_name("unit").read_scalar() == "°C"
+        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        assert val == pytest.approx(10.0, abs=0.1)
+
+    def test_nc_ensemble_splits_to_cf_and_pf(self, tmp_path):
+        """The MOGREPS-G file carries realizations 0,1,2 in one .nc; member 0
+        (control) routes to cf, 1+2 to pf -- the same split as a GRIB ef
+        file, but from a single NetCDF with a realization dimension."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        result = _convert_to_om(
+            FIXTURES / "mo_ens_2t.nc", tmp_path, "ef",
+            expected_outputs=_outputs(["cf", "pf"], {"2t"}, [1]),
+        )
+        assert sorted(result.keys()) == ["cf", "pf"]
+        cf_path = next(path for p, _, path in result["cf"] if p == "2t")
+        pf_path = next(path for p, _, path in result["pf"] if p == "2t")
+        cf_reader = OmFileReader(str(cf_path))
+        assert cf_reader.get_child_by_name("data").shape == (960, 1280, 1)
+        cf_reader.close()
+        pf_reader = OmFileReader(str(pf_path))
+        assert pf_reader.get_child_by_name("data").shape == (960, 1280, 2)
+        pf_reader.close()
+
+
+class TestReadNetcdfFields:
+    """Unit tests for ``read_netcdf_fields``: the Met Office NetCDF reader.
+    Self-describing like ``read_grib_fields`` -- the param identity is
+    derived from the file's CF metadata (the data variable's standard_name
+    + its height coordinate, and forecast_period_bnds for an accumulation
+    window) via ``Param.from_netcdf``, not supplied by the caller. Same
+    signature as the GRIB reader: (path, member_type, expected_params).
+    A Met Office file holds one diagnostic at one step as a single variable
+    over (latitude, longitude) or (realization, latitude, longitude)."""
+
+    def test_deterministic_file_yields_single_field_at_member_zero(self):
+        """A file with no realization dimension is one field, member 0."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2t"}))
+        assert len(fields) == 1
+        assert fields[0].member == 0
+
+    def test_param_resolved_from_file_metadata(self):
+        """air_temperature + height=1.5 self-resolves to 2t -- the caller
+        passes only the expected_params filter, never the param identity."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2t"}))
+        assert all(f.param == "2t" for f in fields)
+
+    def test_ensemble_file_yields_one_field_per_realization(self):
+        """mo_ens_2t.nc has realizations [0, 1, 2]; the reader yields one
+        Field per realization, carrying the realization index as member."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
+        assert {f.member for f in fields} == {0, 1, 2}
+
+    def test_member_type_set_from_arg(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
+        assert all(f.member_type == "ef" for f in fields)
+
+    def test_step_read_from_forecast_period_seconds(self):
+        """step is forecast_period (seconds) // 3600: fp=0 → 0, fp=3600 → 1.
+        The caller does not pass the step; it comes from the file."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        det = list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2t"}))
+        ens = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
+        assert det[0].step == 0
+        assert all(f.step == 1 for f in ens)
+
+    def test_kelvin_converted_to_celsius(self):
+        """283.15 K → 10°C via the shared _UNIT_CONVERSIONS table."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2t"}))
+        assert float(fields[0].vals.flatten()[0]) == pytest.approx(10.0, abs=1e-3)
+
+    def test_precip_window_resolves_to_period_code_and_converts_to_mm(self):
+        """The accumulation window comes from forecast_period_bnds, not the
+        filename: a 1 h window self-resolves to tp~1h, and the lwe thickness
+        in metres converts to mm (×1000): 0.0005 m → 0.5 mm, stored raw."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_det_tp1h.nc", "fc", {"tp~1h"}))
+        assert fields[0].param == "tp~1h"
+        assert float(fields[0].vals.flatten()[0]) == pytest.approx(0.5, abs=1e-3)
+
+    def test_realization_values_are_distinct(self):
+        """Each realization fills value+r, so the per-member arrays must not
+        be collapsed: members 0/1/2 read back as 10/11/12 °C."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        by_member = {
+            f.member: float(f.vals.flatten()[0])
+            for f in read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"})
+        }
+        assert by_member[0] == pytest.approx(10.0, abs=1e-3)
+        assert by_member[1] == pytest.approx(11.0, abs=1e-3)
+        assert by_member[2] == pytest.approx(12.0, abs=1e-3)
+
+    def test_grid_id_resolves_to_metoffice_10km(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2t"}))
+        assert fields[0].grid_id == "metoffice_global_10km"
+
+    def test_grid_id_resolves_to_metoffice_20km(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
+        assert all(f.grid_id == "metoffice_global_20km" for f in fields)
+
+    def test_display_unit_and_scale_factor_set(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2t"}))
+        assert fields[0].display_unit == "°C"
+        assert fields[0].scale_factor == 20.0
+
+    def test_param_outside_expected_is_filtered(self):
+        """A file that self-resolves to a param not in expected_params
+        yields nothing -- the same expected-params defense as GRIB."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        assert list(read_netcdf_fields(FIXTURES / "mo_det_2t.nc", "fc", {"2d"})) == []
+
+    def test_unrecognised_field_is_skipped_not_raised(self, tmp_path):
+        """A field whose (standard_name, height) isn't one we ingest -- e.g.
+        a pressure-level temperature with no height coordinate -- is skipped
+        silently, not raised. This is how Met Office PL files self-skip."""
+        from make_fixtures import write_netcdf, _MO_10KM
+        from ecmwf_charts.ingester import read_netcdf_fields
+        p = tmp_path / "pl_like.nc"
+        # air_temperature with no height coord is PL-shaped → unrecognised.
+        write_netcdf(p, "air_temperature", "K", 263.15, _MO_10KM, forecast_period=0)
+        assert list(read_netcdf_fields(p, "fc", {"2t", "t@850hPa"})) == []
+
+    @pytest.mark.parametrize(
+        "var_name,units,height,expect_param,expect_unit,value,expect_val", [
+            ("cloud_area_fraction", "1", None, "tcc", "%", 0.75, 75.0),
+            ("wind_speed", "m s-1", 10.0, "10si", "m/s", 7.5, 7.5),
+            ("wind_from_direction", "degrees", 10.0, "10wdir", "degrees", 240.0, 240.0),
+        ])
+    def test_self_describes_param_and_converts_cf_units(
+        self, tmp_path, var_name, units, height, expect_param, expect_unit,
+        value, expect_val,
+    ):
+        """End-to-end self-describe: the (standard_name, height) pair resolves
+        the canonical param and the CF unit spelling (``1``, ``m s-1``,
+        ``degrees``) converts through the shared table -- distinct from the
+        eccodes ``**`` spellings the GRIB path reports."""
+        from make_fixtures import write_netcdf, _MO_10KM
+        from ecmwf_charts.ingester import read_netcdf_fields
+        p = tmp_path / "x.nc"
+        write_netcdf(p, var_name, units, value, _MO_10KM,
+                     forecast_period=0, height=height)
+        f = next(read_netcdf_fields(p, "fc", {expect_param}))
+        assert f.param == expect_param
+        assert f.display_unit == expect_unit
+        assert float(f.vals.flatten()[0]) == pytest.approx(expect_val, abs=1e-3)
+
+    def test_unknown_unit_raises(self, tmp_path):
+        """A recognised param carrying a unit absent from _UNIT_CONVERSIONS
+        raises rather than guessing -- new units demand an explicit entry."""
+        from make_fixtures import write_netcdf, _MO_10KM
+        from ecmwf_charts.ingester import read_netcdf_fields
+        p = tmp_path / "bad.nc"
+        write_netcdf(p, "air_temperature", "furlongs", 1.0, _MO_10KM,
+                     forecast_period=0, height=1.5)
+        with pytest.raises(ValueError):
+            list(read_netcdf_fields(p, "fc", {"2t"}))
+
+
 def _make_field(param="2t", step=0, member=0, member_type="fc",
                 grid_id="ecmwf_0.25_180", display_unit="°C",
                 scale_factor=20.0, shape=(4, 4)):

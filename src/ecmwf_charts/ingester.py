@@ -13,6 +13,7 @@ and error handling, then runs the universal convert + register pipeline.
 """
 
 import logging
+import math
 import queue
 import re
 import shutil
@@ -26,6 +27,7 @@ from pathlib import Path
 
 import eccodes
 import httpx
+import netCDF4
 import numpy as np
 from omfiles import OmFileWriter
 
@@ -48,17 +50,23 @@ TRANSPORT_RETRY_CODES = frozenset([429, 500, 502, 503, 504])
 # target is always meteorological display units (°C, mm, %, m/s).
 # The OM scale_factor is determined by the target unit.
 
-# GRIB unit → (display unit label, add, mul) to convert to meteorological units.
+# Source unit → (display unit label, add, mul) to convert to meteorological
+# units. Both eccodes-style (``m s**-1``) and CF/NetCDF-style (``m s-1``,
+# ``1``, ``degrees``) unit strings appear: GRIB messages report the former,
+# Met Office NetCDF the latter, so the same physical unit has two spellings.
 _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
-    "K":          ("°C",   -273.15, 1.0),
-    "m":          ("mm",   0.0,     1000.0),
-    "(0 - 1)":    ("%",    0.0,     100.0),
-    "m s**-1":    ("m/s",  0.0,     1.0),
-    "kg m**-2":   ("mm",   0.0,     1.0),
-    "kg kg**-1":  ("g/kg", 0.0,     1000.0),
-    "%":          ("%",    0.0,     1.0),
-    "Pa":         ("hPa",  0.0,     0.01),
-    "m**2 s**-2": ("J/kg", 0.0,     1.0),
+    "K":          ("°C",      -273.15, 1.0),
+    "m":          ("mm",      0.0,     1000.0),
+    "(0 - 1)":    ("%",       0.0,     100.0),
+    "1":          ("%",       0.0,     100.0),
+    "m s**-1":    ("m/s",     0.0,     1.0),
+    "m s-1":      ("m/s",     0.0,     1.0),
+    "kg m**-2":   ("mm",      0.0,     1.0),
+    "kg kg**-1":  ("g/kg",    0.0,     1000.0),
+    "%":          ("%",       0.0,     1.0),
+    "Pa":         ("hPa",     0.0,     0.01),
+    "m**2 s**-2": ("J/kg",    0.0,     1.0),
+    "degrees":    ("degrees", 0.0,     1.0),
 }
 
 # Display unit → OM scale_factor (quantization precision in display units).
@@ -70,6 +78,7 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     "hPa":   10.0,    # 0.1 hPa
     "J/kg":  1.0,     # 1 J/kg
     "g/kg":  100.0,   # 0.01 g/kg
+    "degrees": 1.0,   # 1° (wind direction)
 }
 
 
@@ -257,6 +266,118 @@ def read_grib_fields(
                 eccodes.codes_release(msgid)
 
 
+# NetCDF lat/lon are stored float32, so the grid geometry read back from a
+# file differs from the registry's float64 values by ~1e-5 at magnitude 180.
+# Match within ~0.001° (~110 m) -- far below any real grid spacing, far above
+# the float32 rounding.
+_GRID_MATCH_ATOL_DEG = 0.001
+
+
+def _identify_grid_netcdf(lat: np.ndarray, lon: np.ndarray) -> str:
+    """Match a NetCDF file's latitude/longitude coordinate arrays to a
+    GRID_REGISTRY entry. Derives ni/nj/lat0/lon0/dlat/dlon from the actual
+    arrays and matches within ``_GRID_MATCH_ATOL_DEG`` (the file's float32
+    coords won't equal the registry's float64 values exactly). The grid's
+    ``dlat`` is the registry sign convention: positive for a north-first
+    scan, so it equals the negation of the array's south-to-north step."""
+    nj, ni = len(lat), len(lon)
+    lat0, lon0 = float(lat[0]), float(lon[0])
+    dlat = -float(lat[1] - lat[0])
+    dlon = float(lon[1] - lon[0])
+    for grid_id, g in GRID_REGISTRY.items():
+        if (g.ni == ni and g.nj == nj
+                and math.isclose(g.lat0, lat0, abs_tol=_GRID_MATCH_ATOL_DEG)
+                and math.isclose(g.lon0, lon0, abs_tol=_GRID_MATCH_ATOL_DEG)
+                and math.isclose(g.dlat, dlat, abs_tol=_GRID_MATCH_ATOL_DEG)
+                and math.isclose(g.dlon, dlon, abs_tol=_GRID_MATCH_ATOL_DEG)):
+            return grid_id
+    raise ValueError(
+        f"Unknown NetCDF grid: ni={ni}, nj={nj}, lat0={lat0}, lon0={lon0}, "
+        f"dlat={dlat}, dlon={dlon}"
+    )
+
+
+def read_netcdf_fields(
+    nc_path: Path, member_type: str, expected_params: set[str],
+) -> Iterator[Field]:
+    """Read a Met Office NetCDF file and yield one Field per realization.
+
+    Self-describing like ``read_grib_fields``: the param identity is derived
+    from the file's CF metadata, not supplied by the caller. The data
+    variable's ``standard_name`` plus its ``height`` coordinate (1.5 m
+    screen, 10 m) and -- for accumulations -- the ``forecast_period_bnds``
+    window resolve to a canonical code via ``Param.from_netcdf``. A field we
+    don't ingest (a pressure-level diagnostic with no height coordinate, an
+    unwanted variable) resolves to no known param and is skipped silently,
+    exactly as ``read_grib_fields`` skips unrecognised messages. The display
+    unit + conversion come from the variable's ``units`` via the shared
+    ``_UNIT_CONVERSIONS`` table.
+
+    A Met Office file holds one diagnostic at one step: a single data
+    variable over ``(latitude, longitude)`` or ``(realization, latitude,
+    longitude)``. Deterministic files yield a single Field at member 0;
+    ensemble files yield one per realization. ``member_type`` is the
+    file-declared mt the caller passes; the router rewrites it (the ef ->
+    cf/pf split) downstream.
+    """
+    ds = netCDF4.Dataset(str(nc_path))
+    try:
+        data_var = next(
+            v for v in ds.variables.values()
+            if "latitude" in v.dimensions and "longitude" in v.dimensions
+        )
+        height = float(ds["height"][...]) if "height" in ds.variables else None
+        # An accumulation carries forecast_period_bnds = [start, end]; the
+        # window (end - start) is the ~Nh qualifier, read from the file
+        # rather than the filename's PT0Nh.
+        period = None
+        if "forecast_period_bnds" in ds.variables:
+            lo, hi = (int(x) for x in ds["forecast_period_bnds"][:])
+            period = (hi - lo) // 3600
+        try:
+            param = Param.from_netcdf(
+                data_var.standard_name, height=height, period=period,
+            ).code
+        except ValueError:
+            return  # not a field we ingest -- skip the file
+        if param not in expected_params:
+            return
+
+        units = data_var.units
+        if units not in _UNIT_CONVERSIONS:
+            raise ValueError(
+                f"Unknown NetCDF unit {units!r} for {param} in {nc_path}"
+            )
+        display_unit, add, mul = _UNIT_CONVERSIONS[units]
+        grid_id = _identify_grid_netcdf(ds["latitude"][:], ds["longitude"][:])
+        # forecast_period is the lead time in seconds at the step's end
+        # (the accumulation window's closing edge for *_accumulation files).
+        step = int(ds["forecast_period"][:]) // 3600
+
+        if "realization" in data_var.dimensions:
+            members = [int(r) for r in ds["realization"][:]]
+            arrays = data_var[:]
+        else:
+            members = [0]
+            arrays = [data_var[:]]
+
+        for member, raw in zip(members, arrays):
+            vals = np.ma.filled(raw, np.nan).astype(np.float32)
+            vals = (vals + add) * mul
+            yield Field(
+                param=param,
+                step=step,
+                member=member,
+                member_type=member_type,
+                vals=vals,
+                grid_id=grid_id,
+                display_unit=display_unit,
+                scale_factor=_OM_SCALE_FACTOR[display_unit],
+            )
+    finally:
+        ds.close()
+
+
 def _write_om(tf: "TargetFile", out_dir: Path) -> Path:
     """Stack a TargetFile's per-member arrays into the OM layout and write
     it atomically. Regular grids land as [nj, ni, n_members]; unstructured
@@ -295,14 +416,17 @@ def _write_om(tf: "TargetFile", out_dir: Path) -> Path:
 
 
 def _convert_to_om(
-    grib_path: Path, out_dir: Path, member_type: str,
+    src_path: Path, out_dir: Path, member_type: str,
     *,
     expected_outputs: frozenset[tuple[str, str, int]],
 ) -> dict[str, list[tuple[str, int, Path]]]:
-    """Read a GRIB file and write one OM per forecast slot in display units.
+    """Read a forecast file and write one OM per forecast slot in display
+    units. Dispatches on the ``.nc`` suffix to the NetCDF reader; everything
+    else goes through the GRIB reader. Both yield Fields with the same shape,
+    so the route → write pipeline below is format-agnostic.
 
     Returns ``{target_mt: [(param, step, om_path), ...]}``. The pipeline is
-    read → route → write: ``read_grib_fields`` yields one Field per message
+    read → route → write: the reader yields one Field per message/realization
     (filtered to the params named in ``expected_outputs``), ``route_fields``
     places each into its preallocated (target_mt, param, step) slot, and each
     non-empty slot is written to disk.
@@ -312,14 +436,15 @@ def _convert_to_om(
     field's OM is copied into the analysis dir), so they're filtered out
     before routing.
 
-    Step is read from each message rather than taken as an argument: a
+    Step is read from each field rather than taken as an argument: a
     multi-step package emits one OM per (param, step) slot; a single-step
     file collapses naturally to one OM per param.
     """
     forecast_slots = frozenset(s for s in expected_outputs if s[0] != "an")
     expected_params = {param for _, param, _ in forecast_slots}
+    read_fields = read_netcdf_fields if src_path.suffix == ".nc" else read_grib_fields
     target_files = route_fields(
-        read_grib_fields(grib_path, member_type, expected_params),
+        read_fields(src_path, member_type, expected_params),
         member_type,
         forecast_slots,
     )

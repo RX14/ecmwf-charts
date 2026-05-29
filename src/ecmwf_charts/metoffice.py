@@ -1,0 +1,229 @@
+"""Met Office open-data Source — UM global deterministic + MOGREPS-G.
+
+Both products publish NetCDF on public anonymous S3 buckets (eu-west-2),
+one file per (param, step). The ingester reads each file's CF metadata to
+self-identify the param (standard_name + height coord, forecast_period_bnds
+for accumulation windows), so the source only has to enumerate keys and
+stream the bytes — it never tells the reader what's inside a file.
+
+Two products, one model ``ukmo-global`` (the CMC ``gem`` pattern: a
+deterministic stream and an ensemble stream on different grids under one
+model, det + spread on one chart): UM-det (``fc``, 10 km,
+``met-office-atmospheric-model-data``) and MOGREPS-G (``ef`` → cf/pf split,
+20 km, 18 realizations with member 0 the control,
+``met-office-global-ensemble-model-data``).
+
+Layout differs per product: det is a flat ``{init}Z/`` run dir, the ensemble
+is date-hierarchical ``{YYYY}/{MM}/{DD}/T{HH}Z/``. Both name files by the
+*valid* time (init+step): ``{valid}Z-PT{step:04d}H00M-{mo_name}.nc``.
+
+Precip is gap-derived, not separately configured: at each step S≥1 the
+accumulation window equals the gap to the previous step (hourly steps →
+PT01H → ``tp~1h``, 3-hourly → ``tp~3h``, 6-hourly → ``tp~6h``), matching how
+the buckets publish ``precipitation_accumulation-PT0Nh`` files.
+"""
+
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import boto3
+import httpx
+from botocore import UNSIGNED
+from botocore.config import Config
+
+from ecmwf_charts.param import Param
+from ecmwf_charts.products import Office, ProductConfig
+from ecmwf_charts.source import RemoteFile, forecast_outputs, _s3_full_file
+
+
+_MO_REGION = "eu-west-2"
+_DET_BUCKET = "met-office-atmospheric-model-data"
+_ENS_BUCKET = "met-office-global-ensemble-model-data"
+
+# Anonymous S3 client for the public Met Office buckets. Adaptive retry rides
+# out the cold-key 503 SlowDown bursts that show up before S3 auto-scales a
+# partition; the client-wide RetryQuota is already defanged process-wide by
+# ecmwf.py (imported via offices.py) so max_attempts is the sole cap.
+_s3 = boto3.client(
+    "s3",
+    region_name=_MO_REGION,
+    config=Config(
+        signature_version=UNSIGNED,
+        retries={"mode": "adaptive", "max_attempts": 10},
+        max_pool_connections=32,
+    ),
+)
+
+
+def _det_prefix(init_time: datetime) -> str:
+    return f"global-deterministic-10km/{init_time:%Y%m%dT%H%M}Z/"
+
+
+def _ens_prefix(init_time: datetime) -> str:
+    return f"global-ensemble/{init_time:%Y/%m/%d}/T{init_time:%H%M}Z/"
+
+
+# Canonical param code → Met Office descriptive filename stem. Only the
+# instantaneous surface params; precip is handled via the gap-derived
+# precipitation_accumulation files in files_for_run.
+_METOFFICE_NAMES = {
+    "2t":     "temperature_at_screen_level",
+    "2d":     "temperature_of_dew_point_at_screen_level",
+    "tcc":    "cloud_amount_of_total_cloud",
+    "10si":   "wind_speed_at_10m",
+    "10wdir": "wind_direction_at_10m",
+}
+
+
+class MetOfficeSource:
+    """Met Office NetCDF on public S3. One file per (param, step); download
+    streams the whole object via the shared anonymous-S3 helper. The scheduler
+    detects/chases via httpx HEAD on the same HTTPS URL.
+
+    ``run_prefix`` is a callable mapping init_time to the bucket key prefix —
+    the only structural difference between the flat det layout and the
+    date-hierarchical ensemble one.
+    """
+
+    def __init__(
+        self, office, bucket: str, run_prefix, member_type: str,
+        params: list[str],
+    ):
+        self._office = office
+        self._bucket = bucket
+        self._run_prefix = run_prefix
+        self.member_types = [member_type]
+        self.params = params
+        self.http: httpx.Client | None = None  # set by Office.run; unused (S3)
+
+    @property
+    def stored_member_types(self) -> list[str]:
+        # MOGREPS-G packs all 18 realizations in one file; the ingester splits
+        # ef into cf (member 0, the control) + pf (the rest), so advertise
+        # both buckets. fc passes through unchanged.
+        out: list[str] = []
+        for mt in self.member_types:
+            out.extend(["cf", "pf"] if mt == "ef" else [mt])
+        return out
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """One file per (instantaneous param, step), plus a gap-derived precip
+        accumulation file at each step S≥1 (window = step − previous step)."""
+        mt = self.member_types[0]
+        files: list[RemoteFile] = []
+
+        instant = [p for p in self.params if p in _METOFFICE_NAMES]
+        for step in steps:
+            for code in instant:
+                files.append(self._file(init_time, step, code, _METOFFICE_NAMES[code], mt))
+
+        # Precip windows we ingest, as hours (tp~1h → 1). A step gap produces
+        # an accumulation file only for windows in this set, so a grid gap we
+        # don't carry never emits a stray code.
+        precip_windows = {
+            Param.from_code(p).period for p in self.params if p.startswith("tp~")
+        }
+        if precip_windows:
+            prev: int | None = None
+            for step in steps:
+                if prev is not None:
+                    window = step - prev
+                    if window in precip_windows:
+                        files.append(self._file(
+                            init_time, step, f"tp~{window}h",
+                            f"precipitation_accumulation-PT{window:02d}H", mt,
+                        ))
+                prev = step
+        return files
+
+    def _file(
+        self, init_time: datetime, step: int, code: str, mo_name: str, mt: str,
+    ) -> RemoteFile:
+        valid = init_time + timedelta(hours=step)
+        filename = f"{valid:%Y%m%dT%H%M}Z-PT{step:04d}H00M-{mo_name}.nc"
+        url = (
+            f"https://{self._bucket}.s3.{_MO_REGION}.amazonaws.com/"
+            f"{self._run_prefix(init_time)}{filename}"
+        )
+        ep = frozenset({code})
+        return RemoteFile(
+            url=url,
+            relative_path=f"{mt}_{code}_{step:03d}.nc",
+            member_type=mt,
+            dedup_key=url,
+            expected_params=ep,
+            expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
+        )
+
+    def download(self, file: RemoteFile, target: Path) -> None:
+        """Stream the S3 object whole. The key is the URL path after the
+        bucket host. No HTTP-origin fallback (the bucket is the only source),
+        so a miss raises and the ingester retries."""
+        key = file.url.split(".amazonaws.com/", 1)[1]
+        label = f"[{self._office.name}] S3 {file.relative_path}"
+        if not _s3_full_file(_s3, self._bucket, key, target, label):
+            raise FileNotFoundError(f"S3 object missing: {key}")
+
+
+# -- Office runtime --
+
+class _MetOfficeOffice(Office):
+    """Met Office runtime entrypoint. Default detect-poll scheduler; downloads
+    go through the anonymous S3 client, not the httpx downloader."""
+
+    name = "metoffice"
+    ingester_workers = 8
+
+
+MetOfficeOffice = _MetOfficeOffice()
+
+
+# -- ProductConfigs --
+
+_METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
+_UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
+_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h"]  # no 6 h window
+
+# UM-det: 00/12Z run to 168 h, 06/18Z to 69 h. Hourly out to 54 h, then
+# 3-hourly, then 6-hourly on the long cycles.
+_UM_DET_STEPS_LONG = list(range(0, 55)) + list(range(57, 145, 3)) + list(range(150, 169, 6))
+_UM_DET_STEPS_SHORT = list(range(0, 55)) + list(range(57, 70, 3))
+
+# MOGREPS-G: all four cycles identical, hourly to 132 h then 3-hourly to 246 h.
+_MOGREPS_G_STEPS = list(range(0, 133)) + list(range(135, 247, 3))
+
+
+UM_GLOBAL_DET = ProductConfig(
+    name="ukmo-um-global-det",
+    model="ukmo-global",
+    steps={0: _UM_DET_STEPS_LONG, 6: _UM_DET_STEPS_SHORT,
+           12: _UM_DET_STEPS_LONG, 18: _UM_DET_STEPS_SHORT},
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes=325,        # observed first file +331m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=300,
+    source=MetOfficeSource(
+        office=MetOfficeOffice, bucket=_DET_BUCKET, run_prefix=_det_prefix,
+        member_type="fc", params=_UM_DET_PARAMS,
+    ),
+)
+
+MOGREPS_G = ProductConfig(
+    name="mogreps-g",
+    model="ukmo-global",
+    steps=_MOGREPS_G_STEPS,
+    run_hours=[0, 6, 12, 18],
+    earliest_release_minutes=385,        # observed first file +391m
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=300,
+    source=MetOfficeSource(
+        office=MetOfficeOffice, bucket=_ENS_BUCKET, run_prefix=_ens_prefix,
+        member_type="ef", params=_MOGREPS_G_PARAMS,
+    ),
+)
+
+MetOfficeOffice.products = [UM_GLOBAL_DET, MOGREPS_G]

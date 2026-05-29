@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 import httpx
+from botocore.exceptions import ClientError
 
 log = logging.getLogger(__name__)
 
@@ -120,6 +121,42 @@ def _fetch_plain(
                 for chunk in r.iter_bytes(1024 * 1024):
                     f.write(chunk)
         tmp.replace(target)
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def _s3_get(client, bucket: str, log_label: str, **get_object_kwargs):
+    """Wrap ``client.get_object`` with the standard fallback handling: a
+    NoSuchKey is logged silently (the publication race -- a file HEAD-detected
+    but not yet replicated), every other ClientError as a warning, and either
+    returns None. Callers treat None as "S3 didn't serve it" and decide
+    whether to fall back to an HTTP origin or raise."""
+    try:
+        return client.get_object(Bucket=bucket, **get_object_kwargs)
+    except ClientError as e:
+        if e.response["Error"]["Code"] != "NoSuchKey":
+            log.warning("%s S3 %s", log_label, e.response["Error"]["Code"])
+        return None
+
+
+def _s3_full_file(
+    client, bucket: str, key: str, target: Path, log_label: str,
+) -> bool:
+    """Stream a whole S3 object to ``target`` (atomic via .tmp + rename).
+    Returns False on any S3 ClientError so the caller can fall back to an
+    HTTP origin (ECMWF) or raise (Met Office, which has no origin)."""
+    tmp = target.with_suffix(target.suffix + ".tmp")
+    try:
+        resp = _s3_get(client, bucket, log_label, Key=key)
+        if resp is None:
+            return False
+        log.info("%s (%.1f MiB)", log_label, resp["ContentLength"] / (1 << 20))
+        with open(tmp, "wb") as f:
+            for chunk in resp["Body"].iter_chunks(chunk_size=1024 * 1024):
+                f.write(chunk)
+        tmp.replace(target)
+        return True
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
