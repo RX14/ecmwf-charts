@@ -297,6 +297,19 @@ def _identify_grid_netcdf(lat: np.ndarray, lon: np.ndarray) -> str:
     )
 
 
+# HDF5 (netCDF4's backend) is NOT built thread-safe in the published wheel:
+# its process-global free-lists (H5FL) corrupt when two threads decompress
+# chunks concurrently, which aborts the process with a glibc double-free.
+# Observed in prod when several ingester workers read Met Office NetCDF at
+# once (coredump: two threads in H5FL_blk_free + H5Z__filter_deflate). The
+# only safe options are a thread-safe libhdf5 (we don't control the wheel)
+# or serializing every HDF5 call -- so all NetCDF reads pass through this one
+# lock, leaving exactly one thread inside HDF5 at a time. The parallelism
+# that matters (downloads, OM writes) is untouched; the serialized part is a
+# sub-second decompress.
+_HDF5_LOCK = threading.Lock()
+
+
 def read_netcdf_fields(
     nc_path: Path, member_type: str, expected_params: set[str],
 ) -> Iterator[Field]:
@@ -319,63 +332,69 @@ def read_netcdf_fields(
     ensemble files yield one per realization. ``member_type`` is the
     file-declared mt the caller passes; the router rewrites it (the ef ->
     cf/pf split) downstream.
+
+    All HDF5 access is serialized under ``_HDF5_LOCK`` (the wheel's libhdf5
+    isn't thread-safe). Fields are fully materialised inside the lock and
+    yielded after it releases, so the lock is never held across consumer code.
     """
-    ds = netCDF4.Dataset(str(nc_path))
-    try:
-        data_var = next(
-            v for v in ds.variables.values()
-            if "latitude" in v.dimensions and "longitude" in v.dimensions
-        )
-        height = float(ds["height"][...]) if "height" in ds.variables else None
-        # An accumulation carries forecast_period_bnds = [start, end]; the
-        # window (end - start) is the ~Nh qualifier, read from the file
-        # rather than the filename's PT0Nh.
-        period = None
-        if "forecast_period_bnds" in ds.variables:
-            lo, hi = (int(x) for x in ds["forecast_period_bnds"][:])
-            period = (hi - lo) // 3600
+    fields: list[Field] = []
+    with _HDF5_LOCK:
+        ds = netCDF4.Dataset(str(nc_path))
         try:
-            param = Param.from_netcdf(
-                data_var.standard_name, height=height, period=period,
-            ).code
-        except ValueError:
-            return  # not a field we ingest -- skip the file
-        if param not in expected_params:
-            return
-
-        units = data_var.units
-        if units not in _UNIT_CONVERSIONS:
-            raise ValueError(
-                f"Unknown NetCDF unit {units!r} for {param} in {nc_path}"
+            data_var = next(
+                v for v in ds.variables.values()
+                if "latitude" in v.dimensions and "longitude" in v.dimensions
             )
-        display_unit, add, mul = _UNIT_CONVERSIONS[units]
-        grid_id = _identify_grid_netcdf(ds["latitude"][:], ds["longitude"][:])
-        # forecast_period is the lead time in seconds at the step's end
-        # (the accumulation window's closing edge for *_accumulation files).
-        step = int(ds["forecast_period"][:]) // 3600
+            height = float(ds["height"][...]) if "height" in ds.variables else None
+            # An accumulation carries forecast_period_bnds = [start, end]; the
+            # window (end - start) is the ~Nh qualifier, read from the file
+            # rather than the filename's PT0Nh.
+            period = None
+            if "forecast_period_bnds" in ds.variables:
+                lo, hi = (int(x) for x in ds["forecast_period_bnds"][:])
+                period = (hi - lo) // 3600
+            try:
+                param = Param.from_netcdf(
+                    data_var.standard_name, height=height, period=period,
+                ).code
+            except ValueError:
+                param = None  # not a field we ingest -- skip the file
 
-        if "realization" in data_var.dimensions:
-            members = [int(r) for r in ds["realization"][:]]
-            arrays = data_var[:]
-        else:
-            members = [0]
-            arrays = [data_var[:]]
+            if param is not None and param in expected_params:
+                units = data_var.units
+                if units not in _UNIT_CONVERSIONS:
+                    raise ValueError(
+                        f"Unknown NetCDF unit {units!r} for {param} in {nc_path}"
+                    )
+                display_unit, add, mul = _UNIT_CONVERSIONS[units]
+                grid_id = _identify_grid_netcdf(ds["latitude"][:], ds["longitude"][:])
+                # forecast_period is the lead time in seconds at the step's end
+                # (the accumulation window's closing edge for *_accumulation files).
+                step = int(ds["forecast_period"][:]) // 3600
 
-        for member, raw in zip(members, arrays):
-            vals = np.ma.filled(raw, np.nan).astype(np.float32)
-            vals = (vals + add) * mul
-            yield Field(
-                param=param,
-                step=step,
-                member=member,
-                member_type=member_type,
-                vals=vals,
-                grid_id=grid_id,
-                display_unit=display_unit,
-                scale_factor=_OM_SCALE_FACTOR[display_unit],
-            )
-    finally:
-        ds.close()
+                if "realization" in data_var.dimensions:
+                    members = [int(r) for r in ds["realization"][:]]
+                    arrays = data_var[:]
+                else:
+                    members = [0]
+                    arrays = [data_var[:]]
+
+                for member, raw in zip(members, arrays):
+                    vals = np.ma.filled(raw, np.nan).astype(np.float32)
+                    vals = (vals + add) * mul
+                    fields.append(Field(
+                        param=param,
+                        step=step,
+                        member=member,
+                        member_type=member_type,
+                        vals=vals,
+                        grid_id=grid_id,
+                        display_unit=display_unit,
+                        scale_factor=_OM_SCALE_FACTOR[display_unit],
+                    ))
+        finally:
+            ds.close()
+    yield from fields
 
 
 def _write_om(tf: "TargetFile", out_dir: Path) -> Path:
