@@ -252,6 +252,49 @@ class TestWindSpeed:
         assert result[2] is None
 
 
+class TestWindComponents:
+    """u/v components from wind speed + meteorological direction (degrees,
+    the direction the wind blows FROM): u = -s·sinθ (eastward), v = -s·cosθ
+    (northward). The inverse of the speed recipe — for sources that publish
+    speed+direction instead of components (Met Office: 10si, 10wdir → 10u/10v),
+    so the wind-rose, which consumes u/v, works uniformly across models."""
+
+    def test_from_north_blows_southward(self):
+        # wind FROM north (0°) blows toward the south: v negative, u ≈ 0
+        assert RECIPES["10u"][0].compute({"10si": [5.0], "10wdir": [0.0]})[0] == pytest.approx(0.0, abs=1e-9)
+        assert RECIPES["10v"][0].compute({"10si": [5.0], "10wdir": [0.0]})[0] == pytest.approx(-5.0)
+
+    def test_from_east_blows_westward(self):
+        assert RECIPES["10u"][0].compute({"10si": [5.0], "10wdir": [90.0]})[0] == pytest.approx(-5.0)
+        assert RECIPES["10v"][0].compute({"10si": [5.0], "10wdir": [90.0]})[0] == pytest.approx(0.0, abs=1e-9)
+
+    def test_from_west_blows_eastward(self):
+        assert RECIPES["10u"][0].compute({"10si": [5.0], "10wdir": [270.0]})[0] == pytest.approx(5.0)
+
+    def test_roundtrip_through_speed_recovers_magnitude(self):
+        # (s, dir) → u, v → speed returns s; the components are consistent
+        # with the existing 10si recipe.
+        s, d = 7.3, 217.0
+        u = RECIPES["10u"][0].compute({"10si": [s], "10wdir": [d]})[0]
+        v = RECIPES["10v"][0].compute({"10si": [s], "10wdir": [d]})[0]
+        assert RECIPES["10si"][0].compute({"10u": [u], "10v": [v]})[0] == pytest.approx(s)
+
+    def test_propagates_none(self):
+        assert RECIPES["10u"][0].compute({"10si": [None], "10wdir": [90.0]})[0] is None
+        assert RECIPES["10v"][0].compute({"10si": [5.0], "10wdir": [None]})[0] is None
+
+    def test_per_member_array_handled(self):
+        u = RECIPES["10u"][0].compute({"10si": [5.0, 10.0], "10wdir": [90.0, 270.0]})
+        assert u[0] == pytest.approx(-5.0)
+        assert u[1] == pytest.approx(10.0)
+
+    def test_metoffice_serves_uv_from_native_speed_dir(self):
+        # ukmo-global publishes 10si + 10wdir natively; 10u/10v must become
+        # servable so the wind-rose (which fetches u/v) works for it.
+        servable = servable_params("ukmo-global", "fc")
+        assert {"10u", "10v"}.issubset(servable)
+
+
 class TestRandomOverlapTcc:
     """TCC = 1 − (1−L)(1−M)(1−H), values in % (0–100)."""
 

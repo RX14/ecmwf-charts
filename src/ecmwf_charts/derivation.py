@@ -157,6 +157,36 @@ def _wind_speed(u_key: str, v_key: str):
     return compute
 
 
+def _10u_from_speed_dir(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Eastward 10 m wind from speed + meteorological direction (degrees,
+    blowing-from): u = -s·sinθ. Inverse of the speed recipe, for Met Office
+    which publishes 10si/10wdir rather than components. A northerly (θ=0)
+    gives u=0; an easterly (θ=90) gives u=-s (blowing west)."""
+    speeds = values["10si"]
+    dirs = values["10wdir"]
+    out: list[float | None] = []
+    for s, d in zip(speeds, dirs):
+        if s is None or d is None:
+            out.append(None)
+            continue
+        out.append(-s * math.sin(math.radians(d)))
+    return out
+
+
+def _10v_from_speed_dir(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Northward 10 m wind: v = -s·cosθ. A northerly (θ=0) gives v=-s
+    (blowing south); an easterly (θ=90) gives v=0."""
+    speeds = values["10si"]
+    dirs = values["10wdir"]
+    out: list[float | None] = []
+    for s, d in zip(speeds, dirs):
+        if s is None or d is None:
+            out.append(None)
+            continue
+        out.append(-s * math.cos(math.radians(d)))
+    return out
+
+
 def _thw_from_t_dpt_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
     """Wet-bulb potential temperature at 850 hPa from t + Td (both °C).
     Compute θ_e via Bolton 1980, then bisect to find the saturated parcel
@@ -222,6 +252,10 @@ RECIPES: dict[str, list[Recipe]] = {
     "thw@850hPa": [Recipe(deps=["t@850hPa", "dpt@850hPa"],       compute=_thw_from_t_dpt_at_850)],
     "10si":       [Recipe(deps=["10u", "10v"],                 compute=_wind_speed("10u", "10v"))],
     "ws@850hPa":  [Recipe(deps=["u@850hPa", "v@850hPa"],       compute=_wind_speed("u@850hPa", "v@850hPa"))],
+    # Inverse, for sources that publish speed + direction (Met Office):
+    # components from 10si + 10wdir so the u/v-consuming wind-rose works.
+    "10u":        [Recipe(deps=["10si", "10wdir"],             compute=_10u_from_speed_dir)],
+    "10v":        [Recipe(deps=["10si", "10wdir"],             compute=_10v_from_speed_dir)],
 }
 
 
