@@ -294,6 +294,48 @@ def servable_params(model: str, member_type: str) -> set[str]:
     return servable
 
 
+def _resolve_recipes(
+    params: list[str], natives: set[str], servable: set[str],
+) -> dict[str, Recipe]:
+    """Build ``{derived_param: Recipe}`` for the requested ``params`` that
+    aren't native, depth-first so a chained intermediate is inserted into the
+    dict before the recipe that consumes it (the emission loop relies on that
+    order).
+
+    Cycle-safe: a dep that's currently mid-resolution is treated as
+    unsatisfiable, so a cyclic recipe variant is skipped for the next
+    (acyclic) one. The recipe graph genuinely contains a cycle
+    (``10si`` <-> ``10u``/``10v``); without the in-progress guard a variant
+    whose cyclic dep happened to be ``servable`` would recurse forever.
+    """
+    derived_recipes: dict[str, Recipe] = {}
+    in_progress: set[str] = set()
+
+    def _resolve(p: str) -> bool:
+        if p in natives or p in derived_recipes:
+            return True
+        if p not in servable or p in in_progress:
+            return False
+        in_progress.add(p)
+        try:
+            for variant in RECIPES.get(p, ()):
+                # Every non-native dep must actually resolve; one that's
+                # mid-resolution (a cycle) returns False, so this variant is
+                # skipped in favour of the next. Resolving the deps here also
+                # inserts them into derived_recipes before p.
+                if all(d in natives or _resolve(d) for d in variant.deps):
+                    derived_recipes[p] = variant
+                    return True
+            return False
+        finally:
+            in_progress.discard(p)
+
+    for p in params:
+        if p not in natives:
+            _resolve(p)
+    return derived_recipes
+
+
 async def derived_stream(
     inner_stream: StreamFn,
     params: list[str],
@@ -352,29 +394,7 @@ async def derived_stream(
             natives = stored_params(run.model, mt)
             servable = servable_params(run.model, mt)
             direct = {p for p in params if p in natives}
-            derived_recipes: dict[str, Recipe] = {}
-
-            def _resolve(p: str, natives=natives, servable=servable,
-                         derived_recipes=derived_recipes) -> bool:
-                if p in natives or p in derived_recipes:
-                    return True
-                if p not in servable:
-                    return False
-                for variant in RECIPES.get(p, ()):
-                    if not all(d in natives or d in servable for d in variant.deps):
-                        continue
-                    # Insert chained deps first so the dict iterates them
-                    # before their consumer in the emission loop.
-                    for d in variant.deps:
-                        if d not in natives:
-                            _resolve(d)
-                    derived_recipes[p] = variant
-                    return True
-                return False
-
-            for p in params:
-                if p not in direct:
-                    _resolve(p)
+            derived_recipes = _resolve_recipes(params, natives, servable)
             routing[(run.id, mt)] = (direct, derived_recipes)
             inner_fetch |= direct
             for recipe in derived_recipes.values():

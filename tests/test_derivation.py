@@ -835,3 +835,47 @@ class TestPerMemberTypeRouting:
         await derived_stream(inner, ["2d"], 45.0, -75.0, [gem])
         # fc contributes {2d} (direct); pf contributes {2t, 2r} (deps).
         assert set(inner.captured["params"]) == {"2d", "2t", "2r"}
+
+
+class TestResolveRecipes:
+    """``_resolve_recipes`` builds the {derived_param: Recipe} chain for the
+    requested params depth-first, so chained intermediates land in the dict
+    before their consumers. It is cycle-safe: a dep that's mid-resolution is
+    treated as unsatisfiable, so a cyclic recipe variant is skipped in favour
+    of an acyclic one (the recipe graph has a real cycle, 10si<->10u/10v)."""
+
+    def test_chained_intermediate_precedes_consumer(self):
+        from ecmwf_charts.derivation import _resolve_recipes
+        # thw@850 <- (t@850, dpt@850); dpt@850 <- (r@850, t@850). r,t native.
+        natives = {"t@850hPa", "r@850hPa"}
+        servable = {"t@850hPa", "r@850hPa", "dpt@850hPa", "thw@850hPa"}
+        rr = _resolve_recipes(["thw@850hPa"], natives, servable)
+        keys = list(rr)
+        assert "dpt@850hPa" in rr and "thw@850hPa" in rr
+        assert keys.index("dpt@850hPa") < keys.index("thw@850hPa")
+
+    def test_resolves_components_from_native_speed_dir(self):
+        from ecmwf_charts.derivation import _resolve_recipes
+        natives = {"10si", "10wdir"}
+        servable = {"10si", "10wdir", "10u", "10v"}
+        rr = _resolve_recipes(["10u", "10v"], natives, servable)
+        assert set(rr) == {"10u", "10v"}
+        assert rr["10u"].deps == ["10si", "10wdir"]
+
+    def test_native_param_yields_no_recipe(self):
+        from ecmwf_charts.derivation import _resolve_recipes
+        assert _resolve_recipes(["10si"], {"10si"}, {"10si"}) == {}
+
+    def test_cyclic_variant_skipped_for_acyclic_without_hanging(self, monkeypatch):
+        # X has a cyclic variant (X<-Y) listed BEFORE its bootstrap (X<-N);
+        # Y<-X closes the loop. servable_params bootstraps {N,X,Y} via X<-N,
+        # but a naive resolver greedily picks X<-Y and recurses forever.
+        import ecmwf_charts.derivation as d
+        from ecmwf_charts.derivation import Recipe, _resolve_recipes
+        dummy = lambda v: []
+        monkeypatch.setattr(d, "RECIPES", {
+            "X": [Recipe(deps=["Y"], compute=dummy), Recipe(deps=["N"], compute=dummy)],
+            "Y": [Recipe(deps=["X"], compute=dummy)],
+        })
+        rr = _resolve_recipes(["X"], {"N"}, {"N", "X", "Y"})
+        assert rr["X"].deps == ["N"]  # acyclic variant chosen; no RecursionError
