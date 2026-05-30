@@ -202,10 +202,10 @@ UM_GLOBAL_DET = ProductConfig(
     steps={0: _UM_DET_STEPS_LONG, 6: _UM_DET_STEPS_SHORT,
            12: _UM_DET_STEPS_LONG, 18: _UM_DET_STEPS_SHORT},
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=325,        # observed first file +331m
+    earliest_release_minutes=330,        # first file rock-steady at +331m (2026 era)
     initial_detect_interval_seconds=60,
     detect_interval_seconds=300,
-    chase_file_timeout_seconds=300,
+    chase_file_timeout_seconds=1020,     # 17 min: clears the ~15 min t=0->t1 stall
     source=MetOfficeSource(
         office=MetOfficeOffice, bucket=_DET_BUCKET, run_prefix=_det_prefix,
         member_type="fc", params=_UM_DET_PARAMS,
@@ -217,10 +217,10 @@ MOGREPS_G = ProductConfig(
     model="ukmo-global",
     steps=_MOGREPS_G_STEPS,
     run_hours=[0, 6, 12, 18],
-    earliest_release_minutes=385,        # observed first file +391m
+    earliest_release_minutes=390,        # first file rock-steady at +391m (2026 era)
     initial_detect_interval_seconds=60,
     detect_interval_seconds=300,
-    chase_file_timeout_seconds=300,
+    chase_file_timeout_seconds=1020,     # 17 min: clears the ~16 min roving inter-step stall
     source=MetOfficeSource(
         office=MetOfficeOffice, bucket=_ENS_BUCKET, run_prefix=_ens_prefix,
         member_type="ef", params=_MOGREPS_G_PARAMS,
