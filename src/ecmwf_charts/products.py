@@ -144,16 +144,23 @@ class Office:
         relevant = [p for p in self.products if p.model == run.model]
 
         if run.init_time is None:
-            # Analysis: enumerate all run_hour × analysis_step combinations
+            # Analysis: enumerate run_hour × analysis_step, but only for runs
+            # that have reached their release time. Without the release gate
+            # the set projects off the schedule and expects analysis from runs
+            # that haven't published yet -- vts that never arrive, so the
+            # stream never reaches sent == expected and polls forever.
+            now = datetime.now()
             all_vts: set[datetime] = set()
             for p in relevant:
                 if not p.analysis_steps:
                     continue
                 day = since.replace(hour=0, minute=0, second=0, microsecond=0)
-                end = until or datetime.now()
+                end = until or now
                 while day <= end:
                     for h in p.run_hours:
                         init = day.replace(hour=h)
+                        if init + timedelta(minutes=p.release_minutes_for(h)) > now:
+                            continue  # run not released yet -- don't expect it
                         for s in p.analysis_steps:
                             all_vts.add(init + timedelta(hours=s))
                     day += timedelta(days=1)

@@ -33,6 +33,18 @@ def dt(year=2026, month=4, day=10, hour=0, minute=0):
     return datetime(year, month, day, hour, minute)
 
 
+def _frozen_now(instant: datetime):
+    """Pin ``products.datetime.now()`` to ``instant`` for release-bounding
+    tests. Subclassing datetime (rather than mocking the class) keeps
+    construction, ``.replace`` and comparisons intact -- only ``now`` is
+    overridden."""
+    class _Frozen(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return instant
+    return patch("ecmwf_charts.products.datetime", _Frozen)
+
+
 # A test source that generates files like ECMWF: steps × member_types
 class FakeSource:
     def __init__(self, member_types=None):
@@ -416,6 +428,23 @@ class TestExpectedForModel:
         )
         # IFS_ENS has no analysis_steps, so ef should not appear
         assert "ef" not in mts
+
+    def test_analysis_excludes_runs_not_yet_released(self):
+        """The analysis expected set must only include runs that have reached
+        their release time. Otherwise the stream waits forever for analysis
+        from a run that hasn't published yet (the perpetual-poll bug)."""
+        # IFS release minutes: 00/12z → 453 (~7.5h), 06/18z → 386 (~6.4h).
+        # Pin now to 14:00 on the 30th: 00z (rel 07:33) and 06z (rel 12:26)
+        # have released; 12z (rel 19:33) and 18z (next-day) have not.
+        with _frozen_now(datetime(2026, 5, 30, 14, 0)):
+            vts, mts = expected_for_run(
+                Run("ifs", None), since=datetime(2026, 5, 30, 0), until=None,
+            )
+        assert "2026-05-30T00:00:00" in vts   # 00z released
+        assert "2026-05-30T06:00:00" in vts   # 06z released
+        assert "2026-05-30T12:00:00" not in vts   # 12z not released
+        assert "2026-05-30T15:00:00" not in vts   # 12z step 3, not released
+        assert mts == ["an"]
 
     def test_each_known_model_has_expected_product_count(self):
         """Structural invariant: shared model identifiers map to the expected
