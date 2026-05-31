@@ -7,7 +7,7 @@ detect-poll -- the broker queue is the state machine.
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Callable
 
@@ -31,7 +31,7 @@ class CMCProduct:
 
     Structurally satisfies the default ``Office.expected_for_run``
     duck-typing (``model``, ``steps_for(init_time)``, ``run_hours``,
-    ``analysis_steps``, ``source.stored_member_types``).
+    ``analysis``, ``source.stored_member_types``).
 
     ``steps`` accepts three shapes: a flat list (uniform schedule), a
     dict keyed by run hour (DWD ICON-style per-cycle), or a callable
@@ -43,7 +43,7 @@ class CMCProduct:
     steps: list[int] | dict[int, list[int]] | Callable[[datetime], list[int]]
     run_hours: list[int]
     source: CMCSource
-    analysis_steps: list[int] = field(default_factory=list)
+    analysis: bool = False
 
     def steps_for(self, init_time: datetime) -> list[int]:
         if callable(self.steps):
@@ -54,7 +54,7 @@ class CMCProduct:
 
     def files_for_run(self, init_time: datetime, steps: list[int]):
         return augment_with_analysis(
-            self.source.files_for_run(init_time, steps), self.analysis_steps,
+            self.source.files_for_run(init_time, steps), self.analysis,
         )
 
 
@@ -116,9 +116,9 @@ class _CMCOffice(Office):
                 if store.is_source_registered(match.file.dedup_key):
                     break  # already ingested earlier; don't submit
                 # path_to_remote_file builds the file with forecast slots
-                # only; add the product's analysis slots so the ingester
-                # copies the analysis-eligible steps into the analysis dir.
-                (file,) = augment_with_analysis([match.file], product.analysis_steps)
+                # only; add the product's analysis slot so the ingester
+                # copies the step-0 field into the analysis dir.
+                (file,) = augment_with_analysis([match.file], product.analysis)
                 run = store.create_run(product.model, match.init_time)
                 ingester.submit(DownloadJob(
                     run=run, file=file, source=product.source,
@@ -189,7 +189,7 @@ GEM_DET = CMCProduct(
         binding_steps=_GDPS_STEPS,
         member_type="fc",
     ),
-    analysis_steps=[0, 3],
+    analysis=True,
 )
 
 

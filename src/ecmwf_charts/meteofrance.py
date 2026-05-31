@@ -472,7 +472,7 @@ AROME_FRANCE = ProductConfig(
         office=MeteoFranceOffice,
         endpoint="arome", subgroup="001", member_type="fc",
     ),
-    analysis_steps=[0, 1, 2],
+    analysis=True,
 )
 
 # Deterministic ARPEGE 0.1° EURAT01: all 4 cycles publish 0..102h
@@ -491,10 +491,7 @@ ARPEGE_EURAT01 = ProductConfig(
         office=MeteoFranceOffice,
         endpoint="arpege", subgroup="01", member_type="fc",
     ),
-    # Each cycle tiles the next 6h of valid_times as analysis -- one run
-    # per (valid_time, model) wins, with the latest run for that valid
-    # time always preferred.
-    analysis_steps=[0, 1, 2, 3, 4, 5],
+    analysis=True,
 )
 
 # PE-ARPEGE 0.1° EURAT01: the 35-member ensemble that shares the model
@@ -521,9 +518,9 @@ PE_ARPEGE_EURAT01 = ProductConfig(
         ],
         thin_params=["10u", "10v"],
     ),
-    # No analysis steps -- cf (= deterministic ARPEGE) comes from the
-    # ARPEGE_EURAT01 config, which already tiles the analysis axis.
-    analysis_steps=[],
+    # No analysis -- this is the ensemble half; the model's analysis comes
+    # from the deterministic ARPEGE_EURAT01 config (analysis is a det-only
+    # concern). Leaves analysis at its False default.
 )
 
 MeteoFranceOffice.products = [AROME_FRANCE, ARPEGE_EURAT01, PE_ARPEGE_EURAT01]

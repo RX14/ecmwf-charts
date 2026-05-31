@@ -210,6 +210,7 @@ UM_GLOBAL_DET = ProductConfig(
         office=MetOfficeOffice, bucket=_DET_BUCKET, run_prefix=_det_prefix,
         member_type="fc", params=_UM_DET_PARAMS,
     ),
+    analysis=True,
 )
 
 MOGREPS_G = ProductConfig(

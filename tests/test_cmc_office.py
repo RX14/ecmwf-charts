@@ -159,17 +159,17 @@ async def test_dispatch_skips_already_registered_urls(tmp_path, mock_office):
 
 @pytest.mark.asyncio
 async def test_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock_office):
-    """The product's ``analysis_steps`` flows onto the submitted file's
-    expected_outputs as ("an", param, step) slots, so the worker copies
-    the analysis-eligible OMs into the analysis dir. The dispatch augments
-    the file matched by path_to_remote_file (which carries forecast slots
-    only). Same contract DWD's dispatcher honours."""
+    """The product's ``analysis`` flag flows onto the submitted file's
+    expected_outputs as an ("an", param, 0) slot, so the worker copies the
+    step-0 OM into the analysis dir. The dispatch augments the file matched
+    by path_to_remote_file (which carries forecast slots only). Same contract
+    DWD's dispatcher honours."""
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
     source = _make_source(mock_office(), _GEM_PARAMS)
     office = _CMCOffice()
     office.products = [CMCProduct(
         name="gdps-test", model="gem", steps=[0], run_hours=[0], source=source,
-        analysis_steps=[0, 3],
+        analysis=True,
     )]
 
     submitted: list = []
@@ -186,7 +186,7 @@ async def test_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock_off
     await office._dispatch_events(event_source, fake_ingester, store)
 
     assert len(submitted) == 1
-    # Step 0 is in analysis_steps → the 2t file gains an "an" slot.
+    # analysis=True + step 0 → the 2t file gains an "an" slot.
     assert ("an", "2t", 0) in submitted[0].file.expected_outputs
     store.close()
 

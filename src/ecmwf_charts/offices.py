@@ -53,9 +53,9 @@ def stored_params(model: str, member_type: str) -> set[str]:
     q@PL OMs, GEPS (pf) writes 2r and r@PL OMs instead -- which the
     derivation layer needs to disambiguate.
 
-    For the analysis mt (``an``): the ingester copies forecast OMs into
-    the analysis dir for steps in ``analysis_steps`` regardless of which
-    source produced them, so the analysis files can hold any of the
+    For the analysis mt (``an``): the ingester copies the step-0 forecast
+    OM into the analysis dir for products with ``analysis`` set, regardless
+    of which source produced it, so the analysis files can hold any of the
     model's source params.
 
     Returns the empty set when no product of ``model`` serves ``mt``
@@ -67,7 +67,7 @@ def stored_params(model: str, member_type: str) -> set[str]:
                 p
                 for product in office.products if product.model == model
                 if member_type in product.source.stored_member_types
-                or (member_type == "an" and product.analysis_steps)
+                or (member_type == "an" and product.analysis)
                 for p in product.source.params
             }
     raise ValueError(f"no office handles model {model!r}")

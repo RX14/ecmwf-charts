@@ -59,8 +59,8 @@ class RemoteFile:
     # ingester uses it to preallocate TargetFiles, route Fields into them, and
     # warn precisely when a slot arrives empty. Forecast slots come from the
     # source (stored_member_types × expected_params × steps_in_file);
-    # ProductConfig.files_for_run adds ("an", param, step) entries for steps
-    # in analysis_steps.
+    # ProductConfig.files_for_run adds ("an", param, 0) entries when the
+    # product stores its step-0 field as analysis.
     expected_outputs: frozenset[tuple[str, str, int]] = frozenset()
 
 

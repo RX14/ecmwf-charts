@@ -404,29 +404,31 @@ class TestExpectedForModel:
         assert vts[0] == init.isoformat()
 
     def test_analysis_run_enumerates_run_hours(self):
-        """Analysis run produces valid_times from run_hours × analysis_steps."""
+        """Analysis run produces one valid_time per run_hour -- each run's
+        init time (step 0, the model analysis), not tiled forecast steps."""
         since = datetime(2026, 4, 10, 0)
         until = datetime(2026, 4, 10, 12)
         vts, mts = expected_for_run(Run("ifs", None), since=since, until=until)
-        # IFS_SINGLE has analysis_steps=[0, 3], run_hours=[0, 6, 12, 18]
-        # In [00:00, 12:00]: init 00z steps 0,3 → 00:00, 03:00
-        #                    init 06z steps 0,3 → 06:00, 09:00
-        #                    init 12z step 0    → 12:00
+        # IFS_SINGLE has analysis=True, run_hours=[0, 6, 12, 18]. These April
+        # runs released long ago, so in [00:00, 12:00] each run hour's init
+        # contributes its step-0 analysis: 00:00, 06:00, 12:00 (18z is past
+        # until). No intermediate steps (03:00, 09:00 are gone).
         assert "2026-04-10T00:00:00" in vts
-        assert "2026-04-10T03:00:00" in vts
         assert "2026-04-10T06:00:00" in vts
-        assert "2026-04-10T09:00:00" in vts
         assert "2026-04-10T12:00:00" in vts
+        assert "2026-04-10T03:00:00" not in vts
+        assert "2026-04-10T09:00:00" not in vts
         assert mts == ["an"]
 
     def test_analysis_run_excludes_ensemble_member_types(self):
-        """Analysis expected set only includes member types from configs with analysis_steps."""
+        """Analysis expected set only includes member types from configs with
+        ``analysis`` set."""
         vts, mts = expected_for_run(
             Run("ifs", None),
             since=datetime(2026, 4, 10, 0),
             until=datetime(2026, 4, 10, 1),
         )
-        # IFS_ENS has no analysis_steps, so ef should not appear
+        # IFS_ENS has analysis=False, so ef should not appear
         assert "ef" not in mts
 
     def test_analysis_excludes_runs_not_yet_released(self):
@@ -445,6 +447,20 @@ class TestExpectedForModel:
         assert "2026-05-30T12:00:00" not in vts   # 12z not released
         assert "2026-05-30T15:00:00" not in vts   # 12z step 3, not released
         assert mts == ["an"]
+
+    def test_analysis_is_step_zero_only(self):
+        """Analysis valid-times are run init times only -- the true model
+        analysis -- not short-lead forecast steps tiled in. Tiling step 1/2/3
+        produces a sawtooth (run N's step-3 != run N+1's step-0 at the same
+        valid time), so analysis cadence is the run cadence, nothing finer."""
+        # Pin now to 23:00 on the 30th: the 12z run (release 19:33) has long
+        # since published, so any 12z analysis vt is purely a content choice.
+        with _frozen_now(datetime(2026, 5, 30, 23, 0)):
+            vts, _ = expected_for_run(
+                Run("ifs", None), since=datetime(2026, 5, 30, 0), until=None,
+            )
+        assert "2026-05-30T12:00:00" in vts       # 12z analysis (step 0)
+        assert "2026-05-30T15:00:00" not in vts   # would be 12z step 3 -- gone
 
     def test_each_known_model_has_expected_product_count(self):
         """Structural invariant: shared model identifiers map to the expected
@@ -466,11 +482,12 @@ class TestExpectedForModel:
         assert mts == ["fc"]
 
     def test_arome_france_analysis_run_covers_full_day(self):
-        """AROME analysis: 8 run_hours × 3 analysis_steps = 24 hourly valid_times/day."""
+        """AROME analysis: 8 run_hours × step 0 = 8 valid_times/day (one
+        analysis per run, at its init time)."""
         since = datetime(2026, 5, 1, 0)
         until = datetime(2026, 5, 1, 23)
         vts, mts = expected_for_run(Run("arome-france", None), since=since, until=until)
-        assert len(vts) == 24
+        assert len(vts) == 8
         assert mts == ["an"]
 
     def test_unknown_model_raises(self):
@@ -594,15 +611,14 @@ class TestChase:
     async def test_chase_carries_analysis_slots_on_submitted_files(
         self, mock_store, mock_ingester,
     ):
-        """The files the chase submits carry ("an", param, step) slots in
-        their expected_outputs for analysis-eligible steps, so the worker
-        copies those OMs into the analysis dir. The product's
-        ``files_for_run`` adds the slots (step 0 is in analysis_steps=[0,3],
-        step 6 is not), and the chase submits those files unchanged."""
+        """The files the chase submits carry ("an", param, 0) slots in their
+        expected_outputs, so the worker copies the step-0 OM into the analysis
+        dir. The product's ``files_for_run`` adds the slot (step 0 only, since
+        analysis=True), and the chase submits those files unchanged."""
         config = make_config(
             steps=[0, 6],
             source=FakeSource(member_types=["fc"]),
-            analysis_steps=[0, 3],
+            analysis=True,
         )
         scheduler = make_scheduler(mock_store, mock_ingester, config=config)
         scheduler._head = AsyncMock(return_value=200)

@@ -27,15 +27,18 @@ from ecmwf_charts.source import Source
 from ecmwf_charts.store import Run, Store
 
 
-def augment_with_analysis(files, analysis_steps):
-    """Add ("an", param, step) slots to each file's ``expected_outputs``
-    for steps in ``analysis_steps``. The source builds the forecast slots
-    (it knows the per-file param/step layout); the product layer knows
-    which steps are copied into the analysis dir, so it adds the analysis
-    slots here. The ingester then drives both the forecast write and the
-    analysis copy off the one ``expected_outputs`` manifest."""
-    from ecmwf_charts.source import RemoteFile
-    analysis = frozenset(analysis_steps)
+def augment_with_analysis(files, analysis):
+    """Add ("an", param, 0) slots to each file's ``expected_outputs`` when
+    ``analysis`` is set. The source builds the forecast slots (it knows the
+    per-file param/step layout); the product layer knows whether this model's
+    step-0 field is its true analysis, so it adds the analysis slots here. The
+    ingester then drives both the forecast write and the analysis copy off the
+    one ``expected_outputs`` manifest.
+
+    Analysis is the model analysis at init time -- step 0 only. Tiling later
+    forecast steps in as analysis produces a sawtooth (run N's step-3 differs
+    from run N+1's step-0 at the same valid time), so the analysis trace
+    advances at the run cadence, nothing finer."""
     if not analysis:
         return list(files)
     out = []
@@ -43,7 +46,7 @@ def augment_with_analysis(files, analysis_steps):
         an = frozenset(
             ("an", param, step)
             for _, param, step in f.expected_outputs
-            if step in analysis
+            if step == 0
         )
         if an:
             f = dataclasses.replace(f, expected_outputs=f.expected_outputs | an)
@@ -62,11 +65,11 @@ class ProductConfig:
     detect_interval_seconds: int          # max polling interval during detect phase
     chase_file_timeout_seconds: int       # per-file polling budget in _chase before backburning
     source: Source   # the Source protocol from source.py
-    analysis_steps: list[int] = ()  # steps to store as analysis (empty = no analysis)
+    analysis: bool = False  # store this model's step-0 field as analysis
 
     def files_for_run(self, init_time: datetime, steps: list[int]):
         return augment_with_analysis(
-            self.source.files_for_run(init_time, steps), self.analysis_steps,
+            self.source.files_for_run(init_time, steps), self.analysis,
         )
 
     def steps_for(self, init_time: datetime) -> list[int]:
@@ -137,22 +140,23 @@ class Office:
 
         Default implementation walks ``self.products`` reading ProductConfig
         fields. Works structurally for any product shape exposing ``model``,
-        ``steps_for(hour)``, ``run_hours``, ``analysis_steps``, and
+        ``steps_for(hour)``, ``run_hours``, ``analysis``, and
         ``source.stored_member_types``. Subclasses can override for offices
         whose product shape or expectations differ.
         """
         relevant = [p for p in self.products if p.model == run.model]
 
         if run.init_time is None:
-            # Analysis: enumerate run_hour × analysis_step, but only for runs
-            # that have reached their release time. Without the release gate
-            # the set projects off the schedule and expects analysis from runs
-            # that haven't published yet -- vts that never arrive, so the
-            # stream never reaches sent == expected and polls forever.
+            # Analysis: each run contributes its init time (step 0 -- the true
+            # analysis), but only for runs that have reached their release
+            # time. Without the release gate the set projects off the schedule
+            # and expects analysis from runs that haven't published yet -- vts
+            # that never arrive, so the stream never reaches sent == expected
+            # and polls forever.
             now = datetime.now()
             all_vts: set[datetime] = set()
             for p in relevant:
-                if not p.analysis_steps:
+                if not p.analysis:
                     continue
                 day = since.replace(hour=0, minute=0, second=0, microsecond=0)
                 end = until or now
@@ -161,8 +165,7 @@ class Office:
                         init = day.replace(hour=h)
                         if init + timedelta(minutes=p.release_minutes_for(h)) > now:
                             continue  # run not released yet -- don't expect it
-                        for s in p.analysis_steps:
-                            all_vts.add(init + timedelta(hours=s))
+                        all_vts.add(init)
                     day += timedelta(days=1)
             valid_times = sorted(
                 vt.isoformat() for vt in all_vts

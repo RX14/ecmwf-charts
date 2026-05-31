@@ -8,7 +8,7 @@ have a detect-poll phase.
 """
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
@@ -33,7 +33,7 @@ class DWDProduct:
 
     Structurally satisfies the default ``Office.expected_for_run``
     duck-typing (``model``, ``steps_for(hour)``, ``run_hours``,
-    ``analysis_steps``, ``source.stored_member_types``).
+    ``analysis``, ``source.stored_member_types``).
 
     ``steps`` is a list when the same step set fires for every run hour,
     or a dict keyed by run hour when the run hour varies the coverage
@@ -45,7 +45,7 @@ class DWDProduct:
     steps: list[int] | dict[int, list[int]]
     run_hours: list[int]
     source: DWDSource | DWDV1Source
-    analysis_steps: list[int] = field(default_factory=list)
+    analysis: bool = False
 
     def steps_for(self, init_time: datetime) -> list[int]:
         if isinstance(self.steps, dict):
@@ -54,7 +54,7 @@ class DWDProduct:
 
     def files_for_run(self, init_time: datetime, steps: list[int]):
         return augment_with_analysis(
-            self.source.files_for_run(init_time, steps), self.analysis_steps,
+            self.source.files_for_run(init_time, steps), self.analysis,
         )
 
 
@@ -115,9 +115,9 @@ class _DWDOffice(Office):
                 if store.is_source_registered(match.file.dedup_key):
                     break  # already ingested earlier; don't submit
                 # path_to_remote_file builds the file with forecast slots
-                # only; add the product's analysis slots so the ingester
-                # copies the analysis-eligible steps into the analysis dir.
-                (file,) = augment_with_analysis([match.file], product.analysis_steps)
+                # only; add the product's analysis slot so the ingester
+                # copies the step-0 field into the analysis dir.
+                (file,) = augment_with_analysis([match.file], product.analysis)
                 run = store.create_run(product.model, match.init_time)
                 ingester.submit(DownloadJob(
                     run=run, file=file, source=product.source,
@@ -143,7 +143,7 @@ ICON_D2_SINGLE = DWDProduct(
         office=DWDOffice,
         endpoint="icon-d2", member_type="fc", params=_ICON_D2_PARAMS,
     ),
-    analysis_steps=[0, 1, 2],
+    analysis=True,
 )
 
 ICON_D2_ENS = DWDProduct(
@@ -166,7 +166,7 @@ ICON_D2_RUC = DWDProduct(
         office=DWDOffice,
         endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
     ),
-    analysis_steps=[0],
+    analysis=True,
 )
 
 ICON_D2_RUC_EPS = DWDProduct(
@@ -219,7 +219,7 @@ ICON_SINGLE = DWDProduct(
         domain="global", filename_param_case="upper",
         legacy_d2_infix=False,
     ),
-    analysis_steps=[0],
+    analysis=True,
 )
 
 ICON_ENS = DWDProduct(
@@ -245,7 +245,7 @@ ICON_EU_SINGLE = DWDProduct(
         domain="europe", grid_layout="regular-lat-lon",
         filename_param_case="upper", legacy_d2_infix=False,
     ),
-    analysis_steps=[0, 1, 2],
+    analysis=True,
 )
 
 ICON_EU_ENS = DWDProduct(

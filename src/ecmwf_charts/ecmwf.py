@@ -482,7 +482,7 @@ IFS_SINGLE = ProductConfig(
         model="ifs", stream="oper",
         member_types=["fc"], params=_IFS_PARAMS,
     ),
-    analysis_steps=[0, 3],
+    analysis=True,
 )
 
 AIFS_SINGLE = ProductConfig(

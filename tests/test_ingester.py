@@ -1382,8 +1382,8 @@ class TestIngester:
     async def test_reader_serves_analysis_data_ingested_normally(self, store, ingester):
         """End-to-end: data ingested via the normal analysis path must
         be readable back through ``reader.read``. The model is ``ifs``
-        because IFS_SINGLE declares ``analysis_steps=[0,3]`` so the
-        reader's expected-set actually covers what the ingester wrote."""
+        because IFS_SINGLE declares ``analysis=True`` so the reader's
+        expected-set covers the step-0 analysis the ingester wrote."""
         from ecmwf_charts.reader import Reader
 
         run = store.create_run("ifs", datetime(2026, 4, 10, 12))
@@ -1459,13 +1459,13 @@ class TestIngester:
         analysis_run = store.analysis_run("aifs")
         assert store.get_forecasts(analysis_run, "2t") == []
 
-    def test_analysis_steps_filters_per_message_step(self, store, ingester):
-        """A multi-step downloaded file may contain steps that should and
-        shouldn't land in the analysis dir. The decision is per (param,
-        step) against the file's ``"an"`` expected_outputs slots: a step
-        with an "an" slot is copied into the analysis dir, one without
-        isn't. Here the file declares forecast slots for steps 0/6/12 but
-        "an" slots only for 0 and 6."""
+    def test_analysis_copy_routes_per_an_slot(self, store, ingester):
+        """The ingester's analysis copy is driven purely by the file's
+        ``"an"`` expected_outputs slots, step by step -- it's agnostic to
+        which steps the product layer chose to mark. A step with an "an"
+        slot is copied into the analysis dir, one without isn't. Here the
+        file declares forecast slots for steps 0/6/12 but "an" slots only
+        for 0 and 6, and the ingester copies exactly those two."""
         run = make_run(store)
 
         def deliver_multistep(file, target):
@@ -1478,7 +1478,7 @@ class TestIngester:
 
         url = "http://fake/cf_multistep.grib2"
         eo = (_outputs(["cf"], _AIFS_FIXTURE_PARAMS, [0, 6, 12])
-              | _outputs(["an"], _AIFS_FIXTURE_PARAMS, [0, 6]))  # step 12 excluded
+              | _outputs(["an"], _AIFS_FIXTURE_PARAMS, [0, 6]))  # step 12 has no "an" slot
         file = RemoteFile(
             url=url, relative_path="cf_multistep_000H012H.grib2",
             member_type="cf", dedup_key=url,

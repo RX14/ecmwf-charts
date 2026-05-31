@@ -433,9 +433,9 @@ async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office
 @pytest.mark.asyncio
 async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock_office):
     """DWD's reactive dispatcher augments the matched file's expected_outputs
-    with ("an", param, step) slots for analysis-eligible steps, so the
-    worker copies those OMs into the analysis dir. Mirrors the scheduler-side
-    contract from ``test_chase_carries_analysis_slots_on_submitted_files``.
+    with an ("an", param, 0) slot, so the worker copies the step-0 OM into
+    the analysis dir. Mirrors the scheduler-side contract from
+    ``test_chase_carries_analysis_slots_on_submitted_files``.
     """
     from types import SimpleNamespace
     from ecmwf_charts.dwd.events import LogEvent
@@ -452,7 +452,7 @@ async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock
     test_office = _DWDOffice()
     test_office.products = [DWDProduct(
         name="icon-d2-test", model="icon-d2", steps=[0], run_hours=[0],
-        source=source, analysis_steps=[0, 1, 2],
+        source=source, analysis=True,
     )]
 
     submitted: list = []
@@ -468,7 +468,7 @@ async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock
     await test_office._dispatch_events(event_source, fake_ingester, store)
 
     assert len(submitted) == 1
-    # Step 0 is in analysis_steps → the file gains an "an" slot.
+    # analysis=True + step 0 → the file gains an "an" slot.
     assert ("an", "2t", 0) in submitted[0].file.expected_outputs
 
     store.close()
@@ -478,7 +478,7 @@ async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock
 #
 # Each source class implements a different download mechanism (DWD bz2,
 # DWD v1 plain, MF Arome plain, MF Arpege step-ranges, ECMWF S3). The
-# dispatch path that hands ``analysis_steps`` to the ingester differs too
+# dispatch path that hands the ``analysis`` flag to the ingester differs too
 # (alda.log for DWD, Scheduler for ECMWF/MF). A regression at any of
 # those seams could leave analysis silently un-recorded for one model
 # without affecting the others -- that's exactly what happened between
@@ -504,7 +504,7 @@ async def _poll_for_analysis(store, model, param, timeout_s=2.0):
 async def test_dwd_source_saves_analysis_end_to_end(tmp_path, mock_office):
     """DWDSource (icon-d2 et al.) -- alda.log dispatch path. The bug that
     motivated this test class went undetected for 53h because the dispatch
-    silently passed ``analysis_steps=frozenset()`` while everything else
+    silently skipped the analysis augmentation while everything else
     worked."""
     from ecmwf_charts.dwd.events import DWDEventSource
     from ecmwf_charts.dwd.office import DWDProduct, _DWDOffice
@@ -536,7 +536,7 @@ async def test_dwd_source_saves_analysis_end_to_end(tmp_path, mock_office):
     test_office.products = [DWDProduct(
         name="icon-d2-test", model="icon-d2",
         steps=[0], run_hours=[0], source=source,
-        analysis_steps=[0],
+        analysis=True,
     )]
 
     async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -605,7 +605,7 @@ async def test_dwdv1_source_saves_analysis_end_to_end(tmp_path, mock_office):
     test_office.products = [DWDProduct(
         name="icon-d2-ruc-test", model="icon-d2-ruc",
         steps=[0], run_hours=[0], source=source,
-        analysis_steps=[0],
+        analysis=True,
     )]
 
     async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -667,7 +667,7 @@ async def test_meteofrance_arome_source_saves_analysis_end_to_end(tmp_path, mock
         detect_interval_seconds=300,
         chase_file_timeout_seconds=180,
         source=source,
-        analysis_steps=[0],
+        analysis=True,
     )
 
     ingester = Ingester(store, max_workers=1)
@@ -697,9 +697,10 @@ async def test_meteofrance_arome_source_saves_analysis_end_to_end(tmp_path, mock
 
 @pytest.mark.asyncio
 async def test_meteofrance_arpege_source_saves_analysis_end_to_end(tmp_path, mock_office):
-    """MeteoFranceArpegeSource -- multi-step bundle. Analysis decision is
-    per (param, step) against the file's ``"an"`` expected_outputs slots:
-    a single download yields multiple analysis valid_times."""
+    """MeteoFranceArpegeSource -- multi-step bundle. Analysis is the step-0
+    field only: one multi-step download yields exactly one analysis
+    valid_time (the run's init time), with every later step in the bundle a
+    forecast row only."""
     from ecmwf_charts.meteofrance import MeteoFranceArpegeSource
 
     init_time = datetime(2026, 4, 10, 0)
@@ -728,7 +729,7 @@ async def test_meteofrance_arpege_source_saves_analysis_end_to_end(tmp_path, moc
         detect_interval_seconds=300,
         chase_file_timeout_seconds=180,
         source=source,
-        analysis_steps=[0, 6],
+        analysis=True,
     )
 
     ingester = Ingester(store, max_workers=1)
@@ -746,15 +747,14 @@ async def test_meteofrance_arpege_source_saves_analysis_end_to_end(tmp_path, moc
 
     analysis_run = store.analysis_run("arpege-eurat01")
     rows = sorted(store.get_forecasts(analysis_run, "2t"), key=lambda r: r.valid_time)
-    assert [r.valid_time for r in rows] == [
-        "2026-04-10T00:00:00",  # step 0
-        "2026-04-10T06:00:00",  # step 6
-    ]
+    # Only step 0 is analysis -- the run's init time, not the later bundle steps.
+    assert [r.valid_time for r in rows] == ["2026-04-10T00:00:00"]
     assert all(r.member_type == MemberType.AN for r in rows)
-    # Step 12 is in the file but excluded from analysis_steps -- it must
-    # be a forecast row only, not under the analysis run.
+    # Steps 6 and 12 are in the file but are not step 0 -- they must be
+    # forecast rows only, never under the analysis run.
     forecast_run = store.list_runs(model="arpege-eurat01", init_time=init_time)[0]
     forecast_vts = sorted(r.valid_time for r in store.get_forecasts(forecast_run, "2t"))
+    assert "2026-04-10T06:00:00" in forecast_vts
     assert "2026-04-10T12:00:00" in forecast_vts
 
     store.close()
@@ -791,7 +791,7 @@ async def test_ecmwf_source_saves_analysis_end_to_end(tmp_path, mock_office, s3)
         detect_interval_seconds=300,
         chase_file_timeout_seconds=180,
         source=source,
-        analysis_steps=[0],
+        analysis=True,
     )
 
     def head_only(request):
