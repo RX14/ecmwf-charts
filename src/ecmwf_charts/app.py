@@ -52,7 +52,7 @@ async def main():
         store.close()
 
 
-RETENTION_HOURS = 48
+RETENTION_HOURS = 24 * 4
 RETENTION_CHECK_SECONDS = 1800  # 30 min
 
 
