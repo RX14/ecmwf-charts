@@ -141,6 +141,101 @@ class TestWindComponents:
         assert {"10u", "10v"}.issubset(servable)
 
 
+class TestRelativeHumidity:
+    """RH (%) from 2t + 2d (both °C) — the inverse of the Bolton dewpoint
+    recipe, sharing its constants so the two round-trip. GEPS publishes 2r
+    natively; every other model derives it here to feed humidity-consuming
+    recipes (heat index)."""
+
+    def _compute(self, t, td):
+        return RECIPES["2r"][0].compute({"2t": [t], "2d": [td]})[0]
+
+    def test_dewpoint_equal_to_temperature_is_saturation(self):
+        assert self._compute(20.0, 20.0) == pytest.approx(100.0)
+
+    def test_round_trips_with_bolton_dewpoint(self):
+        # Bolton: T=20, RH=50 → Td≈9.27; inverting that Td recovers RH=50.
+        td = RECIPES["2d"][0].compute({"2t": [20.0], "2r": [50.0]})[0]
+        assert self._compute(20.0, td) == pytest.approx(50.0, abs=1e-6)
+
+    def test_lower_dewpoint_means_drier(self):
+        assert self._compute(20.0, 5.0) < self._compute(20.0, 15.0)
+
+    def test_apparent_supersaturation_is_capped_at_100(self):
+        # Noisy data can put Td marginally above T; RH must not exceed 100.
+        assert self._compute(20.0, 21.0) == pytest.approx(100.0)
+
+    def test_propagates_none_in_either_dep(self):
+        assert self._compute(None, 5.0) is None
+        assert self._compute(20.0, None) is None
+
+    def test_per_member_array_handled(self):
+        result = RECIPES["2r"][0].compute({
+            "2t": [20.0, 20.0, None],
+            "2d": [20.0, 5.0, 5.0],
+        })
+        assert result[0] == pytest.approx(100.0)
+        assert result[1] < 100.0
+        assert result[2] is None
+
+
+class TestHeatIndexLu:
+    """Lu & Romps (2022) extended heat index (heatx), °C, from 2t + 2r via
+    pythermalcomfort. The recipe is a thin per-member adapter over the
+    library's vectorized, None-blind function; these tests pin the adapter's
+    contract — faithful delegation, None masking, failure isolation — not the
+    library's physics, which it owns and tests upstream."""
+
+    def _compute(self, t, rh):
+        return RECIPES["heatx"][0].compute({"2t": [t], "2r": [rh]})[0]
+
+    def test_delegates_faithfully_to_library(self):
+        # Return exactly the library's value — no hardcoded magic number
+        # that would rot across pythermalcomfort versions.
+        from pythermalcomfort.models import heat_index_lu
+        expected = float(heat_index_lu(30.0, 70.0, round_output=False).hi)
+        assert self._compute(30.0, 70.0) == pytest.approx(expected)
+
+    def test_hot_humid_feels_hotter_than_air(self):
+        assert self._compute(35.0, 80.0) > 35.0
+
+    def test_cool_is_close_to_air_temperature(self):
+        # Humidity has little leverage when cool; heatx ≈ air temp.
+        assert self._compute(10.0, 50.0) == pytest.approx(10.0, abs=3.0)
+
+    def test_propagates_none_in_either_dep(self):
+        assert self._compute(None, 70.0) is None
+        assert self._compute(30.0, None) is None
+
+    def test_per_member_masks_none_and_computes_rest(self):
+        result = RECIPES["heatx"][0].compute({
+            "2t": [35.0, None, 10.0],
+            "2r": [80.0, 80.0, 50.0],
+        })
+        assert result[0] > 35.0
+        assert result[1] is None
+        assert result[2] == pytest.approx(10.0, abs=3.0)
+
+    def test_solver_failure_isolated_to_member_not_raised(self, monkeypatch):
+        # pythermalcomfort's root solver raises SystemExit (a BaseException,
+        # so `except Exception` wouldn't catch it) on a bad bracket. The
+        # adapter must map that to None for the offending member rather than
+        # let it tear down the stream — and not lose the healthy members.
+        import ecmwf_charts.derivation as d
+        from types import SimpleNamespace
+
+        def boom(tdb, rh, round_output=True):
+            if tdb == 999.0:
+                raise SystemExit("bad bracket")
+            return SimpleNamespace(hi=tdb)
+
+        monkeypatch.setattr(d, "heat_index_lu", boom)
+        result = RECIPES["heatx"][0].compute({
+            "2t": [30.0, 999.0, 31.0], "2r": [50.0, 50.0, 50.0],
+        })
+        assert result == [30.0, None, 31.0]
+
+
 # -- servable_params helper --
 
 class TestServableParams:
@@ -157,6 +252,13 @@ class TestServableParams:
         assert "2r" in ps            # native dep
         assert "t@850hPa" in ps      # native
         assert "dpt@850hPa" not in ps  # PL humidity dropped
+
+    def test_aifs_serves_heat_index_via_rh_chain(self):
+        # AIFS publishes 2t + 2d but not 2r; heatx needs 2t + 2r, and 2r
+        # derives from 2t + 2d — so heatx is servable via a two-step chain.
+        ps = servable_params("aifs", "fc")
+        assert "2r" in ps
+        assert "heatx" in ps
 
     def test_raises_for_unknown_model(self):
         with pytest.raises(ValueError):
@@ -365,6 +467,33 @@ class TestDerivedStreamEmission:
         result = await derived_stream(inner, ["10u", "10si"], 48.86, 2.35, [run])
         # aifs serves both 10u (native) and 10si (derived)
         assert set(result.expected[run.id].params) == {"10u", "10si"}
+
+    @pytest.mark.asyncio
+    async def test_emits_heatx_via_rh_chain(self):
+        """heatx chains two recipes: 2r from native 2t+2d, then heatx from
+        2t+2r. The inner stream is asked only for the natives (2t, 2d); the
+        intermediate 2r materialises in the buffer but isn't emitted (the
+        client asked for heatx, not 2r); only heatx crosses the boundary."""
+        run = _aifs_run()
+        vt = "2026-05-01T00:00:00"
+        sr_t = StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                          member_type="fc", param="2t", values=[35.0])
+        sr_td = StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                           member_type="fc", param="2d", values=[30.0])
+        inner = _fake_inner(
+            inner_points=[sr_t, sr_td],
+            expected_per_run={run.id: RunExpected(
+                model="aifs", init_time="2026-05-01T00:00:00",
+                valid_times=[vt], member_types=["fc"], params=["2t", "2d"],
+            )},
+        )
+        result = await derived_stream(inner, ["heatx"], 48.86, 2.35, [run])
+        points = await _collect(result.points)
+        # inner is asked for the natives feeding the chain, not the chain output
+        assert set(inner.captured["params"]) == {"2t", "2d"}
+        # 2r is a chained intermediate, never surfaced; only heatx is emitted
+        assert [p.param for p in points] == ["heatx"]
+        assert points[0].values[0] > 35.0
 
 
 def _gem_run():

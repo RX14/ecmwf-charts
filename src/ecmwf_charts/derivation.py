@@ -20,6 +20,8 @@ from datetime import datetime
 from math import log
 from typing import Callable
 
+from pythermalcomfort.models import heat_index_lu
+
 from ecmwf_charts.offices import expected_for_run, stored_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
 from ecmwf_charts.store import Run
@@ -47,6 +49,56 @@ def _bolton_2d(values: dict[str, list[float | None]]) -> list[float | None]:
             continue
         gamma = log(rh / 100.0) + 17.67 * t / (t + 243.5)
         out.append(243.5 * gamma / (17.67 - gamma))
+    return out
+
+
+def _rh_from_t_td(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Relative humidity (%) from 2m temperature and dewpoint (both °C) —
+    the inverse of the Bolton dewpoint recipe, sharing its constants so the
+    two round-trip. RH is the ratio of saturation vapour pressure at the
+    dewpoint to that at the temperature. Per-member elementwise.
+
+    RH = 100·exp(17.67·Td/(Td+243.5) − 17.67·T/(T+243.5))
+
+    Capped at 100%: noisy data can put Td marginally above T (apparent
+    supersaturation), which the raw ratio would render as RH > 100.
+    """
+    ts = values["2t"]
+    tds = values["2d"]
+    out: list[float | None] = []
+    for t, td in zip(ts, tds):
+        if t is None or td is None:
+            out.append(None)
+            continue
+        rh = 100.0 * math.exp(
+            17.67 * td / (td + 243.5) - 17.67 * t / (t + 243.5)
+        )
+        out.append(min(100.0, rh))
+    return out
+
+
+def _heat_index_lu(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Lu & Romps (2022) extended heat index (°C) from 2m temperature (°C)
+    and relative humidity (%), via pythermalcomfort. Per-member; masks
+    missing members.
+
+    pythermalcomfort's root solver raises SystemExit — a BaseException, so a
+    plain ``except Exception`` would not catch it — when a member falls
+    outside its convergence domain, and its ``@np.vectorize`` would let one
+    bad member abort the whole batch. So we call per-member and map any
+    solver failure to None rather than let it escape into the stream.
+    """
+    ts = values["2t"]
+    rhs = values["2r"]
+    out: list[float | None] = []
+    for t, rh in zip(ts, rhs):
+        if t is None or rh is None:
+            out.append(None)
+            continue
+        try:
+            out.append(float(heat_index_lu(t, rh, round_output=False).hi))
+        except BaseException:
+            out.append(None)
     return out
 
 
@@ -100,12 +152,18 @@ def _10v_from_speed_dir(values: dict[str, list[float | None]]) -> list[float | N
 # ``_match_recipe`` picks the first whose deps are all native to a given
 # model, so a model that partitions a quantity differently is a pure append.
 RECIPES: dict[str, list[Recipe]] = {
-    "2d":   [Recipe(deps=["2t", "2r"],            compute=_bolton_2d)],
+    "2d":    [Recipe(deps=["2t", "2r"],           compute=_bolton_2d)],
+    # Inverse of 2d, for sources that publish dewpoint but not RH — the
+    # humidity input the heat-index recipe needs. 2d<->2r is a cycle
+    # (like 10si<->10u/10v), resolved by the in-progress guard.
+    "2r":    [Recipe(deps=["2t", "2d"],           compute=_rh_from_t_td)],
     "10si": [Recipe(deps=["10u", "10v"],          compute=_wind_speed("10u", "10v"))],
     # Inverse, for sources that publish speed + direction (Met Office):
     # components from 10si + 10wdir so the u/v-consuming wind-rose works.
     "10u":  [Recipe(deps=["10si", "10wdir"],      compute=_10u_from_speed_dir)],
     "10v":  [Recipe(deps=["10si", "10wdir"],      compute=_10v_from_speed_dir)],
+    # Lu & Romps (2022) extended heat index from 2m temperature + RH.
+    "heatx": [Recipe(deps=["2t", "2r"],           compute=_heat_index_lu)],
 }
 
 

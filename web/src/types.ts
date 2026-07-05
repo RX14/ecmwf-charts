@@ -89,6 +89,7 @@ export const PARAMS: ParamConfig[] = [
     ],
   },
   { key: '2t',  label: '2m Temperature', centerpiece: { kind: 'plume', param: '2t' },  strips: [] },
+  { key: 'heatx', label: 'Heat Index',   centerpiece: { kind: 'plume', param: 'heatx' }, strips: [] },
   { key: '2d',  label: '2m Dewpoint',    centerpiece: { kind: 'plume', param: '2d' },  strips: [] },
   {
     key: 'wind', label: '10m Wind',
