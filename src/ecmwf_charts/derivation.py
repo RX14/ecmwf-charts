@@ -4,8 +4,8 @@ A recipe takes the per-member values for each of its dep params at a
 single (valid_time, member_type) point and produces the per-member
 values for the derived param at that point. The Reader's stream
 applies these when a requested param isn't native to a run but its
-deps are -- e.g. AROME doesn't publish 2d but it does publish 2t and
-2r, so the Reader fetches the deps, applies Bolton 1980, and emits
+deps are -- e.g. CMC GEPS doesn't publish 2d but it does publish 2t
+and 2r, so the Reader fetches the deps, applies Bolton 1980, and emits
 the derived 2d alongside the native step events.
 
 Recipes are universal physics. They don't know which office produced
@@ -50,100 +50,9 @@ def _bolton_2d(values: dict[str, list[float | None]]) -> list[float | None]:
     return out
 
 
-def _random_overlap_tcc(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Total cloud cover via random overlap of low/mid/high layers, the
-    standard NWP assumption when layers are treated as independent.
-
-    TCC = 1 − (1−L)(1−M)(1−H).  Layer values in % (0–100); return same.
-    """
-    lows = values["lcc"]
-    mids = values["mcc"]
-    highs = values["hcc"]
-    out: list[float | None] = []
-    for l, m, h in zip(lows, mids, highs):
-        if l is None or m is None or h is None:
-            out.append(None)
-            continue
-        frac = 1.0 - (1.0 - l / 100.0) * (1.0 - m / 100.0) * (1.0 - h / 100.0)
-        out.append(frac * 100.0)
-    return out
-
-
-def _sum_tp_arome(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Total precipitation = rain + snow + graupel (all mm), elementwise.
-    Definitional sum for AROME, which publishes precipitation by
-    hydrometeor type (rain/snow/graupel)."""
-    rain = values["tirf"]
-    snow = values["tsnowp"]
-    graupel = values["tgrp"]
-    out: list[float | None] = []
-    for r, s, g in zip(rain, snow, graupel):
-        if r is None or s is None or g is None:
-            out.append(None)
-            continue
-        out.append(r + s + g)
-    return out
-
-
-def _bolton_thetae_k(t_k: float, td_k: float, p_hpa: float) -> float:
-    """Bolton 1980 equivalent potential temperature θ_e (K).
-    Eq 21 for T_LCL from T, T_d; eq 38 for θ_e."""
-    t_lcl = 1.0 / (1.0 / (td_k - 56.0) + math.log(t_k / td_k) / 800.0) + 56.0
-    td_c = td_k - 273.15
-    e = 6.112 * math.exp(17.67 * td_c / (td_c + 243.5))
-    r = 0.622 * e / (p_hpa - e)
-    theta = t_k * (1000.0 / p_hpa) ** 0.2854
-    return theta * math.exp((3036.0 / t_lcl - 1.78) * r * (1.0 + 0.448 * r))
-
-
-def _dpt_from_q_t_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Dewpoint at 850 hPa from specific humidity (g/kg) + temperature (°C).
-    Convert q to vapor pressure via mixing ratio, then Bolton 1980 inverse:
-    Td = 243.5γ / (17.67 − γ),  γ = ln(e / 6.112)."""
-    ts = values["t@850hPa"]
-    qs = values["q@850hPa"]
-    out: list[float | None] = []
-    for t, q_g in zip(ts, qs):
-        if t is None or q_g is None or q_g <= 0:
-            out.append(None)
-            continue
-        q = q_g / 1000.0  # g/kg → kg/kg
-        w = q / (1.0 - q)
-        e_hpa = 850.0 * w / (0.622 + w)
-        gamma = math.log(e_hpa / 6.112)
-        out.append(243.5 * gamma / (17.67 - gamma))
-    return out
-
-
-def _dpt_from_r_t(t_key: str, r_key: str):
-    """Closure returning a recipe compute that derives Td from T (°C) and
-    RH (%) at any pressure level. Same Bolton 1980 / Magnus form as the
-    surface ``_bolton_2d`` recipe -- dewpoint depends only on vapour
-    pressure, so the formula is level-agnostic and the keys differ only
-    in which (param@level) bucket they read from. Used for ensemble
-    products (GEPS) that publish RH at PL but not specific humidity.
-
-    Td = 243.5γ / (17.67 − γ),  γ = ln(RH/100) + 17.67·T/(T+243.5)
-    """
-    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
-        ts = values[t_key]
-        rhs = values[r_key]
-        out: list[float | None] = []
-        for t, rh in zip(ts, rhs):
-            if t is None or rh is None or rh <= 0:
-                out.append(None)
-                continue
-            gamma = log(rh / 100.0) + 17.67 * t / (t + 243.5)
-            out.append(243.5 * gamma / (17.67 - gamma))
-        return out
-    return compute
-
-
 def _wind_speed(u_key: str, v_key: str):
     """Closure returning a recipe compute that produces sqrt(u² + v²)
-    elementwise from the named u and v traces. Works for any (u, v)
-    pair — surface 10u/10v → 10si, pressure-level u@850hPa/v@850hPa →
-    ws@850hPa, etc."""
+    elementwise from the named u and v traces (surface 10u/10v → 10si)."""
     def compute(values: dict[str, list[float | None]]) -> list[float | None]:
         us = values[u_key]
         vs = values[v_key]
@@ -187,75 +96,16 @@ def _10v_from_speed_dir(values: dict[str, list[float | None]]) -> list[float | N
     return out
 
 
-def _thw_from_t_dpt_at_850(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Wet-bulb potential temperature at 850 hPa from t + Td (both °C).
-    Compute θ_e via Bolton 1980, then bisect to find the saturated parcel
-    at 1000 hPa with the same θ_e — that temperature is θ_w."""
-    ts = values["t@850hPa"]
-    tds = values["dpt@850hPa"]
-    out: list[float | None] = []
-    for t_c, td_c in zip(ts, tds):
-        if t_c is None or td_c is None:
-            out.append(None)
-            continue
-        target = _bolton_thetae_k(t_c + 273.15, td_c + 273.15, 850.0)
-        # Bisection: θ_w of a saturated parcel monotonically increases with T
-        lo, hi = -80.0, 60.0
-        for _ in range(60):
-            mid = 0.5 * (lo + hi)
-            mid_k = mid + 273.15
-            test = _bolton_thetae_k(mid_k, mid_k, 1000.0)
-            if test < target:
-                lo = mid
-            else:
-                hi = mid
-        out.append(0.5 * (lo + hi))
-    return out
-
-
-def _sum_tp_arpege(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Total precipitation for ARPEGE-family models, which partition
-    differently: by source-process and hydrometeor (convective/large-scale
-    × rain/snow). Sum of the 2x2 split equals total accumulated precip."""
-    crr = values["crr"]
-    lsrr = values["lsrr"]
-    csfwe = values["csfwe"]
-    lsfwe = values["lsfwe"]
-    out: list[float | None] = []
-    for cr, lr, cs, ls in zip(crr, lsrr, csfwe, lsfwe):
-        if cr is None or lr is None or cs is None or ls is None:
-            out.append(None)
-            continue
-        out.append(cr + lr + cs + ls)
-    return out
-
-
-# Recipes keyed by output param. Multiple variants share one output
-# when different models partition the same physical quantity differently
-# (e.g. AROME splits precip by hydrometeor, ARPEGE by source-process).
-# ``_match_recipe`` picks the first variant whose deps are all native to
-# a given model, so adding a third model's variant is a pure append.
+# Recipes keyed by output param. Each output maps to a list of variants;
+# ``_match_recipe`` picks the first whose deps are all native to a given
+# model, so a model that partitions a quantity differently is a pure append.
 RECIPES: dict[str, list[Recipe]] = {
-    "2d":  [Recipe(deps=["2t", "2r"],                          compute=_bolton_2d)],
-    "tcc": [Recipe(deps=["lcc", "mcc", "hcc"],                 compute=_random_overlap_tcc)],
-    "tp":  [
-        Recipe(deps=["tirf", "tsnowp", "tgrp"],                compute=_sum_tp_arome),
-        Recipe(deps=["crr", "lsrr", "csfwe", "lsfwe"],         compute=_sum_tp_arpege),
-    ],
-    "dpt@850hPa":   [
-        Recipe(deps=["q@850hPa", "t@850hPa"],                  compute=_dpt_from_q_t_at_850),
-        Recipe(deps=["r@850hPa", "t@850hPa"],                  compute=_dpt_from_r_t("t@850hPa", "r@850hPa")),
-    ],
-    "dpt@700hPa":   [
-        Recipe(deps=["r@700hPa", "t@700hPa"],                  compute=_dpt_from_r_t("t@700hPa", "r@700hPa")),
-    ],
-    "thw@850hPa": [Recipe(deps=["t@850hPa", "dpt@850hPa"],       compute=_thw_from_t_dpt_at_850)],
-    "10si":       [Recipe(deps=["10u", "10v"],                 compute=_wind_speed("10u", "10v"))],
-    "ws@850hPa":  [Recipe(deps=["u@850hPa", "v@850hPa"],       compute=_wind_speed("u@850hPa", "v@850hPa"))],
+    "2d":   [Recipe(deps=["2t", "2r"],            compute=_bolton_2d)],
+    "10si": [Recipe(deps=["10u", "10v"],          compute=_wind_speed("10u", "10v"))],
     # Inverse, for sources that publish speed + direction (Met Office):
     # components from 10si + 10wdir so the u/v-consuming wind-rose works.
-    "10u":        [Recipe(deps=["10si", "10wdir"],             compute=_10u_from_speed_dir)],
-    "10v":        [Recipe(deps=["10si", "10wdir"],             compute=_10v_from_speed_dir)],
+    "10u":  [Recipe(deps=["10si", "10wdir"],      compute=_10u_from_speed_dir)],
+    "10v":  [Recipe(deps=["10si", "10wdir"],      compute=_10v_from_speed_dir)],
 }
 
 
@@ -368,10 +218,9 @@ async def derived_stream(
     # Per-(run, mt) routing: (direct_set, {derived_param: chosen_recipe}).
     # Keyed on the mt as well as the run because two products of the same
     # model can publish different param sets per member-type bucket --
-    # GDPS (fc) publishes native 2d + q@PL, GEPS (pf) publishes 2r + r@PL
-    # instead, so the fc bucket resolves 2d as direct while the pf bucket
-    # resolves it via the bolton recipe, and dpt@PL picks the q+t variant
-    # for fc but the r+t variant for pf. Routing at the (run, mt) grain
+    # CMC GDPS (fc) publishes native 2d while GEPS (pf) publishes 2r
+    # instead, so the fc bucket resolves 2d as direct and the pf bucket
+    # resolves it via the bolton recipe. Routing at the (run, mt) grain
     # is what lets the emit loop choose correctly when StepResults arrive.
     #
     # Chains: a recipe whose deps include another derived param resolves

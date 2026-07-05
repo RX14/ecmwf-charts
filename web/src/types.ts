@@ -53,11 +53,8 @@ export const MODELS: ModelGroup[] = [
   { label: 'AIFS', apiModels: ['aifs'] },
   { label: 'IFS', apiModels: ['ifs'] },
   { label: 'ICON', apiModels: ['icon'] },
-  { label: 'ICON-EU', apiModels: ['icon-eu'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
-  { label: 'ARPEGE-EU', apiModels: ['arpege-eurat01'] },
-  { label: 'AROME', apiModels: ['arome-france'] },
   { label: 'GEM', apiModels: ['gem'] },
   { label: 'UKMO', apiModels: ['ukmo-global'] },
 ]
@@ -75,13 +72,10 @@ export const MODEL_COLORS: Record<string, string> = {
   AIFS: '#2563eb',
   IFS: '#d97706',
   ICON: '#0891b2',          // cyan
-  'ICON-EU': '#65a30d',     // lime/olive — green family with ICON-D2 but distinct
   'ICON-D2': '#059669',
   'ICON-D2-RUC': '#7c3aed',
-  'ARPEGE-EU': '#a14d65',   // dusty rose — same family as AROME but muted
-  AROME: '#e11d48',
-  GEM: '#b91c1c',           // deep red — maple-leaf nod, distinct from the AROME/ARPEGE rose family
-  UKMO: '#c026d3',          // fuchsia — the open gap between RUC violet and the rose-reds
+  GEM: '#b91c1c',           // deep red — maple-leaf nod
+  UKMO: '#c026d3',          // fuchsia — the open gap between RUC violet and the reds
 }
 
 export const PARAMS: ParamConfig[] = [
@@ -103,18 +97,7 @@ export const PARAMS: ParamConfig[] = [
   },
   { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
-  {
-    key: 'synoptic', label: '850 hPa',
-    centerpiece: { kind: 'filled-plume', top: 't@850hPa', bot: 'dpt@850hPa' },
-    strips: [
-      { kind: 'scalar', param: 'ws@850hPa', ramp: 'wind-pl' },
-      { kind: 'wind-rose', u: 'u@850hPa', v: 'v@850hPa' },
-      // Column moisture: tcwv is IFS-only; AIFS publishes tcw (vapour
-      // + condensate, ~percent looser). Strip alternatives across the
-      // two land in a follow-up; for now this shows for IFS only.
-      { kind: 'scalar', param: 'tcwv', ramp: 'moisture' },
-    ],
-  },
+  { key: 'synoptic', label: '850 hPa', centerpiece: { kind: 'plume', param: 't@850hPa' }, strips: [] },
 ]
 
 export function hasWindData(config: ParamConfig): boolean {

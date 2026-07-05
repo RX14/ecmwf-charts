@@ -472,24 +472,6 @@ class TestExpectedForModel:
         assert len(aifs) == 2
         assert ECMWFOffice.source_for_model("nonexistent") is None
 
-    def test_arome_france_forecast_run(self):
-        """AROME-France: 52 hourly steps (0-51), single deterministic member."""
-        init = datetime(2026, 5, 1, 6)
-        vts, mts = expected_for_run(Run("arome-france", init), since=init, until=None)
-        assert len(vts) == 52
-        assert vts[0] == init.isoformat()
-        assert vts[-1] == (init + timedelta(hours=51)).isoformat()
-        assert mts == ["fc"]
-
-    def test_arome_france_analysis_run_covers_full_day(self):
-        """AROME analysis: 8 run_hours × step 0 = 8 valid_times/day (one
-        analysis per run, at its init time)."""
-        since = datetime(2026, 5, 1, 0)
-        until = datetime(2026, 5, 1, 23)
-        vts, mts = expected_for_run(Run("arome-france", None), since=since, until=until)
-        assert len(vts) == 8
-        assert mts == ["an"]
-
     def test_unknown_model_raises(self):
         """No office claims the model → ValueError. The previous
         ``return [], []`` was silent and would let a typoed model name
@@ -518,34 +500,23 @@ class TestNativeParams:
         assert stored_params("icon-d2", "pf") == expected
 
     def test_cmc_gem_fc_has_2d_pf_has_2r(self):
-        """GDPS (fc) publishes native 2d + q@PL; GEPS (pf, stored from ef)
-        has neither but publishes 2r + r@PL instead. Per-mt natives
-        differ within the same model."""
+        """GDPS (fc) publishes native 2d; GEPS (pf, stored from ef) has no
+        native 2d but publishes 2r instead. Per-mt natives differ within
+        the same model."""
         from ecmwf_charts.offices import stored_params
         fc = stored_params("gem", "fc")
         pf = stored_params("gem", "pf")
         assert "2d" in fc and "2d" not in pf
-        assert "q@850hPa" in fc and "q@850hPa" not in pf
         assert "2r" in pf and "2r" not in fc
-        assert "r@850hPa" in pf and "r@850hPa" not in fc
         # Shared params present in both buckets.
-        assert {"2t", "10u", "10v", "tp", "tcc"} <= fc
-        assert {"2t", "10u", "10v", "tp", "tcc"} <= pf
-
-    def test_arome_france_fc_returns_native_set(self):
-        """AROME's MeteoFranceAromeSource declares the 14 params from SP1+SP2."""
-        from ecmwf_charts.offices import stored_params
-        ps = stored_params("arome-france", "fc")
-        assert "2t" in ps and "2r" in ps and "sp" in ps and "cape" in ps
-        assert "2d" not in ps  # AROME doesn't natively publish 2d
-        assert "tp" not in ps  # AROME publishes tirf/tsnowp/tgrp instead
-        assert "tcc" not in ps  # AROME publishes hcc/mcc/lcc
+        assert {"2t", "10u", "10v", "tp", "tcc", "t@850hPa"} <= fc
+        assert {"2t", "10u", "10v", "tp", "tcc", "t@850hPa"} <= pf
 
     def test_returns_empty_for_unserved_mt(self):
         """A model that has no product serving a given mt returns empty —
-        e.g. arome-france has no ensemble, so pf is empty."""
+        e.g. ifs has fc + pf products but no cf, so cf is empty."""
         from ecmwf_charts.offices import stored_params
-        assert stored_params("arome-france", "pf") == set()
+        assert stored_params("ifs", "cf") == set()
 
     def test_raises_for_unknown_model(self):
         from ecmwf_charts.offices import stored_params

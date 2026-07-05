@@ -6,8 +6,8 @@ and how to download each file. The scheduler and ingester are
 source-agnostic: they iterate files without knowing the data provider's
 URL scheme or download mechanics.
 
-Per-office implementations live in ``ecmwf.py``, ``dwd.py``, and
-``meteofrance.py``. This module only carries the bits genuinely shared
+Per-office implementations live in ``ecmwf.py``, ``dwd/``, ``cmc/``, and
+``metoffice.py``. This module only carries the bits genuinely shared
 across them.
 """
 

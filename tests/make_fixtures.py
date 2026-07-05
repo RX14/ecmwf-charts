@@ -93,18 +93,6 @@ GRID = {
     "jDirectionIncrementInDegrees": 0.25,
 }
 
-# Météo-France AROME 0.01° EURW1S100 — regional, lon0 in 0-360 convention.
-AROME_GRID = {
-    "Ni": 2801, "Nj": 1791,
-    "latitudeOfFirstGridPointInDegrees": 55.4,
-    "latitudeOfLastGridPointInDegrees": 37.5,
-    "longitudeOfFirstGridPointInDegrees": 348.0,
-    "longitudeOfLastGridPointInDegrees": 16.0,
-    "iDirectionIncrementInDegrees": 0.01,
-    "jDirectionIncrementInDegrees": 0.01,
-}
-AROME_N_GRID = AROME_GRID["Ni"] * AROME_GRID["Nj"]
-
 
 def make_values(base: float, step: int, member: int, n: int = N_GRID) -> np.ndarray:
     """Random ±1 around base, reproducible per (base, step, member).
@@ -192,26 +180,6 @@ def write_wmo_triplet_message(
     eccodes.codes_release(msgid)
 
 
-def write_unknown_message(f, base: float, grid: dict = GRID):
-    """A message whose discipline/category/paramNumber falls outside any loaded
-    eccodes table — read back as shortName='unknown'. Mirrors Météo-France
-    local-table products that the ingester must skip."""
-    msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
-    for k, v in grid.items():
-        eccodes.codes_set(msgid, k, v)
-    eccodes.codes_set(msgid, "packingType", "grid_simple")
-    eccodes.codes_set(msgid, "bitsPerValue", 16)
-    eccodes.codes_set(msgid, "discipline", 0)
-    eccodes.codes_set(msgid, "parameterCategory", 16)
-    eccodes.codes_set(msgid, "parameterNumber", 193)
-    eccodes.codes_set(msgid, "dataDate", 20260410)
-    eccodes.codes_set(msgid, "dataTime", 1200)
-    eccodes.codes_set(msgid, "stepRange", "0")
-    eccodes.codes_set_values(msgid, make_values(base, 0, 0, n=grid["Ni"] * grid["Nj"]))
-    eccodes.codes_write(msgid, f)
-    eccodes.codes_release(msgid)
-
-
 def reencode_to_ccsds(src: Path, dst: Path):
     """Re-encode a grid_simple file to CCSDS packing for testing the reverse."""
     with open(src, "rb") as fin, open(dst, "wb") as fout:
@@ -293,15 +261,6 @@ def main():
         write_pressure_level_message(f, "q", 850, base=0.008,  step=0)
         write_pressure_level_message(f, "t", 500, base=243.15, step=0)
     print(f"wrote {pl_path} ({pl_path.stat().st_size} bytes)")
-
-    # AROME-style fixture: sp (Pa) and CAPE_INS (m**2 s**-2) for unit-table tests.
-    # CAPE_INS is a Météo-France local shortName, only resolvable under centre=lfpw.
-    arome_path = FIXTURE_DIR / "arome_units.grib2"
-    with open(arome_path, "wb") as f:
-        write_message(f, "sp", 101325.0, 0, grid=AROME_GRID)
-        write_message(f, "CAPE_INS", 1500.0, 0, centre="lfpw", grid=AROME_GRID)
-        write_unknown_message(f, 0.0, grid=AROME_GRID)
-    print(f"wrote {arome_path} ({arome_path.stat().st_size} bytes)")
 
     # CMC-style fixture: total precipitation and total cloud cover encoded
     # as their WMO triplets (0,1,8) and (0,6,1). eccodes returns

@@ -131,26 +131,16 @@ CMCOffice = _CMCOffice()
 
 # -- CMCProducts --
 
-# Day-1 params: surface + PL@850 and @700. The PL coverage exists for
-# both 850 and 700 in GDPS even though the dashboard currently only
-# consumes 850; the synoptic tab is configured against 850 today and
-# the 700 ingest is the cheap part of the future 700 tab.
-# Params both GDPS and GEPS use AND publish identically. Each product
-# extends this base with what's specific to its dpt derivation path.
-_GEM_PARAMS = [
-    "2t", "10u", "10v", "tp", "tcc",
-    "t@850hPa", "u@850hPa", "v@850hPa",
-    "t@700hPa", "u@700hPa", "v@700hPa",
-]
+# Params both GDPS and GEPS use AND publish identically: surface plus
+# t@850 (the single-plume 850 tab). Each product extends this base with
+# what its surface-dewpoint path needs.
+_GEM_PARAMS = ["2t", "10u", "10v", "tp", "tcc", "t@850hPa"]
 
-# GDPS adds native 2m dewpoint and SPFH at PL -- the q+t variant of the
-# dpt@PL recipe is preferred for accuracy when q is native.
-_GDPS_PARAMS = _GEM_PARAMS + ["2d", "q@850hPa", "q@700hPa"]
+# GDPS publishes native 2m dewpoint.
+_GDPS_PARAMS = _GEM_PARAMS + ["2d"]
 
-# GEPS has no native 2m dewpoint and no SPFH at PL, so it takes the
-# r+t derivation path: 2r feeds _bolton_2d for 2d, r@PL feeds the
-# r+t variant of dpt@PL.
-_GEPS_PARAMS = _GEM_PARAMS + ["2r", "r@850hPa", "r@700hPa"]
+# GEPS has no native 2m dewpoint; 2r feeds _bolton_2d to derive it.
+_GEPS_PARAMS = _GEM_PARAMS + ["2r"]
 
 # GDPS publishes 0..240h by 3h on both 00 and 12 cycles. The schedule
 # is uniform across cycles for the deterministic product, so a flat

@@ -24,7 +24,6 @@ ICON_D2_FIXTURE_DIR = FIXTURE_DIR / "icon-d2"
 ICON_D2_UUID = "c6b12daa91ad64045b26c1b6452a2a20"
 ICON_UUID = "a27b8de618c411e4820ab5b098c6a5c0"
 ICON_EPS_UUID = "ae487d14fe2e11e4af85e50a2a56a360"
-ICON_EU_EPS_UUID = "ae487d28fe2e11e4af85e50a2a56a360"
 
 
 class TestUnstructuredGrid:
@@ -93,33 +92,6 @@ class TestUnstructuredGrid:
         assert 0 <= slices[0].start < 737_280
         assert abs(lat - 48.86) < 0.2  # ~26 km cells → coarser tolerance
         assert abs(lon - 2.35) < 0.2
-
-    def test_icon_eu_eps_grid_loads_with_expected_uuid_and_resolves_near_berlin(self):
-        """ICON-EU-EPS regional European ensemble mesh (~165k cells, ~10 km
-        spacing). Same shape as ICON-EPS but limited-area refined over EU."""
-        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
-        grid = UnstructuredGrid.from_files(
-            _GRIDS_DIR / "icon-eu-eps" / "clat.grib2",
-            _GRIDS_DIR / "icon-eu-eps" / "clon.grib2",
-        )
-        assert grid.uuid == ICON_EU_EPS_UUID
-        slices, lat, lon = grid.nearest(52.52, 13.40)  # Berlin
-        assert 0 <= slices[0].start < 164_984
-        assert abs(lat - 52.52) < 0.1
-        assert abs(lon - 13.40) < 0.1
-
-    def test_icon_eu_eps_raises_for_off_mesh_point(self):
-        """ICON-EU-EPS covers Europe roughly 29–71°N, -25–64°E. New York
-        falls inside the bbox of those lat/lon ranges only if the bbox is
-        loosely interpreted (it doesn't here), but more clearly: Boston
-        is well outside the domain in both lat and lon."""
-        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR, OutOfDomainError
-        grid = UnstructuredGrid.from_files(
-            _GRIDS_DIR / "icon-eu-eps" / "clat.grib2",
-            _GRIDS_DIR / "icon-eu-eps" / "clon.grib2",
-        )
-        with pytest.raises(OutOfDomainError):
-            grid.nearest(42.36, -71.06)  # Boston
 
     def test_clat_clon_uuid_mismatch_raises(self, tmp_path):
         """If clat and clon disagree on uuidOfHGrid, loading is a hard
@@ -248,106 +220,6 @@ class TestRegularGrid:
         assert s180[0] == s0[0]  # same lat → same row
         assert s180[1] != s0[1]  # different lon0 → different col
 
-    def test_regional_grid_resolves_in_domain_point(self):
-        """AROME EURW1S100 is regional, lon0 in 0-360 convention. Paris is well
-        inside the domain; the nearest cell must reflect the actual location."""
-        from ecmwf_charts.reader import GRID_REGISTRY
-        arome = GRID_REGISTRY["meteofrance_eurw1s100"]
-        _, lat, lon = arome.nearest(48.86, 2.35)
-        assert abs(lat - 48.86) < 0.01
-        assert abs(lon - 2.35) < 0.01
-
-    def test_regional_grid_raises_for_out_of_lon_domain(self):
-        """Boston is on the wrong side of the Atlantic — outside AROME's domain."""
-        import pytest
-        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
-        arome = GRID_REGISTRY["meteofrance_eurw1s100"]
-        with pytest.raises(OutOfDomainError):
-            arome.nearest(42.36, -71.06)
-
-    def test_icon_eu_resolves_in_domain_point(self):
-        """ICON-EU is a regional grid that scans south-first — encoded as
-        negative dlat with lat0 at the southern edge. Berlin should map
-        cleanly to a row in the middle of the grid."""
-        from ecmwf_charts.reader import GRID_REGISTRY
-        eu = GRID_REGISTRY["dwd_icon_eu"]
-        slices, lat, lon = eu.nearest(52.52, 13.40)
-        assert abs(lat - 52.52) < 0.0625
-        assert abs(lon - 13.40) < 0.0625
-        # Row should be in the upper half (Berlin is well north of the 29.5°
-        # south edge in a 657-row grid).
-        assert slices[0].start > 300
-
-    def test_icon_eu_resolves_at_southern_boundary(self):
-        """lat=29.5 is the south edge → row 0."""
-        from ecmwf_charts.reader import GRID_REGISTRY
-        eu = GRID_REGISTRY["dwd_icon_eu"]
-        slices, lat, _ = eu.nearest(29.5, 0.0)
-        assert slices[0].start == 0
-        assert lat == 29.5
-
-    def test_arpege_eurat01_resolves_in_domain_point(self):
-        """ARPEGE 0.1° EURAT01: 72N-20N × 32W-42E, north-first scan (positive
-        dlat). Paris is well inside the domain; the nearest cell must
-        reflect the actual location."""
-        from ecmwf_charts.reader import GRID_REGISTRY
-        grid = GRID_REGISTRY["arpege_eurat01"]
-        _, lat, lon = grid.nearest(48.86, 2.35)
-        assert abs(lat - 48.86) < 0.1
-        assert abs(lon - 2.35) < 0.1
-
-    def test_arpege_eurat01_resolves_at_northern_boundary(self):
-        """lat=72 is the north edge → row 0 (north-first scan)."""
-        from ecmwf_charts.reader import GRID_REGISTRY
-        grid = GRID_REGISTRY["arpege_eurat01"]
-        slices, lat, _ = grid.nearest(72.0, 0.0)
-        assert slices[0].start == 0
-        assert lat == 72.0
-
-    def test_arpege_eurat01_raises_for_out_of_lon_domain(self):
-        """Boston (-71°E) is west of the 32W western boundary — outside the
-        EURAT01 domain. The grid must refuse to resolve."""
-        import pytest
-        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
-        grid = GRID_REGISTRY["arpege_eurat01"]
-        with pytest.raises(OutOfDomainError):
-            grid.nearest(42.36, -71.06)
-
-    def test_icon_eu_resolves_at_northern_boundary(self):
-        """lat=70.5 is the north edge → row nj-1."""
-        from ecmwf_charts.reader import GRID_REGISTRY
-        eu = GRID_REGISTRY["dwd_icon_eu"]
-        slices, lat, _ = eu.nearest(70.5, 0.0)
-        assert slices[0].start == 656  # nj-1
-        assert lat == 70.5
-
-    def test_icon_eu_raises_for_far_south_point(self):
-        """ICON-EU doesn't cover anywhere south of 29.5°."""
-        import pytest
-        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
-        eu = GRID_REGISTRY["dwd_icon_eu"]
-        with pytest.raises(OutOfDomainError):
-            eu.nearest(0.0, 0.0)   # equator
-
-    def test_icon_eu_raises_for_far_west_point(self):
-        """ICON-EU starts at lon0=336.5 (=-23.5°) and spans 86.25° east, so
-        anywhere west of about -23.5° is outside the domain."""
-        import pytest
-        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
-        eu = GRID_REGISTRY["dwd_icon_eu"]
-        with pytest.raises(OutOfDomainError):
-            eu.nearest(50.0, -71.06)   # Boston
-
-    def test_regional_grid_raises_for_out_of_lat_domain(self):
-        """AROME covers ~37–55°N. Latitudes outside that range raise."""
-        import pytest
-        from ecmwf_charts.reader import GRID_REGISTRY, OutOfDomainError
-        arome = GRID_REGISTRY["meteofrance_eurw1s100"]
-        with pytest.raises(OutOfDomainError):
-            arome.nearest(70.0, 2.0)   # too far north
-        with pytest.raises(OutOfDomainError):
-            arome.nearest(20.0, 2.0)   # too far south
-
 
 # -- OM metadata --
 
@@ -388,9 +260,9 @@ class TestOmGridAndData:
             _om_grid_and_data(reader, param="newparam")
         reader.close()
 
-    def test_unit_mismatch_raises_for_arome_native_param(self, tmp_path):
+    def test_unit_mismatch_raises(self, tmp_path):
         """If a future ingester change drifts on encoding (e.g. forgot the
-        Pa→hPa conversion), reading sp data with the wrong unit must raise
+        K→°C conversion), reading 2t data with the wrong unit must raise
         rather than silently delivering wrong-magnitude values to the client."""
         from ecmwf_charts.reader import _om_grid_and_data
         from omfiles import OmFileWriter
@@ -399,15 +271,15 @@ class TestOmGridAndData:
         writer = OmFileWriter(str(om_path))
         data_var = writer.write_array(arr, chunks=[3, 3, 1], scale_factor=1.0,
                                       add_offset=0.0, name="data")
-        grid_var = writer.write_scalar("meteofrance_eurw1s100", name="grid")
-        # Wrong unit — should be "hPa"
-        unit_var = writer.write_scalar("Pa", name="unit")
+        grid_var = writer.write_scalar("ecmwf_0.25_180", name="grid")
+        # Wrong unit — should be "°C"
+        unit_var = writer.write_scalar("K", name="unit")
         root = writer.write_group("root", children=[data_var, grid_var, unit_var])
         writer.close(root)
 
         reader = OmFileReader(str(om_path))
         with pytest.raises(ValueError, match="[Uu]nit"):
-            _om_grid_and_data(reader, param="sp")
+            _om_grid_and_data(reader, param="2t")
         reader.close()
 
 
@@ -757,25 +629,25 @@ class TestStream:
         terminates instead of polling forever for files that will never
         arrive."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        arome_run = store.create_run("arome-france", INIT_TIME)
+        run = store.create_run("aifs", INIT_TIME)
         reader = Reader(store)
-        # skt (surface temperature) is in PARAM_UNITS but no model
+        # skt (surface temperature) is in the param registry but no model
         # publishes it natively and no recipe derives it.
-        result = await reader.stream(["skt"], 48.86, 2.35, [arome_run])
-        assert "skt" not in result.expected[arome_run.id].params
+        result = await reader.stream(["skt"], LAT, LON, [run])
+        assert "skt" not in result.expected[run.id].params
         points = await _collect(result.points)
         assert points == []
         store.close()
 
     @pytest.mark.asyncio
     async def test_mixed_request_yields_for_runs_that_serve_each_param(self, tmp_path):
-        """Two runs, request [2t, sp]: 2t is servable by both → both runs
-        yield it. sp is native to AROME only (AIFS has no surface pressure
-        param) → only AROME yields sp. AIFS excluded from sp's expected;
-        AROME's expected.params contains both."""
+        """Two runs, request [2t, t@850hPa]: 2t is servable by both → both
+        runs yield it. t@850hPa is native to AIFS only (ICON-D2 has no
+        pressure-level params) → only AIFS advertises it. ICON-D2 excluded
+        from t@850hPa's expected; AIFS's expected.params contains both."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         aifs_run = store.create_run("aifs", INIT_TIME)
-        arome_run = store.create_run("arome-france", INIT_TIME)
+        icon_d2_run = store.create_run("icon-d2", INIT_TIME)
         store.register_forecasts(
             aifs_run, VALID_TIMES[0], MemberType.CF, "https://test/cf_000",
             [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
@@ -786,26 +658,26 @@ class TestStream:
             return [VALID_TIMES[0]], ["cf"]
 
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
-            result = await reader.stream(["2t", "sp"], 48.86, 2.35, [aifs_run, arome_run])
-            assert set(result.expected[arome_run.id].params) == {"2t", "sp"}
-            assert "sp" not in result.expected[aifs_run.id].params
-            assert "2t" in result.expected[aifs_run.id].params
+            result = await reader.stream(["2t", "t@850hPa"], 52.52, 13.40, [aifs_run, icon_d2_run])
+            assert set(result.expected[aifs_run.id].params) == {"2t", "t@850hPa"}
+            assert "t@850hPa" not in result.expected[icon_d2_run.id].params
+            assert "2t" in result.expected[icon_d2_run.id].params
         store.close()
 
     @pytest.mark.asyncio
-    async def test_init_event_carries_units_for_arome_stored_params(self, tmp_path):
+    async def test_init_event_carries_units_for_stored_params(self, tmp_path):
         """The stream's init event sends each requested param's display unit
-        to the client. AROME native params (sp, cape, etc.) must have
-        meaningful unit strings, not empty fallbacks."""
+        to the client. Native params must have meaningful unit strings, not
+        empty fallbacks."""
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
-        run = store.create_run("arome-france", INIT_TIME)
+        run = store.create_run("aifs", INIT_TIME)
         reader = Reader(store)
         result = await reader.stream(
-            ["sp", "cape", "max_10efg"], 48.86, 2.35, [run],
+            ["tp", "10u", "tcc"], LAT, LON, [run],
         )
         result.stop()  # don't iterate the polling loop
         units = {p.code: p.display_unit for p in result.params}
-        assert units == {"sp": "hPa", "cape": "J/kg", "max_10efg": "m/s"}
+        assert units == {"tp": "mm", "10u": "m/s", "tcc": "%"}
         store.close()
 
     @pytest.mark.asyncio
@@ -821,8 +693,8 @@ class TestStream:
             aifs_run, VALID_TIMES[0], MemberType.CF, "https://test/cf_000",
             [("2t", OM_FIXTURE_DIR / "cf_2t_000.om")],
         )
-        # Out-of-domain: arome-france covers Western Europe only
-        arome_run = store.create_run("arome-france", INIT_TIME)
+        # Out-of-domain: icon-d2 covers Germany only
+        icon_d2_run = store.create_run("icon-d2", INIT_TIME)
         reader = Reader(store)
 
         # Constrain expected set to the single registered (cf, step 0) so the
@@ -831,17 +703,17 @@ class TestStream:
             return [VALID_TIMES[0]], ["cf"]
 
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
-            # Boston: inside aifs grid, outside AROME-France grid
-            result = await reader.stream(["2t"], 42.36, -71.06, [aifs_run, arome_run])
+            # Boston: inside aifs grid, outside the ICON-D2 (Germany) grid
+            result = await reader.stream(["2t"], 42.36, -71.06, [aifs_run, icon_d2_run])
             assert aifs_run.id in result.expected
-            assert arome_run.id not in result.expected
+            assert icon_d2_run.id not in result.expected
 
             points = await _collect(result.points)
         aifs_points = [p for p in points if p.run_id == aifs_run.id]
-        arome_points = [p for p in points if p.run_id == arome_run.id]
+        icon_d2_points = [p for p in points if p.run_id == icon_d2_run.id]
         assert len(aifs_points) == 1
         assert aifs_points[0].values[0] is not None
-        assert arome_points == []
+        assert icon_d2_points == []
         store.close()
 
     @pytest.mark.asyncio

@@ -20,7 +20,6 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 # Default expected_params sets covering what each fixture provides.
 _AIFS_FIXTURE_PARAMS = {"2t", "2d"}
-_AROME_FIXTURE_PARAMS = {"sp", "cape"}  # CAPE_INS in the GRIB → cape via alias
 
 
 def _outputs(stored_mts, params, steps=(0,)):
@@ -176,26 +175,6 @@ class TestConvertToOm:
         params = sorted(p for p, _, _ in result)
         assert params == ["2d", "2t"]
 
-    def test_arome_grid_written_to_om(self, tmp_path):
-        """OM files from AROME GRIBs carry the meteofrance_eurw1s100 grid id."""
-        from ecmwf_charts.ingester import _convert_to_om
-        from omfiles import OmFileReader
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
-        om_path = next(path for p, _, path in result if p == "sp")
-        reader = OmFileReader(str(om_path))
-        assert reader.get_child_by_name("grid").read_scalar() == "meteofrance_eurw1s100"
-        reader.close()
-
-    def test_skips_unknown_shortname(self, tmp_path):
-        """Local-table products (Météo-France SP1/SP2 packages contain many
-        params with shortNames eccodes doesn't recognize, reported as
-        'unknown') are dropped via the expected_params filter rather than
-        failing the whole conversion."""
-        from ecmwf_charts.ingester import _convert_to_om
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
-        params = sorted(p for p, _, _ in result)
-        assert params == ["cape", "sp"]
-
     def test_resolves_wmo_triplet_when_shortname_unknown(self, tmp_path):
         """CMC publishes total precipitation as the WMO triplet (0,1,8)
         which eccodes' bundled tables don't map to a shortName -- it
@@ -226,69 +205,20 @@ class TestConvertToOm:
         assert reader.get_child_by_name("unit").read_scalar() == "%"
         reader.close()
 
-    def test_pa_converted_to_hpa(self, tmp_path):
-        """sp (Pa) values should be in hPa (×0.01), not raw Pa."""
-        from ecmwf_charts.ingester import _convert_to_om
-        from omfiles import OmFileReader
-        import numpy as np
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
-        om_path = next(path for p, _, path in result if p == "sp")
-        reader = OmFileReader(str(om_path))
-        assert reader.get_child_by_name("unit").read_scalar() == "hPa"
-        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
-        reader.close()
-        assert 1010 < val < 1015  # hPa range, not ~101325 Pa
-
-    def test_cape_passthrough_jkg(self, tmp_path):
-        """MF CAPE (m**2 s**-2) values pass through as J/kg with no conversion;
-        the GRIB shortName ``CAPE_INS`` is aliased to the canonical ``cape``
-        before storage."""
-        from ecmwf_charts.ingester import _convert_to_om
-        from omfiles import OmFileReader
-        import numpy as np
-        result = _convert_to_om(FIXTURES / "arome_units.grib2", tmp_path, "fc", expected_outputs=_outputs(["fc"], _AROME_FIXTURE_PARAMS))["fc"]
-        om_path = next(path for p, _, path in result if p == "cape")
-        reader = OmFileReader(str(om_path))
-        assert reader.get_child_by_name("unit").read_scalar() == "J/kg"
-        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
-        reader.close()
-        assert 1499 < val < 1501  # passthrough, ~1500 J/kg
-
     def test_pressure_level_messages_stored_under_at_codes(self, tmp_path):
         """Pressure-level GRIB messages — shortName=t at typeOfLevel=isobaricInhPa,
         various levels — get stored under our canonical ``@``-code form
-        (``t@850hPa``, ``r@850hPa``). The ingester reads typeOfLevel and
-        level from each message and hands them to Param.from_grib, which
-        constructs the canonical code."""
+        (``t@850hPa``). The ingester reads typeOfLevel and level from each
+        message and hands them to Param.from_grib, which constructs the
+        canonical code."""
         from ecmwf_charts.ingester import _convert_to_om
         result = _convert_to_om(
             FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
-            # t@500hPa is in the file but not requested
-            expected_outputs=_outputs(["fc"], {"t@850hPa", "r@850hPa"}),
+            # r@850hPa, q@850hPa and t@500hPa are in the file but not requested
+            expected_outputs=_outputs(["fc"], {"t@850hPa"}),
         )["fc"]
         params = sorted(p for p, _, _ in result)
-        assert params == ["r@850hPa", "t@850hPa"]
-
-    def test_specific_humidity_kg_per_kg_converted_to_g_per_kg(self, tmp_path):
-        """``q`` arrives from GRIB in kg/kg; the ingester converts to the
-        display unit g/kg via ×1000. Both the unit scalar and the stored
-        cell value must reflect the conversion — predict the expected
-        g/kg value from the deterministic fixture base."""
-        from ecmwf_charts.ingester import _convert_to_om
-        from omfiles import OmFileReader
-        from make_fixtures import make_values
-        import numpy as np
-        result = _convert_to_om(
-            FIXTURES / "cf_pl_t_r_q_850_t_500.grib2", tmp_path, "fc",
-            expected_outputs=_outputs(["fc"], {"q@850hPa"}),
-        )["fc"]
-        om_path = next(path for p, _, path in result if p == "q@850hPa")
-        reader = OmFileReader(str(om_path))
-        assert reader.get_child_by_name("unit").read_scalar() == "g/kg"
-        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
-        reader.close()
-        expected = make_values(0.008, 0, 0)[0] * 1000.0  # ×1000 conversion
-        assert abs(val - expected) < 0.5
+        assert params == ["t@850hPa"]
 
     def test_pressure_level_expected_but_missing_returns_what_was_found(self, tmp_path):
         """If expected_params declares an @-code the GRIB file doesn't
@@ -810,64 +740,6 @@ class TestGribVerification:
         assert any("Missing data" in m and "cf" in m for m in caplog.messages)
 
 
-class TestAccumulatedRateUnit:
-    """ARPEGE-family precip components (e.g. ``crr``) carry the WMO
-    base-unit label ``kg m**-2 s**-1`` (a rate), but their actual GRIB
-    value is the time-integral over the accumulation window in kg/m².
-    The ingester must read typeOfStatisticalProcessing=1 and override
-    the unit to ``kg m**-2`` so the values land in the OM as mm of
-    accumulated precipitation. Otherwise the ingester would fail with
-    an "Unknown GRIB unit" error and the precip components would never
-    reach the store."""
-
-    def _build_accumulated_crr(self, tmp_path):
-        """Synthesise a single GRIB message: shortName=crr, accumulation
-        template (PDT 8), typeOfStatProc=1, value 5.0 kg/m² over the
-        0..12h window. shortName is set BEFORE switching templates so
-        eccodes preserves the discipline/category/number triplet."""
-        import eccodes
-        import numpy as np
-        path = tmp_path / "accum_crr.grib2"
-        msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
-        eccodes.codes_set(msgid, "shortName", "crr")
-        # AROME 0.01° EURW1S100 grid so it's recognised by GRID_REGISTRY.
-        eccodes.codes_set(msgid, "Ni", 2801)
-        eccodes.codes_set(msgid, "Nj", 1791)
-        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", 55.4)
-        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 348.0)
-        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 37.5)
-        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 16.0)
-        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.01)
-        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.01)
-        # Accumulation template after shortName so the triplet survives.
-        eccodes.codes_set(msgid, "productDefinitionTemplateNumber", 8)
-        eccodes.codes_set(msgid, "typeOfStatisticalProcessing", 1)
-        eccodes.codes_set(msgid, "indicatorOfUnitForTimeRange", 1)
-        eccodes.codes_set(msgid, "lengthOfTimeRange", 12)
-        eccodes.codes_set_values(msgid, np.full(2801 * 1791, 5.0, dtype=np.float64))
-        with open(path, "wb") as f:
-            eccodes.codes_write(msgid, f)
-        eccodes.codes_release(msgid)
-        return path
-
-    def test_accumulated_kg_per_m2_s_treated_as_mm(self, tmp_path):
-        """A value of 5.0 (kg/m² over the accumulation window) should
-        land in the OM as 5.0 mm, not be rejected as an unknown unit
-        and not be scaled as if it were a rate."""
-        from ecmwf_charts.ingester import _convert_to_om
-        from omfiles import OmFileReader
-        import numpy as np
-        grib = self._build_accumulated_crr(tmp_path)
-        # 0..12h accumulation window → endStep 12.
-        result = _convert_to_om(grib, tmp_path, "fc", expected_outputs=_outputs(["fc"], {"crr"}, [12]))["fc"]
-        om_path = next(path for p, _, path in result if p == "crr")
-        reader = OmFileReader(str(om_path))
-        assert reader.get_child_by_name("unit").read_scalar() == "mm"
-        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
-        reader.close()
-        assert abs(val - 5.0) < 0.5  # OM scale_factor 10 for mm gives ~0.1 precision
-
-
 class TestParamVerification:
     """Param mismatch detection in _download."""
 
@@ -935,25 +807,25 @@ class TestIdentifyGrid:
             finally:
                 eccodes.codes_release(msgid)
 
-    def test_south_first_scan_resolves_to_icon_eu_grid(self, tmp_path):
-        """ICON-EU's GRIB has scanningMode bit 0x40 (south-first scan) with
+    def test_south_first_scan_resolves_to_geps_grid(self, tmp_path):
+        """CMC GEPS's GRIB has scanningMode bit 0x40 (south-first scan) with
         lat0 at the southern edge. _identify_grid must negate dlat before
-        comparing against the registry so that the south-first ICON-EU
-        layout matches the stored RegularGrid (lat0=29.5, dlat=-0.0625)."""
+        comparing against the registry so that the south-first layout
+        matches the stored RegularGrid (lat0=-90.0, dlat=-0.5)."""
         import eccodes
         from ecmwf_charts.ingester import _identify_grid
-        path = tmp_path / "icon-eu-shaped.grib2"
+        path = tmp_path / "geps-shaped.grib2"
         msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
-        eccodes.codes_set(msgid, "Ni", 1377)
-        eccodes.codes_set(msgid, "Nj", 657)
-        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", 29.5)
-        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 336.5)
-        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 70.5)
-        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 62.5)
-        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.0625)
-        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.0625)
+        eccodes.codes_set(msgid, "Ni", 720)
+        eccodes.codes_set(msgid, "Nj", 361)
+        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", -90.0)
+        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 0.0)
+        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 90.0)
+        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 359.5)
+        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.5)
+        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.5)
         eccodes.codes_set(msgid, "scanningMode", 64)
-        eccodes.codes_set_values(msgid, [0.0] * (1377 * 657))
+        eccodes.codes_set_values(msgid, [0.0] * (720 * 361))
         with open(path, "wb") as f:
             eccodes.codes_write(msgid, f)
         eccodes.codes_release(msgid)
@@ -961,36 +833,7 @@ class TestIdentifyGrid:
         with open(path, "rb") as f:
             msgid = eccodes.codes_grib_new_from_file(f)
             try:
-                assert _identify_grid(msgid) == "dwd_icon_eu"
-            finally:
-                eccodes.codes_release(msgid)
-
-    def test_arpege_eurat01_grid_resolves(self, tmp_path):
-        """ARPEGE 0.1° EURAT01: 741x521 north-first regular lat-lon with
-        lon0 in 0-360 convention (328.0 = -32.0). _identify_grid must
-        recognise this layout as ``arpege_eurat01``."""
-        import eccodes
-        from ecmwf_charts.ingester import _identify_grid
-        path = tmp_path / "arpege-shaped.grib2"
-        msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
-        eccodes.codes_set(msgid, "Ni", 741)
-        eccodes.codes_set(msgid, "Nj", 521)
-        eccodes.codes_set(msgid, "latitudeOfFirstGridPointInDegrees", 72.0)
-        eccodes.codes_set(msgid, "longitudeOfFirstGridPointInDegrees", 328.0)
-        eccodes.codes_set(msgid, "latitudeOfLastGridPointInDegrees", 20.0)
-        eccodes.codes_set(msgid, "longitudeOfLastGridPointInDegrees", 42.0)
-        eccodes.codes_set(msgid, "iDirectionIncrementInDegrees", 0.1)
-        eccodes.codes_set(msgid, "jDirectionIncrementInDegrees", 0.1)
-        eccodes.codes_set(msgid, "scanningMode", 0)  # north-first
-        eccodes.codes_set_values(msgid, [0.0] * (741 * 521))
-        with open(path, "wb") as f:
-            eccodes.codes_write(msgid, f)
-        eccodes.codes_release(msgid)
-
-        with open(path, "rb") as f:
-            msgid = eccodes.codes_grib_new_from_file(f)
-            try:
-                assert _identify_grid(msgid) == "arpege_eurat01"
+                assert _identify_grid(msgid) == "cmc_geps_0.5"
             finally:
                 eccodes.codes_release(msgid)
 
@@ -1421,33 +1264,6 @@ class TestIngester:
             assert any(sr.param == "2t" for sr in results)
         finally:
             stream.stop()
-
-    def test_ingests_with_real_meteofrance_source(self, store, ingester, mock_office):
-        """Ingester must handle a real MeteoFranceAromeSource through the
-        full convert pipeline — exercises the source protocol contract that
-        `.params` exists for downstream filtering."""
-        from ecmwf_charts.meteofrance import MeteoFranceAromeSource
-
-        real_source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["sp", "cape"]},
-        )
-        # Stub the network: copy the AROME bulk-grib fixture as the download.
-        real_source.download = lambda f, t: shutil.copy(FIXTURES / "arome_units.grib2", t)
-
-        run = store.create_run("arome-france", datetime(2026, 4, 10, 0))
-        # Use the real source's files_for_run so the RemoteFile carries the
-        # AROME expected_params (not the AIFS default in make_file).
-        files = real_source.files_for_run(datetime(2026, 4, 10, 0), [0])
-        ingester.submit(DownloadJob(run=run, file=files[0], source=real_source))
-        _drain(ingester)
-
-        # Fixture's two known shortNames should land; CAPE_INS is aliased
-        # to cape before storage. Everything else gets filtered out by
-        # the expected_params defense.
-        assert len(store.get_forecasts(run, "sp")) == 1
-        assert len(store.get_forecasts(run, "cape")) == 1
 
     def test_analysis_false_does_not_copy(self, store, ingester):
         """When analysis=False (default), no analysis row is created."""

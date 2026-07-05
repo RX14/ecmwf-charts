@@ -120,8 +120,8 @@ def _build_init_payload(result) -> dict:
       labels; the other fields let the FE render labels for codes like
       ``t@850hPa`` without re-parsing them client-side.
     - per-run `params`: requested → only those this run yields (trace
-      filtering — e.g. don't draw an AROME line on a chart for a param
-      AROME doesn't natively produce).
+      filtering — e.g. don't draw an ICON-D2 line on a chart for a param
+      ICON-D2 doesn't natively produce).
     """
     return {
         "lat": result.lat,

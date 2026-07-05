@@ -197,8 +197,8 @@ class TestStream:
                     valid_times=[], member_types=["fc"],
                     params=["2t", "2d"],
                 ),
-                "arome_run": RunExpected(
-                    model="arome-france", init_time="2026-05-01T06:00:00",
+                "icond2_run": RunExpected(
+                    model="icon-d2", init_time="2026-05-01T06:00:00",
                     valid_times=[], member_types=["fc"],
                     params=["2t"],
                 ),
@@ -210,7 +210,7 @@ class TestStream:
         assert payload["params"]["2t"]["unit"] == "°C"
         assert payload["params"]["2d"]["unit"] == "°C"
         assert set(payload["runs"]["aifs_run"]["params"]) == {"2t", "2d"}
-        assert payload["runs"]["arome_run"]["params"] == ["2t"]
+        assert payload["runs"]["icond2_run"]["params"] == ["2t"]
 
     def test_init_payload_params_carry_structured_metadata(self):
         """Each requested param in the init payload carries its structured
@@ -222,12 +222,12 @@ class TestStream:
         from ecmwf_charts.reader import RunExpected, StreamResult
         result = StreamResult(
             lat=0.0, lon=0.0,
-            params=[Param.from_code(c) for c in ("2t", "t@850hPa", "tcwv")],
+            params=[Param.from_code(c) for c in ("2t", "t@850hPa", "tcc")],
             expected={
                 "r": RunExpected(
                     model="m", init_time="2026-04-10T12:00:00",
                     valid_times=[], member_types=["fc"],
-                    params=["2t", "t@850hPa", "tcwv"],
+                    params=["2t", "t@850hPa", "tcc"],
                 ),
             },
             points=None, _stop_event=None,
@@ -241,7 +241,7 @@ class TestStream:
             "unit": "°C", "wmo_short": "t",
             "leveltype": "isobaricInhPa", "level": 850,
         }
-        assert payload["params"]["tcwv"] == {
-            "unit": "mm", "wmo_short": "tcwv",
+        assert payload["params"]["tcc"] == {
+            "unit": "%", "wmo_short": "tcc",
             "leveltype": "entireAtmosphere", "level": 0,
         }

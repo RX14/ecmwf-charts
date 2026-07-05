@@ -477,9 +477,9 @@ async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock
 # -- Per-source: end-to-end analysis recording --
 #
 # Each source class implements a different download mechanism (DWD bz2,
-# DWD v1 plain, MF Arome plain, MF Arpege step-ranges, ECMWF S3). The
+# DWD v1 plain, ECMWF S3). The
 # dispatch path that hands the ``analysis`` flag to the ingester differs too
-# (alda.log for DWD, Scheduler for ECMWF/MF). A regression at any of
+# (alda.log for DWD, Scheduler for ECMWF). A regression at any of
 # those seams could leave analysis silently un-recorded for one model
 # without affecting the others -- that's exactly what happened between
 # 2026-05-16 and 2026-05-18 when the DWD alda.log dispatch landed without
@@ -634,128 +634,6 @@ async def test_dwdv1_source_saves_analysis_end_to_end(tmp_path, mock_office):
     assert len(rows) == 1
     assert rows[0].valid_time == init_time.isoformat()
     assert rows[0].member_type == MemberType.AN
-
-    store.close()
-
-
-@pytest.mark.asyncio
-async def test_meteofrance_arome_source_saves_analysis_end_to_end(tmp_path, mock_office):
-    """MeteoFranceAromeSource -- Scheduler dispatch + plain httpx download."""
-    from ecmwf_charts.meteofrance import MeteoFranceAromeSource
-
-    init_time = datetime(2026, 4, 10, 0)
-    now = datetime(2026, 4, 10, 8)
-    store = Store(tmp_path / "test.db", tmp_path / "gribs")
-
-    grib_bytes = (FIXTURES / "cf_000.grib2").read_bytes()
-
-    def handler(request):
-        if request.url.path.endswith(".grib2"):
-            return httpx.Response(200, content=grib_bytes)
-        return httpx.Response(404)
-
-    office = mock_office(handler=handler)
-    source = MeteoFranceAromeSource(
-        office=office, endpoint="arome", subgroup="001",
-        member_type="fc", packages={"SP1": ["2t"]},
-    )
-    config = ProductConfig(
-        name="arome-test", model="arome-france",
-        steps=[0], run_hours=[0],
-        earliest_release_minutes=300,
-        initial_detect_interval_seconds=300,
-        detect_interval_seconds=300,
-        chase_file_timeout_seconds=180,
-        source=source,
-        analysis=True,
-    )
-
-    ingester = Ingester(store, max_workers=1)
-    ingester.start()
-    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    scheduler = Scheduler(store, ingester, config, http=async_http, clock=lambda: now)
-    stop = asyncio.Event()
-
-    try:
-        await scheduler._process_run(init_time, stop)
-        ingester._queue.join()
-    finally:
-        ingester.stop()
-        await async_http.aclose()
-
-    analysis_run = store.analysis_run("arome-france")
-    rows = store.get_forecasts(analysis_run, "2t")
-    assert len(rows) == 1
-    assert rows[0].valid_time == init_time.isoformat()
-    assert rows[0].member_type == MemberType.AN
-    assert rows[0].file_path == (
-        store.data_dir / "arome-france" / "analysis" / f"{init_time.isoformat()}_2t.om"
-    )
-
-    store.close()
-
-
-@pytest.mark.asyncio
-async def test_meteofrance_arpege_source_saves_analysis_end_to_end(tmp_path, mock_office):
-    """MeteoFranceArpegeSource -- multi-step bundle. Analysis is the step-0
-    field only: one multi-step download yields exactly one analysis
-    valid_time (the run's init time), with every later step in the bundle a
-    forecast row only."""
-    from ecmwf_charts.meteofrance import MeteoFranceArpegeSource
-
-    init_time = datetime(2026, 4, 10, 0)
-    now = datetime(2026, 4, 10, 8)
-    store = Store(tmp_path / "test.db", tmp_path / "gribs")
-
-    grib_bytes = (FIXTURES / "cf_multistep_000H012H.grib2").read_bytes()
-
-    def handler(request):
-        if request.url.path.endswith(".grib2"):
-            return httpx.Response(200, content=grib_bytes)
-        return httpx.Response(404)
-
-    office = mock_office(handler=handler)
-    source = MeteoFranceArpegeSource(
-        office=office, endpoint="arpege", subgroup="001",
-        member_type="fc",
-        packages={"SP1": ["2t"]},
-        step_ranges=((0, 12),),
-    )
-    config = ProductConfig(
-        name="arpege-test", model="arpege-eurat01",
-        steps=[0, 6, 12], run_hours=[0],
-        earliest_release_minutes=300,
-        initial_detect_interval_seconds=300,
-        detect_interval_seconds=300,
-        chase_file_timeout_seconds=180,
-        source=source,
-        analysis=True,
-    )
-
-    ingester = Ingester(store, max_workers=1)
-    ingester.start()
-    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    scheduler = Scheduler(store, ingester, config, http=async_http, clock=lambda: now)
-    stop = asyncio.Event()
-
-    try:
-        await scheduler._process_run(init_time, stop)
-        ingester._queue.join()
-    finally:
-        ingester.stop()
-        await async_http.aclose()
-
-    analysis_run = store.analysis_run("arpege-eurat01")
-    rows = sorted(store.get_forecasts(analysis_run, "2t"), key=lambda r: r.valid_time)
-    # Only step 0 is analysis -- the run's init time, not the later bundle steps.
-    assert [r.valid_time for r in rows] == ["2026-04-10T00:00:00"]
-    assert all(r.member_type == MemberType.AN for r in rows)
-    # Steps 6 and 12 are in the file but are not step 0 -- they must be
-    # forecast rows only, never under the analysis run.
-    forecast_run = store.list_runs(model="arpege-eurat01", init_time=init_time)[0]
-    forecast_vts = sorted(r.valid_time for r in store.get_forecasts(forecast_run, "2t"))
-    assert "2026-04-10T06:00:00" in forecast_vts
-    assert "2026-04-10T12:00:00" in forecast_vts
 
     store.close()
 

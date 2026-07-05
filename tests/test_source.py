@@ -103,7 +103,7 @@ class TestSplitParts:
 
 SAMPLE_INDEX = (
     '{"param": "2t", "levtype": "sfc", "_offset": 0, "_length": 100, "step": "0", "type": "cf"}\n'
-    '{"param": "q",  "levtype": "pl", "levelist": "850", "_offset": 100, "_length": 200, "step": "0", "type": "cf"}\n'
+    '{"param": "t",  "levtype": "pl", "levelist": "850", "_offset": 100, "_length": 200, "step": "0", "type": "cf"}\n'
     '{"param": "2d", "levtype": "sfc", "_offset": 300, "_length": 150, "step": "0", "type": "cf"}\n'
     '{"param": "tp", "levtype": "sfc", "_offset": 500, "_length": 80, "step": "0", "type": "cf"}\n'
 )
@@ -119,14 +119,14 @@ class TestFetchIndex:
     def test_merges_contiguous_params(self):
         transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
         with httpx.Client(transport=transport) as http:
-            parts = _fetch_index(http, "https://x.com/test.index", ["2t", "q@850hPa"])
+            parts = _fetch_index(http, "https://x.com/test.index", ["2t", "t@850hPa"])
         assert parts == [(0, 300)]
 
     def test_raises_on_no_match(self):
         transport = httpx.MockTransport(lambda r: httpx.Response(200, text=SAMPLE_INDEX))
         with httpx.Client(transport=transport) as http:
             with pytest.raises(ValueError, match="No index entries"):
-                _fetch_index(http, "https://x.com/test.index", ["tcwv"])
+                _fetch_index(http, "https://x.com/test.index", ["10u"])
 
     def test_raises_on_http_error(self):
         transport = httpx.MockTransport(lambda r: httpx.Response(404))
@@ -301,10 +301,10 @@ class TestParseIndexLinesPressureLevels:
     def test_flat_wmo_id_matches_sfc_levtype(self):
         from ecmwf_charts.ecmwf import _parse_index_lines
         text = "\n".join([
-            self._idx_line(param="tcwv", levtype="sfc", offset=100, length=10),
-            self._idx_line(param="t",    levtype="pl",  levelist="850", offset=200, length=10),
+            self._idx_line(param="tcc", levtype="sfc", offset=100, length=10),
+            self._idx_line(param="t",   levtype="pl",  levelist="850", offset=200, length=10),
         ])
-        assert _parse_index_lines(text, ["tcwv"]) == [(100, 10)]
+        assert _parse_index_lines(text, ["tcc"]) == [(100, 10)]
 
     def test_mixed_flat_and_at_codes(self):
         from ecmwf_charts.ecmwf import _parse_index_lines
@@ -655,33 +655,6 @@ class TestDWDSourceUrls:
             "icon_global_icosahedral_single-level_2026051700_000_T_2M.grib2.bz2"
         )
 
-    def test_forecast_url_icon_eu_regular_lat_lon(self, mock_office):
-        """ICON-EU: regular-lat-lon grid (post-processed), ``europe``
-        domain, uppercase filename param."""
-        source = DWDSource(
-            mock_office(), "icon-eu", "fc", ["2t"],
-            domain="europe", grid_layout="regular-lat-lon",
-            filename_param_case="upper", legacy_d2_infix=False,
-        )
-        file = source.files_for_run(datetime(2026, 5, 17, 0), [12])[0]
-        assert file.url == (
-            "https://opendata.dwd.de/weather/nwp/icon-eu/grib/00/t_2m/"
-            "icon-eu_europe_regular-lat-lon_single-level_2026051700_012_T_2M.grib2.bz2"
-        )
-
-    def test_forecast_url_icon_eu_eps_ensemble(self, mock_office):
-        """ICON-EU-EPS: icosahedral europe, lowercase filename param,
-        no legacy infix."""
-        source = DWDSource(
-            mock_office(), "icon-eu-eps", "pf", ["10u"],
-            domain="europe", legacy_d2_infix=False,
-        )
-        file = source.files_for_run(datetime(2026, 5, 17, 6), [0])[0]
-        assert file.url == (
-            "https://opendata.dwd.de/weather/nwp/icon-eu-eps/grib/06/u_10m/"
-            "icon-eu-eps_europe_icosahedral_single-level_2026051706_000_u_10m.grib2.bz2"
-        )
-
     def test_url_translates_wmo_shortname_to_dwd_path(self, mock_office):
         """WMO ``10u`` must map to DWD ``u_10m`` in both the path segment and
         the filename — the rest of the system only speaks WMO."""
@@ -912,11 +885,7 @@ class TestCMCSourcePathToRemoteFile:
     against the filename's init timestamp and rejects mismatches.
     """
 
-    _GDPS_PARAMS = [
-        "2t", "2d", "10u", "10v", "tp", "tcc",
-        "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa", "r@850hPa",
-        "t@700hPa", "u@700hPa", "v@700hPa", "q@700hPa", "r@700hPa",
-    ]
+    _GDPS_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc", "t@850hPa"]
 
     def test_parses_surface_2t_path(self, mock_office):
         source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
@@ -944,20 +913,8 @@ class TestCMCSourcePathToRemoteFile:
         assert match.file.relative_path == "fc_t@850hPa_024.grib2"
         assert match.file.expected_params == frozenset({"t@850hPa"})
 
-    def test_parses_pressure_level_at_700(self, mock_office):
-        """The level integer is variable -- not a fixed substring -- so
-        the parser must extract it correctly for any level we care about."""
-        source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
-        path = (
-            "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/006/"
-            "CMC_glb_UGRD_ISBL_700_latlon.15x.15_2026052000_P006.grib2"
-        )
-        match = source.path_to_remote_file(path)
-        assert match is not None
-        assert match.file.expected_params == frozenset({"u@700hPa"})
-
     def test_returns_none_for_pressure_level_outside_our_set(self, mock_office):
-        """GDPS publishes 33 pressure levels; we only ingest 850 and 700.
+        """GDPS publishes 33 pressure levels; we only ingest 850.
         A path for an unconfigured level (1000, 500, etc.) must not be
         claimed -- even though the file shape matches our regex."""
         source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
@@ -1065,11 +1022,7 @@ class TestCMCEnsSourcePathToRemoteFile:
     cycle/step consistency, files_for_run round-trip.
     """
 
-    _GEM_PARAMS = [
-        "2t", "2r", "10u", "10v", "tp", "tcc",
-        "t@850hPa", "u@850hPa", "v@850hPa", "r@850hPa",
-        "t@700hPa", "u@700hPa", "v@700hPa", "r@700hPa",
-    ]
+    _GEM_PARAMS = ["2t", "2r", "10u", "10v", "tp", "tcc", "t@850hPa"]
 
     def test_parses_surface_2t_path(self, mock_office):
         """GEPS encodes the level units in the filename token --
@@ -1126,7 +1079,7 @@ class TestCMCEnsSourcePathToRemoteFile:
 
     def test_returns_none_for_pressure_level_outside_our_set(self, mock_office):
         """GEPS publishes a limited PL set (10, 50, 100, 200, 250, 500,
-        700, 850, 925, 1000 hPa). We only ingest 850 and 700."""
+        700, 850, 925, 1000 hPa). We only ingest 850."""
         source = _make_geps_source(mock_office(), self._GEM_PARAMS)
         path = (
             "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
@@ -1637,588 +1590,6 @@ class TestDWDV1SourcePathToRemoteFile:
         assert match.file.member == 20
 
 
-# -- MeteoFranceAromeSource --
-
-from ecmwf_charts.meteofrance import (
-    MeteoFranceAromeSource,
-    MeteoFranceArpegeSource,
-    MeteoFrancePEArpegeSource,
-)
-
-
-class TestMeteoFranceAromeSourceUrls:
-    """Météo-France data.gouv.fr bulk-download URL scheme: ISO timestamps with
-    Z suffix, double-underscore separators, fixed-width step in HH form."""
-
-    def test_url_pattern(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        file = source.files_for_run(datetime(2026, 5, 1, 6), [3])[0]
-        assert file.url == (
-            "https://files.data.gouv.fr/meteofrance-pnt/pnt/"
-            "2026-05-01T06:00:00Z/arome/001/SP1/"
-            "arome__001__SP1__03H__2026-05-01T06:00:00Z.grib2"
-        )
-
-    def test_step_zero_padded_to_two_digits(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 9, 51])
-        assert "__00H__" in files[0].url
-        assert "__09H__" in files[1].url
-        assert "__51H__" in files[2].url
-
-    def test_one_file_per_package_per_step(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"], "SP2": ["sp"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
-        # 2 packages × 2 steps
-        assert len(files) == 4
-
-    def test_publication_order_step_first_package_second(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"], "SP2": ["sp"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
-        # Step embedded in url (e.g. __00H__, __01H__); ordering is
-        # step-major then package.
-        import re
-        def step(url):
-            return int(re.search(r"__(\d+)H__", url).group(1))
-        assert [(step(f.url), "SP1" if "SP1" in f.url else "SP2") for f in files] == [
-            (0, "SP1"), (0, "SP2"), (1, "SP1"), (1, "SP2"),
-        ]
-
-    def test_relative_path_includes_package(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"], "SP2": ["sp"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 1, 0), [3])
-        paths = sorted(f.relative_path for f in files)
-        assert paths == ["fc_SP1_003.grib2", "fc_SP2_003.grib2"]
-
-    def test_member_type_stamped(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 1, 0), [0, 1])
-        assert all(f.member_type == "fc" for f in files)
-
-    def test_stored_member_types_passthrough(self, mock_office):
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        assert source.stored_member_types == ["fc"]
-
-
-class TestMeteoFranceAromeSourceDownload:
-    """End-to-end download via _fetch_plain: atomic write, tmp cleanup."""
-
-    def test_download_writes_target(self, tmp_path, mock_office):
-        content = b"GRIB...fake..."
-        office = mock_office(handler=lambda r: httpx.Response(200, content=content))
-        source = MeteoFranceAromeSource(
-            office=office,
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        file = source.files_for_run(datetime(2026, 5, 1, 0), [0])[0]
-        target = tmp_path / file.relative_path
-        source.download(file, target)
-
-        assert target.read_bytes() == content
-
-    def test_tmp_cleaned_on_error(self, tmp_path, mock_office):
-        office = mock_office(handler=lambda r: httpx.Response(500))
-        source = MeteoFranceAromeSource(
-            office=office,
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        file = source.files_for_run(datetime(2026, 5, 1, 0), [0])[0]
-        target = tmp_path / file.relative_path
-
-        with pytest.raises(httpx.HTTPStatusError):
-            source.download(file, target)
-
-        assert not target.exists()
-        assert not target.with_suffix(target.suffix + ".tmp").exists()
-
-
-class TestMeteoFranceArpegeSourceUrls:
-    """Météo-France deterministic ARPEGE publishes step-range packages:
-    one .grib2 file per (package, step-range), bundling 12 forecast hours
-    of every param in the package. The source's job is to map each
-    requested step to its containing range and emit one RemoteFile per
-    (range, package) -- no duplicates, no per-step files."""
-
-    def test_url_pattern_for_first_range(self, mock_office):
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        # Step 5 falls in range 000H012H.
-        files = source.files_for_run(datetime(2026, 5, 18, 6), [5])
-        assert len(files) == 1
-        assert files[0].url == (
-            "https://files.data.gouv.fr/meteofrance-pnt/pnt/"
-            "2026-05-18T06:00:00Z/arpege/01/SP1/"
-            "arpege__01__SP1__000H012H__2026-05-18T06:00:00Z.grib2"
-        )
-
-    def test_step_resolves_to_correct_range(self, mock_office):
-        """Several requested steps in the same range collapse to one file --
-        the range is the natural unit, not the step. ARPEGE 0.1° has 9
-        ranges spanning 0..102h."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        # Steps 0, 5, 12 all live in 000H012H -> 1 file.
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 5, 12])
-        assert len(files) == 1
-        assert "__000H012H__" in files[0].url
-
-    def test_steps_across_two_ranges_yield_two_files(self, mock_office):
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        # Step 12 is in 000H012H, step 13 is in 013H024H.
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [12, 13])
-        ranges = sorted(f.url.split("__")[-2] for f in files)
-        assert ranges == ["000H012H", "013H024H"]
-
-    def test_full_step_horizon_covers_nine_ranges(self, mock_office):
-        """All 103 steps (0..102) map to exactly 9 ranges, one file per
-        range per package."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"], "SP2": ["sp"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), list(range(103)))
-        assert len(files) == 9 * 2  # 9 ranges × 2 packages
-
-    def test_last_range_is_short(self, mock_office):
-        """The 9th range covers only 097..102 (6 steps) rather than 12.
-        Step 102 is the final step ARPEGE publishes."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [102])
-        assert len(files) == 1
-        assert "__097H102H__" in files[0].url
-
-    def test_publication_order_range_first_package_second(self, mock_office):
-        """Files come back range-major, package-within-range -- matches
-        the scheduler's sequential cursor expectation that adjacent files
-        in the list are temporally close in publication order."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"], "SP2": ["sp"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 13])
-        import re
-        def range_label(url):
-            return re.search(r"__(\d+H\d+H)__", url).group(1)
-        pkg_of = lambda url: "SP1" if "SP1" in url else "SP2"
-        labels = [(range_label(f.url), pkg_of(f.url)) for f in files]
-        assert labels == [
-            ("000H012H", "SP1"), ("000H012H", "SP2"),
-            ("013H024H", "SP1"), ("013H024H", "SP2"),
-        ]
-
-    def test_relative_path_encodes_range_and_package(self, mock_office):
-        """relative_path must be unique per RemoteFile so the scheduler's
-        target-on-disk path doesn't collide across (range, package)."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"], "SP2": ["sp"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [13])
-        paths = sorted(f.relative_path for f in files)
-        assert paths == ["fc_SP1_013H024H.grib2", "fc_SP2_013H024H.grib2"]
-
-    def test_per_package_expected_params(self, mock_office):
-        """Each RemoteFile carries only its own package's params; the
-        ingester's per-file expected_params filter then drops the rest
-        from the bulk-grib package."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t", "2r"], "SP2": ["lcc"]},
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0])
-        sp1 = next(f for f in files if "SP1" in f.url)
-        sp2 = next(f for f in files if "SP2" in f.url)
-        assert sp1.expected_params == frozenset({"2t", "2r"})
-        assert sp2.expected_params == frozenset({"lcc"})
-
-    def test_source_params_union_of_packages(self, mock_office):
-        """Source.params is the flat union -- the reader uses this for
-        stored_params(model). Per-package subsets live on each RemoteFile,
-        not here."""
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t", "2r"], "SP2": ["lcc", "mcc"]},
-        )
-        assert sorted(source.params) == ["2r", "2t", "lcc", "mcc"]
-
-    def test_stored_member_types_passthrough(self, mock_office):
-        source = MeteoFranceArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="01", member_type="fc",
-            packages={"SP1": ["2t"]},
-        )
-        assert source.stored_member_types == ["fc"]
-
-
-class TestMeteoFrancePEArpegeSourceUrls:
-    """PE-ARPEGE publishes per-step ensemble bundles on a different
-    backend (meteofrance-pe S3) with a flat ``arpege/eurat01/{run}/``
-    layout: one .grib file per step, every step contains all 35
-    members. files_for_run emits one RemoteFile per step; the per-file
-    expected_params declares the params present in that step's file
-    (full set for full steps, just ``10u``/``10v`` for the thin
-    intermediate steps after hour 48)."""
-
-    def test_url_pattern(self, mock_office):
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 6), [5])
-        assert files[0].url == (
-            "https://meteofrance-pe.s3.rbx.io.cloud.ovh.net/prod/data/"
-            "arpege/eurat01/202605180600/arpege_eurat01_202605180600_05:00.grib"
-        )
-
-    def test_step_zero_padded_below_100(self, mock_office):
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 5, 48])
-        assert "_00:00.grib" in files[0].url
-        assert "_05:00.grib" in files[1].url
-        assert "_48:00.grib" in files[2].url
-
-    def test_step_three_digits_above_99(self, mock_office):
-        """Steps 100..102 break out of two-digit padding -- MF's filename
-        uses minimum-2-but-not-truncating format so 100 stays "100".
-        Step 100 is a thin step (not a multiple of 3) so we declare
-        thin_params to keep it in the file list."""
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t"], thin_params=["10u"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [100, 102])
-        assert "_100:00.grib" in files[0].url
-        assert "_102:00.grib" in files[1].url
-
-    def test_one_file_per_step(self, mock_office):
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t"], thin_params=["10u"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 49, 51])
-        assert len(files) == 3
-
-    def test_full_step_expected_params(self, mock_office):
-        """Steps 0..48 and every-3rd-step after that carry the full param
-        set; the RemoteFile declares them so the ingester filter passes
-        them through."""
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t", "lcc", "crr"],
-            thin_params=["10u", "10v"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 48, 51])
-        for f in files:
-            assert f.expected_params == frozenset({"2t", "lcc", "crr"})
-
-    def test_thin_step_expected_params(self, mock_office):
-        """Steps 49, 50, 52, 53, ... are MF's thin shape: only ``10u``,
-        ``10v``, ``prmsl`` are present in the file. The RemoteFile
-        declares just the subset of thin_params we care about (typically
-        wind only) so the ingester filter drops the rest."""
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t", "lcc", "crr"],
-            thin_params=["10u", "10v"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [49, 50, 52, 53])
-        for f in files:
-            assert f.expected_params == frozenset({"10u", "10v"})
-
-    def test_member_type_stamped(self, mock_office):
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t"],
-        )
-        files = source.files_for_run(datetime(2026, 5, 18, 0), [0, 49, 51])
-        assert all(f.member_type == "pf" for f in files)
-
-    def test_source_params_union(self, mock_office):
-        """``Source.params`` -- the flat union the reader uses for
-        stored_params(model) -- is full ∪ thin."""
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t", "lcc"],
-            thin_params=["10u", "10v"],
-        )
-        assert sorted(source.params) == ["10u", "10v", "2t", "lcc"]
-
-    def test_stored_member_types_passthrough(self, mock_office):
-        source = MeteoFrancePEArpegeSource(
-            office=mock_office(),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=["2t"],
-        )
-        assert source.stored_member_types == ["pf"]
-
-
-def _read_messages(grib_path):
-    """Yield (shortName, member) for each message in a GRIB file -- the
-    surface we assert against when verifying the walker's output."""
-    with open(grib_path, "rb") as f:
-        while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
-            try:
-                param = eccodes.codes_get(msgid, "shortName")
-                try:
-                    member = eccodes.codes_get(msgid, "number")
-                except eccodes.KeyValueNotFoundError:
-                    member = 0
-                yield param, member
-            finally:
-                eccodes.codes_release(msgid)
-
-
-def _range_handler(
-    file_bytes,
-    *,
-    force_status=None,
-    omit_content_range=False,
-    corrupt_at=None,
-    fail_after_n_calls=None,
-):
-    """httpx MockTransport handler that serves byte ranges from
-    ``file_bytes`` with optional pathology injection. Each test picks
-    the failure mode it wants.
-
-    Args:
-        force_status: if set, always return this status code instead of 206
-        omit_content_range: return 206 but no Content-Range header
-        corrupt_at: dict[int, bytes] -- if request start offset is a key,
-            return these bytes instead of the real slice (used to inject
-            non-GRIB-magic at offset 0 for the lost-sync test)
-        fail_after_n_calls: raise httpx.ConnectError after this many
-            successful calls (used for mid-walk failure test)
-    """
-    import re
-    call_count = [0]
-
-    def handler(request):
-        call_count[0] += 1
-        if fail_after_n_calls is not None and call_count[0] > fail_after_n_calls:
-            raise httpx.ConnectError("simulated mid-walk failure")
-        rng = request.headers.get("Range", "")
-        m = re.match(r"bytes=(\d+)-(\d+)", rng)
-        if not m:
-            return httpx.Response(200, content=file_bytes)
-        start, end = int(m.group(1)), int(m.group(2))
-        end = min(end, len(file_bytes) - 1)
-        sliced = file_bytes[start:end + 1]
-        if corrupt_at is not None and start in corrupt_at:
-            sliced = corrupt_at[start]
-            end = start + len(sliced) - 1
-        status = force_status if force_status is not None else 206
-        headers = {}
-        if status == 206 and not omit_content_range:
-            headers["Content-Range"] = f"bytes {start}-{end}/{len(file_bytes)}"
-        return httpx.Response(status, content=sliced, headers=headers)
-
-    return handler
-
-
-class TestMeteoFrancePEArpegeSourceDownload:
-    """The byterange walker: sequential range GETs over the remote .grib
-    file, parsing each message's section-0 length + section-4 metadata
-    via the truncation trick, fetching only the messages whose
-    (shortName, number) match the per-file expected_params and have
-    member > 0 (the control comes via the deterministic config). Tests
-    use ef_000.grib2 as a stand-in PE bundle: members 0..3 × params
-    2t, 2d -- so we can exercise member-0 exclusion and per-param
-    filtering against a known message set."""
-
-    EF_FIXTURE_BYTES = (FIXTURES / "ef_000.grib2").read_bytes()
-
-    def _make_source(self, mock_office, handler, *, full_params=("2t",)):
-        return MeteoFrancePEArpegeSource(
-            office=mock_office(handler=handler),
-            endpoint="arpege", subgroup="eurat01", member_type="pf",
-            full_params=list(full_params),
-        )
-
-    def _file_and_target(self, source, tmp_path):
-        file = source.files_for_run(datetime(2026, 5, 18, 0), [0])[0]
-        return file, tmp_path / file.relative_path
-
-    def test_extracts_only_wanted_param_and_members_above_zero(self, tmp_path, mock_office):
-        """ef_000 has 2t and 2d × members 0..3 (8 messages). Asking
-        for {2t} should produce 3 messages: 2t × members 1, 2, 3.
-        Member 0 (the control) is dropped because PE_ARPEGE doesn't
-        store it; the deterministic config covers that role."""
-        source = self._make_source(
-            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
-            full_params=["2t"],
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        source.download(file, target)
-
-        messages = list(_read_messages(target))
-        assert sorted(messages) == [("2t", 1), ("2t", 2), ("2t", 3)]
-
-    def test_multiple_wanted_params_each_excludes_member_0(self, tmp_path, mock_office):
-        """Asking for {2t, 2d} extracts both params, each across
-        members 1, 2, 3 -- the member-0 exclusion applies per-message
-        regardless of which param it is."""
-        source = self._make_source(
-            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
-            full_params=["2t", "2d"],
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        source.download(file, target)
-
-        messages = list(_read_messages(target))
-        assert sorted(messages) == [
-            ("2d", 1), ("2d", 2), ("2d", 3),
-            ("2t", 1), ("2t", 2), ("2t", 3),
-        ]
-
-    def test_no_wanted_params_yields_empty_target(self, tmp_path, mock_office):
-        """If expected_params doesn't intersect any param in the file,
-        the walker still completes (no messages match the filter) and
-        produces an empty target file. Atomicity is preserved: tmp ->
-        target rename happens once the walk finishes cleanly."""
-        source = self._make_source(
-            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
-            full_params=["nonexistent"],
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        source.download(file, target)
-
-        assert target.exists()
-        assert target.stat().st_size == 0
-
-    def test_200_ok_raises_without_buffering_body(self, tmp_path, mock_office):
-        """If the backend ignores the Range header and returns 200 with
-        the full body, the walker must raise immediately on status
-        check -- BEFORE reading the body -- so we don't OOM on a
-        multi-GB file. Implementation uses http.stream() to inspect
-        status/headers ahead of body read; this test pins that contract."""
-        source = self._make_source(
-            mock_office,
-            _range_handler(self.EF_FIXTURE_BYTES, force_status=200),
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        with pytest.raises(ValueError, match="206"):
-            source.download(file, target)
-        assert not target.exists()
-        assert list(target.parent.glob("*.tmp")) == []
-
-    def test_missing_content_range_raises(self, tmp_path, mock_office):
-        """A 206 response without a Content-Range header is malformed:
-        we need that header to know the file's total size and bound
-        the walk."""
-        source = self._make_source(
-            mock_office,
-            _range_handler(self.EF_FIXTURE_BYTES, omit_content_range=True),
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        with pytest.raises(ValueError, match="Content-Range"):
-            source.download(file, target)
-        assert not target.exists()
-        assert list(target.parent.glob("*.tmp")) == []
-
-    def test_lost_grib_sync_raises(self, tmp_path, mock_office):
-        """If the first range GET doesn't start with GRIB magic, the
-        walker has lost sync (corrupt/wrong file) and raises rather
-        than hopelessly advancing through random bytes."""
-        source = self._make_source(
-            mock_office,
-            _range_handler(
-                self.EF_FIXTURE_BYTES,
-                corrupt_at={0: b"NOPE" + b"\x00" * 252},
-            ),
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        with pytest.raises(ValueError, match="Lost GRIB sync"):
-            source.download(file, target)
-        assert not target.exists()
-        assert list(target.parent.glob("*.tmp")) == []
-
-    def test_mid_walk_failure_cleans_tmp(self, tmp_path, mock_office):
-        """A failure mid-walk (after some messages have been written
-        to .tmp) must leave the target absent and no .tmp file behind
-        -- the atomic-write contract."""
-        source = self._make_source(
-            mock_office,
-            _range_handler(self.EF_FIXTURE_BYTES, fail_after_n_calls=3),
-            full_params=["2t", "2d"],
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        with pytest.raises(httpx.ConnectError):
-            source.download(file, target)
-        assert not target.exists()
-        assert list(target.parent.glob("*.tmp")) == []
-
-    def test_successful_walk_leaves_no_tmp(self, tmp_path, mock_office):
-        """The happy-path counterpart to the cleanup test: a successful
-        download leaves target on disk and no tmp file alongside."""
-        source = self._make_source(
-            mock_office, _range_handler(self.EF_FIXTURE_BYTES),
-        )
-        file, target = self._file_and_target(source, tmp_path)
-        source.download(file, target)
-        assert target.exists()
-        assert list(target.parent.glob("*.tmp")) == []
-
-
 # -- Per-file expected_params --
 
 class TestRemoteFileExpectedParams:
@@ -2246,26 +1617,3 @@ class TestRemoteFileExpectedParams:
         files = source.files_for_run(datetime(2026, 4, 10, 0), [0])
         expecteds = {f.expected_params for f in files}
         assert expecteds == {frozenset({"2t"}), frozenset({"2d"})}
-
-    def test_meteofrance_files_declare_only_their_packages_params(self, mock_office):
-        """Each MF package is a bulk file but only carries its own subset of
-        the source's params (SP1 is surface variables; SP2 is precip /
-        cloud / pressure; HP1 is pressure levels). The per-file
-        expected_params must reflect that subset -- declaring the union
-        triggers spurious mismatch warnings on every ingest."""
-        source = MeteoFranceAromeSource(
-            office=mock_office(),
-            endpoint="arome", subgroup="001", member_type="fc",
-            packages={
-                "SP1": ["2t", "10u", "10v"],
-                "SP2": ["sp", "cape"],
-            },
-        )
-        files = source.files_for_run(datetime(2026, 5, 1, 0), [0])
-        sp1 = next(f for f in files if "SP1" in f.url)
-        sp2 = next(f for f in files if "SP2" in f.url)
-        assert sp1.expected_params == frozenset({"2t", "10u", "10v"})
-        assert sp2.expected_params == frozenset({"sp", "cape"})
-        # Union still surfaces as source.params so the reader can use it
-        # to compute stored_params for the model.
-        assert set(source.params) == {"2t", "10u", "10v", "sp", "cape"}

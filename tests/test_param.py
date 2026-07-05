@@ -1,8 +1,8 @@
 """Param identity tests.
 
 Two flavours of identifier need to round-trip cleanly through the API:
-flat WMO IDs (``2t``, ``tcwv``, ...) and pressure-level ``@``-codes
-(``t@850hPa``, ``r@850hPa``, ...). The tests below exercise the branches
+flat WMO IDs (``2t``, ``tcc``, ...) and pressure-level ``@``-codes
+(``t@850hPa``, ...). The tests below exercise the branches
 of ``from_grib`` / ``from_code`` / the ``code`` property; they do not
 re-enumerate the canonical tables (that would just be the dict
 asserting it equals itself).
@@ -31,7 +31,7 @@ class TestFromCode:
     def test_pressure_level_unit_comes_from_pressure_params_table(self):
         # The display unit is looked up by short, not derived from the
         # @-suffix — verifies the table is consulted.
-        assert Param.from_code("u@850hPa").display_unit == "m/s"
+        assert Param.from_code("t@850hPa").display_unit == "°C"
 
     def test_flat_wmo_id_pulls_full_metadata_from_table(self):
         # No @, so the whole code is the lookup key. Verifies the
@@ -73,10 +73,10 @@ class TestFromGrib:
         assert Param.from_grib("CLCT", "entireAtmosphere", 0).wmo_short == "tcc"
 
     def test_provider_shortname_alias_then_table_lookup(self):
-        # MeteoFrance's CAPE_INS aliases to cape, and cape is in
-        # _FLAT_PARAMS — full canonical Param comes back.
-        assert Param.from_grib("CAPE_INS", "entireAtmosphere", 0) == Param(
-            "cape", "entireAtmosphere", 0, "J/kg",
+        # DWD's CLCT aliases to tcc, and tcc is in _FLAT_PARAMS — the
+        # full canonical Param (leveltype/level/unit) comes back.
+        assert Param.from_grib("CLCT", "entireAtmosphere", 0) == Param(
+            "tcc", "entireAtmosphere", 0, "%",
         )
 
     def test_pressure_level_carries_grib_level_through(self):
@@ -182,7 +182,7 @@ class TestCode:
     def test_non_isobaric_returns_wmo_short_unchanged(self):
         # All non-pressure-level Params are flat WMO IDs where the
         # shortName already encodes everything; the code is the short.
-        assert Param("tcwv", "entireAtmosphere", 0, "mm").code == "tcwv"
+        assert Param("tcc", "entireAtmosphere", 0, "%").code == "tcc"
 
 
 class TestPeriod:
@@ -262,10 +262,10 @@ class TestRoundTrip:
 
     @pytest.mark.parametrize("code", [
         "2t",          # flat WMO with embedded height level
-        "tcwv",        # flat WMO with column leveltype
+        "tcc",         # flat WMO with column leveltype
         "tp",          # flat WMO with surface leveltype
         "t@850hPa",    # pressure level
-        "u@250hPa",    # pressure level, different short + level
+        "t@250hPa",    # pressure level, different level
         "tp~1h",       # period-qualified accumulation
         "tp~6h",       # period-qualified, wider window
         "t@850hPa~3h", # level + period combined

@@ -58,10 +58,6 @@ _CMC_FIXED_PARAM = {
 # and combined into the canonical ``{short}@{level}hPa`` Param code.
 _CMC_PL_PREFIX = {
     "TMP_ISBL":  "t",
-    "UGRD_ISBL": "u",
-    "VGRD_ISBL": "v",
-    "SPFH_ISBL": "q",
-    "RH_ISBL":   "r",
 }
 
 # Reverse lookups used by ``files_for_run`` to build URLs from our

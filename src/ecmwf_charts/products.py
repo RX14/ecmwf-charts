@@ -11,7 +11,7 @@ future schedulers (DWD's ``alda.log``) can override ``run()`` wholesale
 while keeping the ``http`` plumbing.
 
 Concrete ProductConfig instances and Office singletons live in their
-per-office modules (``ecmwf.py``, ``dwd.py``, ``meteofrance.py``);
+per-office modules (``ecmwf.py``, ``dwd/``, ``cmc/``, ``metoffice.py``);
 ``offices.py`` aggregates them.
 """
 

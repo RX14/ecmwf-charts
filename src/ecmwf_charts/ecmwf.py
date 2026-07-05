@@ -418,18 +418,7 @@ ECMWFOffice = _ECMWFOffice()
 
 # -- ProductConfigs --
 
-_ECMWF_PARAMS = [
-    "2t", "2d", "10u", "10v", "tp", "tcc",
-    "t@850hPa", "u@850hPa", "v@850hPa", "q@850hPa",
-]
-# IFS and AIFS only diverge on column moisture: IFS has total column
-# water vapour ``tcwv``; AIFS exposes only total column water ``tcw``
-# (vapour + condensate, a few percent looser). Both publish ``q``
-# (specific humidity) at PL — Td850 is Magnus-derived from q + t for
-# both. (ECMWF's PL shortName ``d`` is divergence in the WMO table,
-# not dew point — neither feed has a native dewpoint-at-PL field.)
-_IFS_PARAMS = _ECMWF_PARAMS + ["tcwv"]
-_AIFS_PARAMS = _ECMWF_PARAMS + ["tcw"]
+_ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc", "t@850hPa"]
 
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))
@@ -446,7 +435,7 @@ AIFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="aifs-ens", stream="enfo",
-        member_types=["cf", "pf"], params=_AIFS_PARAMS,
+        member_types=["cf", "pf"], params=_ECMWF_PARAMS,
     ),
 )
 
@@ -463,7 +452,7 @@ IFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="enfo",
-        member_types=["ef"], params=_IFS_PARAMS,
+        member_types=["ef"], params=_ECMWF_PARAMS,
     ),
 )
 
@@ -480,7 +469,7 @@ IFS_SINGLE = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="oper",
-        member_types=["fc"], params=_IFS_PARAMS,
+        member_types=["fc"], params=_ECMWF_PARAMS,
     ),
     analysis=True,
 )

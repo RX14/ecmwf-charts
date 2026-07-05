@@ -1,7 +1,7 @@
 """Tests for the per-office runtime entrypoints.
 
-Each met office module (ecmwf.py, dwd.py, meteofrance.py) exposes a
-module-level singleton (ECMWFOffice, DWDOffice, MeteoFranceOffice) that
+Each met office module (ecmwf.py, dwd/, cmc/, metoffice.py) exposes a
+module-level singleton (ECMWFOffice, DWDOffice, CMCOffice, MetOfficeOffice) that
 inherits Office: a `products` list and an async `run(store)` method.
 Office internals are expected to diverge (DWD's alda.log scheduler,
 ECMWF's S3 fallback, etc.), so the shared surface stays narrow.
@@ -25,44 +25,14 @@ def test_dwd_office_lists_all_icon_products_by_name():
     names = sorted(p.name for p in DWDOffice.products)
     assert names == [
         "icon-d2-ens", "icon-d2-ruc", "icon-d2-ruc-eps", "icon-d2-single",
-        "icon-ens", "icon-eu-ens", "icon-eu-single", "icon-single",
+        "icon-ens", "icon-single",
     ]
-
-
-def test_meteofrance_office_lists_three_products_by_name():
-    from ecmwf_charts.meteofrance import MeteoFranceOffice
-    names = sorted(p.name for p in MeteoFranceOffice.products)
-    assert names == ["arome-france", "arpege-eurat01", "pe-arpege-eurat01"]
-
-
-def test_meteofrance_office_handles_arpege_eurat01_model():
-    from ecmwf_charts.meteofrance import MeteoFranceOffice
-    assert MeteoFranceOffice.handles("arpege-eurat01")
-    src = MeteoFranceOffice.source_for_model("arpege-eurat01")
-    assert src is not None
-    # ARPEGE-EURAT01 config declares the surface-package native set.
-    assert {"2t", "2r", "10u", "10v", "crr", "lsrr", "csfwe", "lsfwe",
-            "lcc", "mcc", "hcc"}.issubset(set(src.params))
-
-
-def test_meteofrance_office_serves_arpege_eurat01_with_pf_member_type():
-    """PE_ARPEGE_EURAT01 contributes pf data under the shared
-    ``arpege-eurat01`` model. Both configs sit under one model name so
-    the chart shows a single ARPEGE-EU trace that bundles fc (from the
-    deterministic config) and pf (from PE) -- AIFS/IFS pattern."""
-    from ecmwf_charts.meteofrance import MeteoFranceOffice
-    member_types = sorted({
-        mt for p in MeteoFranceOffice.products
-        if p.model == "arpege-eurat01"
-        for mt in p.source.stored_member_types
-    })
-    assert member_types == ["fc", "pf"]
 
 
 def test_offices_module_aggregates_every_office():
     """offices.OFFICES collects every office singleton."""
     from ecmwf_charts.offices import OFFICES
-    assert sorted(o.name for o in OFFICES) == ["cmc", "dwd", "ecmwf", "meteofrance", "metoffice"]
+    assert sorted(o.name for o in OFFICES) == ["cmc", "dwd", "ecmwf", "metoffice"]
 
 
 def test_each_office_satisfies_office_protocol():
@@ -91,12 +61,10 @@ def test_office_handles_returns_true_for_own_models():
     """Office.handles(model) is True for any model its products serve."""
     from ecmwf_charts.dwd import DWDOffice
     from ecmwf_charts.ecmwf import ECMWFOffice
-    from ecmwf_charts.meteofrance import MeteoFranceOffice
     assert ECMWFOffice.handles("ifs")
     assert ECMWFOffice.handles("aifs")
     assert DWDOffice.handles("icon-d2")
     assert DWDOffice.handles("icon-d2-ruc")
-    assert MeteoFranceOffice.handles("arome-france")
 
 
 def test_office_handles_returns_false_for_other_models():
@@ -104,10 +72,9 @@ def test_office_handles_returns_false_for_other_models():
     or by no office at all."""
     from ecmwf_charts.dwd import DWDOffice
     from ecmwf_charts.ecmwf import ECMWFOffice
-    from ecmwf_charts.meteofrance import MeteoFranceOffice
     assert not ECMWFOffice.handles("icon-d2")
     assert not DWDOffice.handles("ifs")
-    assert not MeteoFranceOffice.handles("aifs")
+    assert not DWDOffice.handles("aifs")
     assert not ECMWFOffice.handles("nonexistent-model")
 
 

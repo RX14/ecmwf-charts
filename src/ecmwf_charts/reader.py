@@ -91,15 +91,6 @@ class RegularGrid:
 GRID_REGISTRY: dict[str, RegularGrid] = {
     "ecmwf_0.25_180":         RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
     "ecmwf_0.25_0":           RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0,   dlat=0.25, dlon=0.25),
-    "meteofrance_eurw1s100":  RegularGrid(ni=2801, nj=1791, lat0=55.4, lon0=348.0, dlat=0.01, dlon=0.01),
-    # ICON-EU only publishes on a regular lat-lon grid (no icosahedral
-    # variant on opendata). Scans south-first → negative dlat with lat0
-    # at the southern edge.
-    "dwd_icon_eu":            RegularGrid(ni=1377, nj=657, lat0=29.5, lon0=336.5, dlat=-0.0625, dlon=0.0625),
-    # ARPEGE 0.1° EURAT01: 72N-20N x 32W-42E, north-first scan. lon0 in
-    # 0-360 convention (328 = -32). Same grid used by deterministic
-    # ARPEGE and PE-ARPEGE.
-    "arpege_eurat01":         RegularGrid(ni=741, nj=521, lat0=72.0, lon0=328.0, dlat=0.1, dlon=0.1),
     # CMC GDPS 0.15° global lat-lon. South-first scan (lat0=-90, dlat
     # negative). lon0=180 (anti-meridian), so the grid wraps the date
     # line -- nearest() handles wrap via mod-360.
@@ -126,7 +117,6 @@ _UNSTRUCTURED_GRIDS: dict[str, str] = {
     "c6b12daa91ad64045b26c1b6452a2a20": "icon-d2",
     "a27b8de618c411e4820ab5b098c6a5c0": "icon",
     "ae487d14fe2e11e4af85e50a2a56a360": "icon-eps",
-    "ae487d28fe2e11e4af85e50a2a56a360": "icon-eu-eps",
 }
 
 # Initial grid for nearest() lookup before any OM file is opened — the
@@ -139,10 +129,6 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "icon-d2-ruc":  "c6b12daa91ad64045b26c1b6452a2a20",
     "icon":         "a27b8de618c411e4820ab5b098c6a5c0",
     "icon-eps":     "ae487d14fe2e11e4af85e50a2a56a360",
-    "icon-eu":      "dwd_icon_eu",
-    "icon-eu-eps":  "ae487d28fe2e11e4af85e50a2a56a360",
-    "arome-france": "meteofrance_eurw1s100",
-    "arpege-eurat01": "arpege_eurat01",
     "gem":          "cmc_gem_0.15",
     # UM-det (10 km) + MOGREPS-G (20 km) share the model; both grids are
     # global so the 10 km default passes the bounds-check for either, and
@@ -444,7 +430,7 @@ class Reader:
 
         Derivation is the default at this boundary: callers receive
         StepResults for any requested param the model serves natively OR
-        can be derived from natives via a recipe (e.g. AROME's 2d from
+        can be derived from natives via a recipe (e.g. CMC GEPS's 2d from
         2t+2r). The native primitive is ``_stream_native``.
         """
         # Lazy import to break the static cycle (derivation imports

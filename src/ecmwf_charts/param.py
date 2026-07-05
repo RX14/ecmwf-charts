@@ -2,14 +2,13 @@
 
 Two flavours of param code coexist:
 
-* **Flat WMO IDs** (``2t``, ``10u``, ``tp``, ``tcwv``, ...): the WMO
+* **Flat WMO IDs** (``2t``, ``10u``, ``tp``, ...): the WMO
   shortName already bakes level + leveltype into a single atomic name.
   These pass through unchanged.
-* **Pressure-level codes** (``t@850hPa``, ``r@850hPa``, ...): generic
-  WMO shorts like ``t`` / ``r`` / ``d`` / ``u`` / ``v`` are level-agnostic
-  in the WMO table, so we combine them with a level + unit suffix via
-  the ``@`` separator. Presence of ``@`` is the discriminator the parser
-  uses to switch shapes.
+* **Pressure-level codes** (``t@850hPa``, ...): a generic WMO short like
+  ``t`` is level-agnostic in the WMO table, so we combine it with a level
+  + unit suffix via the ``@`` separator. Presence of ``@`` is the
+  discriminator the parser uses to switch shapes.
 
 ``Param.from_grib`` constructs a Param from raw GRIB metadata, applying
 provider-specific shortName aliasing (``CLCT → tcc``, ``CAPE_INS → cape``)
@@ -30,15 +29,12 @@ _UNIT_TO_LEVELTYPE = {
 # display unit; the leveltype is always ``isobaricInhPa`` for these and
 # the level varies per message.
 _PRESSURE_PARAMS = {
-    "t": "°C", "dpt": "°C", "thw": "°C",
-    "r": "%", "q": "g/kg",
-    "u": "m/s", "v": "m/s", "ws": "m/s",
-    "gh": "m",
+    "t": "°C",
 }
 
 # Flat WMO param IDs (no ``@``): each is its own atomic identity with
 # leveltype + level baked into the definition. Some decompose as
-# ``{level}{short}`` (``2t``, ``10u``) but not all (``tcwv``, ``tp``), so
+# ``{level}{short}`` (``2t``, ``10u``) but not all (``tp``, ``tcc``), so
 # an explicit table keeps the convention honest.
 _FLAT_PARAMS = {
     "2t":        ("heightAboveGround",  2, "°C"),
@@ -49,24 +45,8 @@ _FLAT_PARAMS = {
     "10v":       ("heightAboveGround", 10, "m/s"),
     "10si":      ("heightAboveGround", 10, "m/s"),
     "10wdir":    ("heightAboveGround", 10, "degrees"),
-    "max_10efg": ("heightAboveGround", 10, "m/s"),
-    "max_10nfg": ("heightAboveGround", 10, "m/s"),
-    "sp":        ("surface",            0, "hPa"),
     "tp":        ("surface",            0, "mm"),
-    "tirf":      ("surface",            0, "mm"),
-    "tsnowp":    ("surface",            0, "mm"),
-    "tgrp":      ("surface",            0, "mm"),
-    "crr":       ("surface",            0, "mm"),
-    "lsrr":      ("surface",            0, "mm"),
-    "csfwe":     ("surface",            0, "mm"),
-    "lsfwe":     ("surface",            0, "mm"),
     "tcc":       ("entireAtmosphere",   0, "%"),
-    "lcc":       ("entireAtmosphere",   0, "%"),
-    "mcc":       ("entireAtmosphere",   0, "%"),
-    "hcc":       ("entireAtmosphere",   0, "%"),
-    "tcwv":      ("entireAtmosphere",   0, "mm"),
-    "tcw":       ("entireAtmosphere",   0, "mm"),
-    "cape":      ("entireAtmosphere",   0, "J/kg"),
 }
 
 # Met Office NetCDF (CF ``standard_name``, ``height`` coordinate in metres)
@@ -95,12 +75,10 @@ _NETCDF_CF_TO_SHORT: dict[tuple[str, float | None], str] = {
 
 
 # Provider-specific GRIB shortNames mapped to canonical WMO names.
-# eccodes reports DWD's CLCT as-is rather than translating to tcc; the
-# MeteoFrance local-table CAPE entry uses CAPE_INS rather than the WMO
-# cape. Applied at GRIB-read time inside ``Param.from_grib``.
+# eccodes reports DWD's CLCT as-is rather than translating to tcc.
+# Applied at GRIB-read time inside ``Param.from_grib``.
 _SHORTNAME_ALIASES = {
     "CLCT":     "tcc",
-    "CAPE_INS": "cape",
 }
 
 # WMO GRIB2 (discipline, parameterCategory, parameterNumber) triplets to
@@ -142,7 +120,7 @@ class Param:
     @property
     def code(self) -> str:
         """Canonical string identifier. Flat WMO IDs return ``wmo_short``
-        unchanged (``2t``, ``tcwv``); a pressure level appends
+        unchanged (``2t``, ``tcc``); a pressure level appends
         ``@{level}hPa``; a period window appends ``~{N}h`` last
         (``tp~1h``, ``t@850hPa~3h``). Period trails so ``~`` is always
         the final qualifier."""
@@ -201,7 +179,7 @@ class Param:
     @classmethod
     def from_code(cls, code: str) -> "Param":
         """Parse a canonical string identifier back to a Param. Handles
-        flat WMO IDs (``2t``, ``tcwv``, ...), pressure-level ``@``-codes
+        flat WMO IDs (``2t``, ``tcc``, ...), pressure-level ``@``-codes
         (``t@850hPa``, ...) and period-qualified ``~``-codes (``tp~1h``,
         ``t@850hPa~3h``). Raises ValueError on any code that doesn't match
         a known param — exception type matches ``from_grib`` so callers
