@@ -462,6 +462,32 @@ class TestExpectedForModel:
         assert "2026-05-30T12:00:00" in vts       # 12z analysis (step 0)
         assert "2026-05-30T15:00:00" not in vts   # would be 12z step 3 -- gone
 
+    def test_analysis_release_bound_for_reactive_dwd_product(self):
+        """Reactive products (DWD, event-driven) carry no publish schedule,
+        so the analysis release gate must still work for them -- bounded only
+        by init <= now. Regression: the gate called release_minutes_for, which
+        DWDProduct doesn't define, crashing every DWD analysis request."""
+        # icon-d2 runs every 3h; at 10:00 the 00/03/06/09z runs are past,
+        # 12z onward are future.
+        with _frozen_now(datetime(2026, 5, 30, 10, 0)):
+            vts, mts = expected_for_run(
+                Run("icon-d2", None), since=datetime(2026, 5, 30, 0), until=None,
+            )
+        assert "2026-05-30T09:00:00" in vts        # past init -> expected
+        assert "2026-05-30T12:00:00" not in vts    # future init -> not expected
+        assert mts == ["an"]
+
+    def test_analysis_release_bound_for_reactive_cmc_product(self):
+        """Same regression for CMCProduct (AMQP-driven, no release schedule)."""
+        # gem runs 00/12z; at 10:00 only 00z is past.
+        with _frozen_now(datetime(2026, 5, 30, 10, 0)):
+            vts, mts = expected_for_run(
+                Run("gem", None), since=datetime(2026, 5, 30, 0), until=None,
+            )
+        assert "2026-05-30T00:00:00" in vts
+        assert "2026-05-30T12:00:00" not in vts
+        assert mts == ["an"]
+
     def test_each_known_model_has_expected_product_count(self):
         """Structural invariant: shared model identifiers map to the expected
         number of products within their owning office."""

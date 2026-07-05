@@ -140,9 +140,10 @@ class Office:
 
         Default implementation walks ``self.products`` reading ProductConfig
         fields. Works structurally for any product shape exposing ``model``,
-        ``steps_for(hour)``, ``run_hours``, ``analysis``, and
-        ``source.stored_member_types``. Subclasses can override for offices
-        whose product shape or expectations differ.
+        ``steps_for(hour)``, ``run_hours``, ``analysis``,
+        ``release_minutes_for(hour)``, and ``source.stored_member_types``.
+        Subclasses can override for offices whose product shape or
+        expectations differ.
         """
         relevant = [p for p in self.products if p.model == run.model]
 
