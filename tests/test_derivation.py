@@ -9,6 +9,7 @@ buffer / emit logic is then asserted in isolation from storage."""
 
 import asyncio
 import math
+from concurrent.futures import Future
 from datetime import datetime
 from unittest.mock import MagicMock
 
@@ -17,6 +18,21 @@ import pytest
 from ecmwf_charts.derivation import RECIPES, derived_stream, servable_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamResult
 from ecmwf_charts.store import Run
+
+
+class _InlineExecutor:
+    """Runs submitted work synchronously in-process, so the async heat-index
+    recipe can be exercised without forking real pool workers (each of which
+    would import pythermalcomfort/numba). Duck-types Executor.submit -- all
+    asyncio's run_in_executor needs."""
+
+    def submit(self, fn, *args):
+        f: Future = Future()
+        try:
+            f.set_result(fn(*args))
+        except BaseException as exc:  # mirror the worker's own guard
+            f.set_exception(exc)
+        return f
 
 
 # -- Bolton 1980 (2d from 2t + 2r) --
@@ -180,60 +196,73 @@ class TestRelativeHumidity:
 
 
 class TestHeatIndexLu:
-    """Lu & Romps (2022) extended heat index (heatx), °C, from 2t + 2r via
-    pythermalcomfort. The recipe is a thin per-member adapter over the
-    library's vectorized, None-blind function; these tests pin the adapter's
-    contract — faithful delegation, None masking, failure isolation — not the
-    library's physics, which it owns and tests upstream."""
+    """Lu & Romps (2022) extended heat index (heatx), °C, from 2t + 2r. The
+    per-member solver lives in the picklable worker heat_index_lu_one (run in
+    the process pool); the recipe's async compute fans members across the
+    pool. These tests pin the worker's contract — faithful delegation, None
+    handling, solver-failure isolation — and the async compute's ordering and
+    masking, not the library's physics, which it owns upstream."""
 
-    def _compute(self, t, rh):
-        return RECIPES["heatx"][0].compute({"2t": [t], "2r": [rh]})[0]
+    def _one(self, t, rh):
+        from ecmwf_charts._heatx_worker import heat_index_lu_one
+        return heat_index_lu_one(t, rh)
 
     def test_delegates_faithfully_to_library(self):
         # Return exactly the library's value — no hardcoded magic number
         # that would rot across pythermalcomfort versions.
         from pythermalcomfort.models import heat_index_lu
         expected = float(heat_index_lu(30.0, 70.0, round_output=False).hi)
-        assert self._compute(30.0, 70.0) == pytest.approx(expected)
+        assert self._one(30.0, 70.0) == pytest.approx(expected)
 
     def test_hot_humid_feels_hotter_than_air(self):
-        assert self._compute(35.0, 80.0) > 35.0
+        assert self._one(35.0, 80.0) > 35.0
 
     def test_cool_is_close_to_air_temperature(self):
         # Humidity has little leverage when cool; heatx ≈ air temp.
-        assert self._compute(10.0, 50.0) == pytest.approx(10.0, abs=3.0)
+        assert self._one(10.0, 50.0) == pytest.approx(10.0, abs=3.0)
 
-    def test_propagates_none_in_either_dep(self):
-        assert self._compute(None, 70.0) is None
-        assert self._compute(30.0, None) is None
+    def test_missing_input_is_none(self):
+        assert self._one(None, 70.0) is None
+        assert self._one(30.0, None) is None
 
-    def test_per_member_masks_none_and_computes_rest(self):
-        result = RECIPES["heatx"][0].compute({
-            "2t": [35.0, None, 10.0],
-            "2r": [80.0, 80.0, 50.0],
-        })
-        assert result[0] > 35.0
-        assert result[1] is None
-        assert result[2] == pytest.approx(10.0, abs=3.0)
-
-    def test_solver_failure_isolated_to_member_not_raised(self, monkeypatch):
+    def test_solver_failure_maps_to_none_not_raised(self, monkeypatch):
         # pythermalcomfort's root solver raises SystemExit (a BaseException,
         # so `except Exception` wouldn't catch it) on a bad bracket. The
-        # adapter must map that to None for the offending member rather than
-        # let it tear down the stream — and not lose the healthy members.
-        import ecmwf_charts.derivation as d
-        from types import SimpleNamespace
+        # worker must map that to None rather than let it escape.
+        import ecmwf_charts._heatx_worker as w
 
         def boom(tdb, rh, round_output=True):
-            if tdb == 999.0:
-                raise SystemExit("bad bracket")
-            return SimpleNamespace(hi=tdb)
+            raise SystemExit("bad bracket")
 
-        monkeypatch.setattr(d, "heat_index_lu", boom)
-        result = RECIPES["heatx"][0].compute({
-            "2t": [30.0, 999.0, 31.0], "2r": [50.0, 50.0, 50.0],
-        })
-        assert result == [30.0, None, 31.0]
+        monkeypatch.setattr(w, "heat_index_lu", boom)
+        assert w.heat_index_lu_one(30.0, 50.0) is None
+
+    @pytest.mark.asyncio
+    async def test_async_compute_masks_none_and_preserves_order(self, monkeypatch):
+        # The recipe's compute fans members across the pool and reassembles in
+        # order; None members pass through as None. An inline executor stands
+        # in for the pool so no worker processes fork.
+        import ecmwf_charts.derivation as d
+        from ecmwf_charts._heatx_worker import heat_index_lu_one
+        monkeypatch.setattr(d, "_HEATX_POOL", _InlineExecutor())
+        ts = [35.0, None, 10.0, 30.0]
+        rhs = [80.0, 80.0, 50.0, 70.0]
+        got = await d.RECIPES["heatx"][0].compute({"2t": ts, "2r": rhs})
+        assert got == [heat_index_lu_one(t, rh) for t, rh in zip(ts, rhs)]
+        assert got[1] is None
+        assert got[0] > 35.0
+
+    @pytest.mark.asyncio
+    async def test_real_pool_matches_serial_worker(self):
+        """Integration: exercise the ACTUAL process pool (no inline shim), so
+        picklability of the worker, its import under spawn, and the
+        cross-process round-trip are covered — the paths the inline executor
+        can't reach. Values must match the in-process serial worker exactly."""
+        from ecmwf_charts._heatx_worker import heat_index_lu_one
+        ts = [35.0, None, 10.0, 30.0, 25.0, 40.0]
+        rhs = [80.0, 80.0, 50.0, 70.0, 40.0, 90.0]
+        got = await RECIPES["heatx"][0].compute({"2t": ts, "2r": rhs})
+        assert got == [heat_index_lu_one(t, rh) for t, rh in zip(ts, rhs)]
 
 
 # -- servable_params helper --
@@ -469,11 +498,13 @@ class TestDerivedStreamEmission:
         assert set(result.expected[run.id].params) == {"10u", "10si"}
 
     @pytest.mark.asyncio
-    async def test_emits_heatx_via_rh_chain(self):
+    async def test_emits_heatx_via_rh_chain(self, monkeypatch):
         """heatx chains two recipes: 2r from native 2t+2d, then heatx from
         2t+2r. The inner stream is asked only for the natives (2t, 2d); the
         intermediate 2r materialises in the buffer but isn't emitted (the
         client asked for heatx, not 2r); only heatx crosses the boundary."""
+        import ecmwf_charts.derivation as d
+        monkeypatch.setattr(d, "_HEATX_POOL", _InlineExecutor())
         run = _aifs_run()
         vt = "2026-05-01T00:00:00"
         sr_t = StepResult(run_id=run.id, model="aifs", valid_time=vt,

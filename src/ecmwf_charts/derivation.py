@@ -14,14 +14,16 @@ takes a model and returns natives ∪ recipes whose deps are all native.
 """
 
 import asyncio
+import inspect
 import math
+import os
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from math import log
-from typing import Callable
+from typing import Awaitable, Callable
 
-from pythermalcomfort.models import heat_index_lu
-
+from ecmwf_charts._heatx_worker import heat_index_lu_one
 from ecmwf_charts.offices import expected_for_run, stored_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
 from ecmwf_charts.store import Run
@@ -30,7 +32,13 @@ from ecmwf_charts.store import Run
 @dataclass(frozen=True)
 class Recipe:
     deps: list[str]
-    compute: Callable[[dict[str, list[float | None]]], list[float | None]]
+    # A compute may be synchronous (the pure-physics recipes) or a coroutine
+    # (the heat index, which offloads to a process pool); the stream awaits
+    # the result if it's awaitable.
+    compute: Callable[
+        [dict[str, list[float | None]]],
+        list[float | None] | Awaitable[list[float | None]],
+    ]
 
 
 def _bolton_2d(values: dict[str, list[float | None]]) -> list[float | None]:
@@ -77,29 +85,29 @@ def _rh_from_t_td(values: dict[str, list[float | None]]) -> list[float | None]:
     return out
 
 
-def _heat_index_lu(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Lu & Romps (2022) extended heat index (°C) from 2m temperature (°C)
-    and relative humidity (%), via pythermalcomfort. Per-member; masks
-    missing members.
+# The Lu & Romps solver is CPU-heavy pure-Python (an iterative root-find,
+# ~3 ms per member), so computing a 51-member ensemble inline would block the
+# event loop for seconds. Members are fanned across a process pool instead.
+# Constructed at import as an idle object -- no workers spawn until the first
+# submit -- and safe under ``spawn`` because workers unpickle the target from
+# _heatx_worker and so never import this module (which would otherwise re-run
+# this construction inside each worker).
+_HEATX_POOL = ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
 
-    pythermalcomfort's root solver raises SystemExit — a BaseException, so a
-    plain ``except Exception`` would not catch it — when a member falls
-    outside its convergence domain, and its ``@np.vectorize`` would let one
-    bad member abort the whole batch. So we call per-member and map any
-    solver failure to None rather than let it escape into the stream.
+
+async def _heat_index_lu(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Lu & Romps (2022) extended heat index (°C) from 2m temperature and
+    relative humidity (%). Fans one member per pool task and gathers;
+    ``asyncio.gather`` preserves order, so the result lines up with the member
+    arrays. Missing members short-circuit to None inside the worker.
     """
     ts = values["2t"]
     rhs = values["2r"]
-    out: list[float | None] = []
-    for t, rh in zip(ts, rhs):
-        if t is None or rh is None:
-            out.append(None)
-            continue
-        try:
-            out.append(float(heat_index_lu(t, rh, round_output=False).hi))
-        except BaseException:
-            out.append(None)
-    return out
+    loop = asyncio.get_running_loop()
+    return list(await asyncio.gather(*(
+        loop.run_in_executor(_HEATX_POOL, heat_index_lu_one, t, rh)
+        for t, rh in zip(ts, rhs)
+    )))
 
 
 def _wind_speed(u_key: str, v_key: str):
@@ -370,6 +378,8 @@ async def derived_stream(
                         continue
                     dep_values = {d: buf[key][d] for d in recipe.deps}
                     derived_values = recipe.compute(dep_values)
+                    if inspect.isawaitable(derived_values):
+                        derived_values = await derived_values
                     buf[key][derived_p] = derived_values
                     changed = True
                     if derived_p in requested:
