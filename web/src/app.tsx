@@ -9,6 +9,7 @@ import markerShadow from 'leaflet/dist/images/marker-shadow.png'
 L.Icon.Default.mergeOptions({ iconUrl: markerIcon, iconRetinaUrl: markerIcon2x, shadowUrl: markerShadow })
 import 'material-symbols/outlined.css'
 import { Dropdown } from './dropdown.js'
+import { loadRecents, useRecentLocations } from './locations.js'
 import { Chart, DensityScale } from './chart.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData } from './types.js'
 import type { WindUnit, PrecipMode, ParamConfig } from './types.js'
@@ -214,6 +215,13 @@ function LocationPicker({ lat, lon, onSelect }: {
   const mapRef = useRef<HTMLDivElement>(null)
   const leafletRef = useRef<L.Map | null>(null)
   const markerRef = useRef<L.Marker | null>(null)
+  const { recents, push, updateName } = useRecentLocations()
+
+  // Persist + apply a chosen location; its name is backfilled once geocoding resolves.
+  const selectLocation = useCallback((la: number, lo: number) => {
+    push(la, lo)
+    onSelect(la, lo)
+  }, [push, onSelect])
 
   // Reverse geocode via Nominatim (zoom=10 → city/town level)
   useEffect(() => {
@@ -229,11 +237,14 @@ function LocationPicker({ lat, lon, onSelect }: {
         // town > city: UK districts misuse `city` (Mole Valley for Dorking);
         // Berlin has no town, falls through to city correctly
         const name = a.town || a.city || a.village || a.hamlet || a.suburb || a.municipality || d.name
-        if (name) setPlaceName(name)
+        if (name) {
+          setPlaceName(name)
+          updateName(lat, lon, name)
+        }
       })
       .catch(() => {})
     return () => controller.abort()
-  }, [lat, lon])
+  }, [lat, lon, updateName])
 
   useEffect(() => {
     if (!open || !mapRef.current || leafletRef.current) return
@@ -244,7 +255,7 @@ function LocationPicker({ lat, lon, onSelect }: {
     const marker = L.marker([lat, lon]).addTo(map)
     map.on('click', (e: L.LeafletMouseEvent) => {
       marker.setLatLng([e.latlng.lat, e.latlng.lng])
-      onSelect(parseFloat(e.latlng.lat.toFixed(4)), parseFloat(e.latlng.lng.toFixed(4)))
+      selectLocation(parseFloat(e.latlng.lat.toFixed(4)), parseFloat(e.latlng.lng.toFixed(4)))
     })
     leafletRef.current = map
     markerRef.current = marker
@@ -264,10 +275,33 @@ function LocationPicker({ lat, lon, onSelect }: {
       {open && (
         <div style={{
           position: 'absolute', top: '100%', left: '50%', transform: 'translateX(-50%)',
-          marginTop: 4, width: 300, height: 200, borderRadius: 6, overflow: 'hidden',
+          marginTop: 4, width: 300, borderRadius: 6, overflow: 'hidden',
           border: '1px solid #ccc', boxShadow: '0 2px 8px rgba(0,0,0,0.15)', zIndex: 10,
+          background: '#fff',
         }}>
-          <div ref={mapRef} style={{ width: '100%', height: '100%' }} />
+          <div ref={mapRef} style={{ width: '100%', height: 200 }} />
+          <div style={{ borderTop: '1px solid #eee' }}>
+            {recents.length === 0 ? (
+              <div style={{ padding: '8px 10px', fontSize: 12, color: '#888' }}>
+                Click the map to select a location.
+              </div>
+            ) : recents.map(r => {
+              const current = r.lat.toFixed(4) === lat.toFixed(4) && r.lon.toFixed(4) === lon.toFixed(4)
+              return (
+                <button
+                  key={`${r.lat},${r.lon}`}
+                  onClick={() => { selectLocation(r.lat, r.lon); setOpen(false) }}
+                  style={{
+                    display: 'block', width: '100%', textAlign: 'left', padding: '6px 10px',
+                    border: 'none', borderBottom: '1px solid #f2f2f2', background: current ? '#f0f6ff' : '#fff',
+                    fontSize: 12, cursor: 'pointer', color: '#333',
+                  }}
+                >
+                  {r.name ?? `${r.lat.toFixed(2)}°N ${r.lon.toFixed(2)}°E`}
+                </button>
+              )
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -276,12 +310,14 @@ function LocationPicker({ lat, lon, onSelect }: {
 
 function App() {
   const url = readURL()
+  const lastLocation = loadRecents()[0]
   const [state, dispatch] = useReducer(reducer, {
     runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
     shading: url.shading ?? 'off', windUnit: (url.windUnit as WindUnit) ?? 'km/h',
     precipMode: (url.precipMode as PrecipMode) ?? 'rate',
     variant: url.variant,
-    lat: url.lat ?? DEFAULT_LAT, lon: url.lon ?? DEFAULT_LON,
+    lat: url.lat ?? lastLocation?.lat ?? DEFAULT_LAT,
+    lon: url.lon ?? lastLocation?.lon ?? DEFAULT_LON,
     prev: null, error: null,
   })
 
