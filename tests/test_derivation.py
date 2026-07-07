@@ -621,3 +621,86 @@ class TestResolveRecipes:
         })
         rr = _resolve_recipes(["X"], {"N"}, {"N", "X", "Y"})
         assert rr["X"].deps == ["N"]  # acyclic variant chosen; no RecursionError
+
+
+class TestUtciShade:
+    """Shaded UTCI (tr = air temperature), °C, from 2t + 2r + 10si via
+    thermofeel's Bröde 2012 polynomial. Wind is clamped to the polynomial's
+    [0.5, 17] m/s range (calm and strong wind are legitimate regimes with an
+    accepted UTCI convention); air temperature and vapour pressure beyond the
+    fit range plus a small smooth-overshoot margin are refused (-> None)
+    rather than returning an extrapolation the polynomial can't be trusted for.
+    These tests pin the recipe's contract -- faithful delegation, clamp,
+    refusal, None handling -- not the library physics, which it owns upstream."""
+
+    def _compute(self, t, rh, wind):
+        return RECIPES["utci_shade"][0].compute(
+            {"2t": [t], "2r": [rh], "10si": [wind]}
+        )[0]
+
+    def test_delegates_faithfully_to_thermofeel(self):
+        # Match thermofeel exactly (tr = tdb, clamped wind) -- no hardcoded
+        # constant that would rot across thermofeel versions.
+        import numpy as np
+        import thermofeel
+        t, rh, wind = 30.0, 50.0, 2.0
+        t2k = np.array([t + 273.15])
+        ehpa = thermofeel.calculate_saturation_vapour_pressure(t2k) * rh / 100.0
+        expected = float(
+            thermofeel.calculate_utci(t2_k=t2k, va=np.array([wind]), mrt=t2k, ehPa=ehpa)[0]
+            - 273.15
+        )
+        assert self._compute(t, rh, wind) == pytest.approx(expected)
+
+    def test_hot_humid_feels_hotter_than_air(self):
+        assert self._compute(35.0, 80.0, 1.0) > 35.0
+
+    def test_cool_is_close_to_air_temperature(self):
+        # Humidity has little leverage when cool; shaded UTCI ≈ air temp
+        # (a light wind pulls it down a touch).
+        assert self._compute(10.0, 50.0, 2.0) == pytest.approx(10.0, abs=5.0)
+
+    def test_calm_wind_clamped_to_floor_not_refused(self):
+        # v below 0.5 clamps to 0.5 (a legit regime), not None.
+        below = self._compute(30.0, 50.0, 0.2)
+        floor = self._compute(30.0, 50.0, 0.5)
+        assert below is not None
+        assert below == pytest.approx(floor)
+
+    def test_strong_wind_clamped_to_ceiling(self):
+        assert self._compute(30.0, 50.0, 25.0) == pytest.approx(
+            self._compute(30.0, 50.0, 17.0)
+        )
+
+    def test_temperature_within_smooth_margin_accepted(self):
+        # +5°C past the 50°C fit bound is still smooth -> a value, not None.
+        assert self._compute(55.0, 30.0, 2.0) is not None
+
+    def test_temperature_beyond_margin_refused(self):
+        # Past the smooth margin the polynomial rolls over; refuse rather
+        # than return a significantly-false extrapolation.
+        assert self._compute(60.0, 30.0, 2.0) is None
+
+    def test_high_vapour_pressure_refused(self):
+        # 45°C/90% -> ~86 hPa, far beyond the 50(+5) hPa fit range.
+        assert self._compute(45.0, 90.0, 2.0) is None
+
+    def test_propagates_none_in_any_dep(self):
+        assert self._compute(None, 50.0, 2.0) is None
+        assert self._compute(30.0, None, 2.0) is None
+        assert self._compute(30.0, 50.0, None) is None
+
+    def test_per_member_array_handled(self):
+        result = RECIPES["utci_shade"][0].compute({
+            "2t":   [30.0, 35.0, None],
+            "2r":   [50.0, 80.0, 50.0],
+            "10si": [2.0, 1.0, 2.0],
+        })
+        assert len(result) == 3
+        assert result[2] is None       # None dep propagates per-member
+        assert result[1] > 35.0        # hot+humid feels hotter than air
+
+    def test_servable_for_aifs_via_chains(self):
+        # AIFS has 2t + 10u/10v + 2d natively; 2r derives from 2t+2d and
+        # 10si from 10u/10v, so utci_shade is servable via two chains.
+        assert "utci_shade" in servable_params("aifs", "fc")

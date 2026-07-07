@@ -17,6 +17,7 @@ dependencies = [
     "pythermalcomfort>=3.8.0",
     "scipy>=1.17.1",
     "starlette>=0.46.0",
+    "thermofeel>=2.2.0",
     "uvicorn>=0.34.0",
     "xarray>=2026.2.0",
 ]

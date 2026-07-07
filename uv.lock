@@ -379,6 +379,7 @@ dependencies = [
     { name = "pythermalcomfort" },
     { name = "scipy" },
     { name = "starlette" },
+    { name = "thermofeel" },
     { name = "uvicorn" },
     { name = "xarray" },
 ]
@@ -405,6 +406,7 @@ requires-dist = [
     { name = "pythermalcomfort", specifier = ">=3.8.0" },
     { name = "scipy", specifier = ">=1.17.1" },
     { name = "starlette", specifier = ">=0.46.0" },
+    { name = "thermofeel", specifier = ">=2.2.0" },
     { name = "uvicorn", specifier = ">=0.34.0" },
     { name = "xarray", specifier = ">=2026.2.0" },
 ]
@@ -1200,6 +1202,18 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/81/69/17425771797c36cded50b7fe44e850315d039f28b15901ab44839e70b593/starlette-1.0.0.tar.gz", hash = "sha256:6a4beaf1f81bb472fd19ea9b918b50dc3a77a6f2e190a12954b25e6ed5eea149", size = 2655289, upload-time = "2026-03-22T18:29:46.779Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/0b/c9/584bc9651441b4ba60cc4d557d8a547b5aff901af35bda3a4ee30c819b82/starlette-1.0.0-py3-none-any.whl", hash = "sha256:d3ec55e0bb321692d275455ddfd3df75fff145d009685eb40dc91fc66b03d38b", size = 72651, upload-time = "2026-03-22T18:29:45.111Z" },
+]
+
+[[package]]
+name = "thermofeel"
+version = "2.2.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/b5/30/2a46bd146faab48c7ff90925c13be0950cfeb19c0ab6ecde76b6ecd082fa/thermofeel-2.2.0.tar.gz", hash = "sha256:ca7844890f13c6e42c941a90a0ff7246acdebfa31130989bae5b015568bb4150", size = 32744, upload-time = "2026-06-20T09:25:51.927Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/ae/a0/b11ee66e8eabe47e299f85e96828284e1df8b7013c279037733f0ddd4e13/thermofeel-2.2.0-py3-none-any.whl", hash = "sha256:d8600c22bdb2810f09ba16b11e9fbb895a01bc51589767fec484fd894432d3ca", size = 26472, upload-time = "2026-06-20T09:25:51.079Z" },
 ]
 
 [[package]]

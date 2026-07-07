@@ -23,6 +23,9 @@ from datetime import datetime
 from math import log
 from typing import Awaitable, Callable
 
+import numpy as np
+import thermofeel
+
 from ecmwf_charts._heatx_worker import heat_index_lu_one
 from ecmwf_charts.offices import expected_for_run, stored_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
@@ -156,6 +159,50 @@ def _10v_from_speed_dir(values: dict[str, list[float | None]]) -> list[float | N
     return out
 
 
+# Bröde (2012) UTCI polynomial fit range, with a small smooth-overshoot
+# margin beyond which the approximation stops being trustworthy: past ~55°C
+# the shaded diagonal rolls over (UTCI falls as air temp rises), and vapour
+# pressure past ~55 hPa extrapolates ever more steeply. Wind is clamped
+# rather than refused -- calm and strong wind are legitimate regimes the
+# polynomial has an accepted convention for. The tr-tdb bound is omitted:
+# shaded UTCI has tr == tdb, so it can never trigger (it lands with the mrt
+# recipe that can).
+_UTCI_TDB_ACCEPT = (-55.0, 55.0)   # °C   (fit -50..50, +5 margin)
+_UTCI_VP_ACCEPT_MAX = 55.0         # hPa  (fit ≤50, +5 margin)
+_UTCI_WIND_CLAMP = (0.5, 17.0)     # m/s
+
+
+def _utci(tr_key: str):
+    """Closure returning a UTCI compute (°C) that reads mean radiant
+    temperature from the ``tr_key`` trace, elementwise per member. ``'2t'``
+    gives the shaded index (tr = air temperature); a future mrt param gives
+    the full radiant index. Bröde (2012) polynomial via thermofeel.
+
+    Wind clamps to the polynomial's [0.5, 17] m/s range. Air temperature and
+    vapour pressure beyond the fit range plus a smooth-overshoot margin are
+    refused (-> None) rather than extrapolated. Missing members (None) and
+    refused members both surface as None through the single non-finite check.
+    """
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        tdb = np.array(values["2t"], dtype=float)     # °C; None -> nan
+        rh = np.array(values["2r"], dtype=float)      # %
+        wind = np.array(values["10si"], dtype=float)  # m/s
+        tr = np.array(values[tr_key], dtype=float)    # °C (== tdb when shaded)
+        with np.errstate(all="ignore"):
+            va = np.clip(wind, *_UTCI_WIND_CLAMP)
+            ehpa = thermofeel.calculate_saturation_vapour_pressure(tdb + 273.15) * rh / 100.0
+            utci = thermofeel.calculate_utci(
+                t2_k=tdb + 273.15, va=va, mrt=tr + 273.15, ehPa=ehpa,
+            ) - 273.15
+            refuse = (
+                (tdb < _UTCI_TDB_ACCEPT[0]) | (tdb > _UTCI_TDB_ACCEPT[1])
+                | (ehpa > _UTCI_VP_ACCEPT_MAX)
+            )
+            utci = np.where(refuse, np.nan, utci)
+        return [float(x) if np.isfinite(x) else None for x in utci]
+    return compute
+
+
 # Recipes keyed by output param. Each output maps to a list of variants;
 # ``_match_recipe`` picks the first whose deps are all native to a given
 # model, so a model that partitions a quantity differently is a pure append.
@@ -172,6 +219,8 @@ RECIPES: dict[str, list[Recipe]] = {
     "10v":  [Recipe(deps=["10si", "10wdir"],      compute=_10v_from_speed_dir)],
     # Lu & Romps (2022) extended heat index from 2m temperature + RH.
     "heatx": [Recipe(deps=["2t", "2r"],           compute=_heat_index_lu)],
+    # Shaded UTCI (tr = air temperature) from temperature, humidity, wind.
+    "utci_shade": [Recipe(deps=["2t", "2r", "10si"], compute=_utci("2t"))],
 }
 
 

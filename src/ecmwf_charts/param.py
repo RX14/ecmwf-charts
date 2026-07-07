@@ -48,6 +48,7 @@ _FLAT_PARAMS = {
     "tp":        ("surface",            0, "mm"),
     "tcc":       ("entireAtmosphere",   0, "%"),
     "heatx":     ("heightAboveGround",  2, "°C"),
+    "utci_shade": ("heightAboveGround", 2, "°C"),
 }
 
 # Met Office NetCDF (CF ``standard_name``, ``height`` coordinate in metres)
