@@ -11,17 +11,26 @@ import 'material-symbols/outlined.css'
 import { Dropdown } from './dropdown.js'
 import { Chart, DensityScale } from './chart.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData } from './types.js'
-import type { WindUnit, PrecipMode } from './types.js'
+import type { WindUnit, PrecipMode, ParamConfig } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
 
 const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
 const DEFAULT_LAT = 52.515
 const DEFAULT_LON = 13.564
 
-function paramsForKey(key: string): string[] {
+// Resolve a tab's variant picker to a concrete config: the selected param
+// (or the default) replaces the centerpiece param, so the rest of the app
+// routes through the existing single-param paths with no variant awareness.
+function resolveConfig(cfg: ParamConfig, variant: Record<string, string>): ParamConfig {
+  if (!cfg.variants || cfg.centerpiece.kind === 'filled-plume') return cfg
+  const chosen = variant[cfg.variants.key] ?? cfg.centerpiece.param
+  return { ...cfg, centerpiece: { ...cfg.centerpiece, param: chosen } }
+}
+
+function paramsForKey(key: string, variant: Record<string, string>): string[] {
   const config = PARAMS.find(p => p.key === key)
   if (!config) return [key]
-  return paramsToFetch(config)
+  return paramsToFetch(resolveConfig(config, variant))
 }
 
 function groupForLabel(label: string) {
@@ -64,6 +73,7 @@ interface State {
   shading: Shading
   windUnit: WindUnit
   precipMode: PrecipMode
+  variant: Record<string, string>   // variant-picker key -> chosen param
   error: string | null
 }
 
@@ -75,6 +85,7 @@ type Action =
   | { type: 'SELECT_SHADING'; shading: Shading }
   | { type: 'SELECT_WIND_UNIT'; windUnit: WindUnit }
   | { type: 'SELECT_PRECIP_MODE'; precipMode: PrecipMode }
+  | { type: 'SELECT_VARIANT'; key: string; value: string }
   | { type: 'SELECT_LOCATION'; lat: number; lon: number }
   | { type: 'TOGGLE_PREV' }
   | { type: 'PIN' }
@@ -114,6 +125,8 @@ function reducer(state: State, action: Action): State {
     case 'SELECT_SHADING': return { ...state, shading: action.shading }
     case 'SELECT_WIND_UNIT': return { ...state, windUnit: action.windUnit }
     case 'SELECT_PRECIP_MODE': return { ...state, precipMode: action.precipMode }
+    case 'SELECT_VARIANT':
+      return { ...state, variant: { ...state.variant, [action.key]: action.value } }
     case 'ERROR': return { ...state, error: action.error }
   }
 }
@@ -130,23 +143,36 @@ function closestTime(times: string[], target: string): string {
   return best
 }
 
-function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; windUnit?: string; precipMode?: PrecipMode; lat?: number; lon?: number } {
+function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; windUnit?: string; precipMode?: PrecipMode; variant: Record<string, string>; lat?: number; lon?: number } {
   const p = new URLSearchParams(location.search)
   const s = p.get('shading')
   const lat = p.get('lat'), lon = p.get('lon')
+  // Each variant tab reads its declared key back, keeping only recognised values.
+  const variant: Record<string, string> = {}
+  for (const cfg of PARAMS) {
+    if (!cfg.variants) continue
+    const v = p.get(cfg.variants.key)
+    if (v && cfg.variants.options.some(o => o.value === v)) variant[cfg.variants.key] = v
+  }
+  // Validate the param against the real tab set at the boundary, so a stale
+  // URL (e.g. the retired 'heatx' tab) can't feed an unknown key downstream.
+  // Everything past here can then trust param is a real tab.
+  const rawParam = p.get('param')
+  const param = rawParam && PARAMS.some(c => c.key === rawParam) ? rawParam : undefined
   return {
     model: p.get('model') ?? undefined,
-    param: p.get('param') ?? undefined,
+    param,
     initTime: p.get('init_time') ?? undefined,
     shading: (s === 'off' || s === 'contour' || s === 'kde' || s === 'adaptive') ? s : undefined,
     windUnit: p.get('wind_unit') ?? undefined,
     precipMode: (p.get('precip_mode') ?? undefined) as PrecipMode | undefined,
+    variant,
     lat: lat ? parseFloat(lat) : undefined,
     lon: lon ? parseFloat(lon) : undefined,
   }
 }
 
-function writeURL(model: string, param: string, initTime: string, shading: Shading, windUnit: WindUnit, precipMode: PrecipMode, lat: number, lon: number) {
+function writeURL(model: string, param: string, initTime: string, shading: Shading, windUnit: WindUnit, precipMode: PrecipMode, variant: Record<string, string>, lat: number, lon: number) {
   const p = new URLSearchParams()
   if (model) p.set('model', model)
   if (param) p.set('param', param)
@@ -154,6 +180,12 @@ function writeURL(model: string, param: string, initTime: string, shading: Shadi
   if (shading !== 'off') p.set('shading', shading)
   if (windUnit !== 'km/h') p.set('wind_unit', windUnit)
   if (precipMode !== 'rate') p.set('precip_mode', precipMode)
+  // Emit each variant selection under its declared key, only when non-default.
+  for (const cfg of PARAMS) {
+    if (!cfg.variants) continue
+    const v = variant[cfg.variants.key]
+    if (v && v !== cfg.variants.options[0].value) p.set(cfg.variants.key, v)
+  }
   if (lat !== DEFAULT_LAT || lon !== DEFAULT_LON) {
     p.set('lat', lat.toFixed(4))
     p.set('lon', lon.toFixed(4))
@@ -248,6 +280,7 @@ function App() {
     runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
     shading: url.shading ?? 'off', windUnit: (url.windUnit as WindUnit) ?? 'km/h',
     precipMode: (url.precipMode as PrecipMode) ?? 'rate',
+    variant: url.variant,
     lat: url.lat ?? DEFAULT_LAT, lon: url.lon ?? DEFAULT_LON,
     prev: null, error: null,
   })
@@ -255,8 +288,10 @@ function App() {
   const cache = useRef(new Map<string, CacheEntry>())
   const [, bump] = useState(0)
 
+  // Include the resolved fetch params so a variant switch (which changes
+  // *which* param is streamed) keys to a distinct cache entry.
   const cacheKey = (model: string, initTime: string) =>
-    `${model}:${initTime}:${state.param}:${state.lat}:${state.lon}`
+    `${model}:${initTime}:${state.param}:${paramsForKey(state.param, state.variant).join(',')}:${state.lat}:${state.lon}`
 
   const refreshRuns = useCallback(() => {
     fetch(`${API}/runs`)
@@ -295,12 +330,12 @@ function App() {
     if (!cache.current.has(currentKey)) {
       startStream(currentKey, state.model, state.initTime)
     }
-  }, [state.runs, state.model, state.initTime, state.param, state.lat, state.lon])
+  }, [state.runs, state.model, state.initTime, state.param, state.variant, state.lat, state.lon])
 
   function startStream(key: string, model: string, initTime: string) {
     const rids = runIdsForSelection(state.runs, model, initTime)
     if (!rids.length) return
-    const params = paramsForKey(state.param)
+    const params = paramsForKey(state.param, state.variant)
 
     const analysisRid = analysisRunId(state.runs, model)
 
@@ -410,8 +445,8 @@ function App() {
 
   // Sync state to URL
   useEffect(() => {
-    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.lat, state.lon)
-  }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.lat, state.lon])
+    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon)
+  }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon])
 
   // Derived values
   const currentKey = state.model && state.initTime ? cacheKey(state.model, state.initTime) : ''
@@ -420,7 +455,7 @@ function App() {
   const prevEntry = prevKey ? cache.current.get(prevKey) ?? null : null
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
-  const paramConfig = PARAMS.find(p => p.key === state.param)!
+  const paramConfig = resolveConfig(PARAMS.find(p => p.key === state.param)!, state.variant)
   const showToggle = state.prev &&
     (state.prev.model !== state.model || state.prev.initTime !== state.initTime)
 
@@ -428,7 +463,7 @@ function App() {
     return <div className="loading">Loading...</div>
   }
 
-  const primaryKey = paramsForKey(state.param)[0]
+  const primaryKey = paramsForKey(state.param, state.variant)[0]
   const primaryData = currentEntry?.data[primaryKey] ?? null
   const allData = currentEntry?.data ?? null
   const compareData = prevEntry?.data[primaryKey] ?? null
@@ -451,7 +486,15 @@ function App() {
       </nav>
 
       <header className="chart-header">
-        {hasWindData(paramConfig) ? (
+        {paramConfig.variants ? (
+          <select
+            className="label-select"
+            value={state.variant[paramConfig.variants.key] ?? paramConfig.variants.options[0].value}
+            onChange={e => dispatch({ type: 'SELECT_VARIANT', key: paramConfig.variants!.key, value: e.target.value })}
+          >
+            {paramConfig.variants.options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </select>
+        ) : hasWindData(paramConfig) ? (
           <select
             className="label-select"
             value={state.windUnit}

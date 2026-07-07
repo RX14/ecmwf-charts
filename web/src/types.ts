@@ -37,11 +37,22 @@ export type Strip =
   | { kind: 'scalar'; param: string; ramp: ScalarRamp }
   | { kind: 'wind-rose'; u: string; v: string }
 
+// A set of interchangeable params rendered by the *same* centerpiece +
+// strips, switched by a header picker: "same chart, N params". Generic --
+// any tab gains a param picker by declaring this, no per-param code path.
+// ``options[0]`` is the default and must equal ``centerpiece.param`` so the
+// config stays self-describing for code that reads it without resolving.
+export interface ParamVariants {
+  key: string                                    // URL/state key, e.g. 'feels_like'
+  options: { value: string; label: string }[]   // param code + picker label
+}
+
 export interface ParamConfig {
   key: string
   label: string
   centerpiece: Centerpiece
   strips: Strip[]
+  variants?: ParamVariants
 }
 
 export interface ModelGroup {
@@ -89,7 +100,18 @@ export const PARAMS: ParamConfig[] = [
     ],
   },
   { key: '2t',  label: '2m Temperature', centerpiece: { kind: 'plume', param: '2t' },  strips: [] },
-  { key: 'heatx', label: 'Heat Index',   centerpiece: { kind: 'plume', param: 'heatx' }, strips: [] },
+  {
+    key: 'feels-like', label: 'Feels Like',
+    centerpiece: { kind: 'plume', param: 'utci_shade' },   // = default (options[0])
+    strips: [],
+    variants: {
+      key: 'feels_like',
+      options: [
+        { value: 'utci_shade', label: 'UTCI (shade)' },
+        { value: 'heatx',      label: 'Heat index' },
+      ],
+    },
+  },
   { key: '2d',  label: '2m Dewpoint',    centerpiece: { kind: 'plume', param: '2d' },  strips: [] },
   {
     key: 'wind', label: '10m Wind',
