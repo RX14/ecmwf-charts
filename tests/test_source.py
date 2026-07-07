@@ -413,16 +413,15 @@ def _build_ecmwf_index(fixture_path: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-class TestECMWFSourceDownloadFallback:
-    """The data.ecmwf.int fallback path — exercised when the S3 mirror
-    returns NoSuchKey (the bucket is empty by default via conftest's
-    autouse moto fixture, so source.download falls through to _fetch_plain
-    against the httpx MockTransport handler)."""
+class TestECMWFSourceDownload:
+    """ECMWFSource.download pulls from the data.ecmwf.int origin over HTTP:
+    single-member fc/cf files whole, ensemble ef/pf files byte-range-selected
+    from the .index (they are 6+ GB). The conversion-time expected_params
+    filter drops any unwanted params the whole-file path pulls in."""
 
-    def test_fallback_pulls_full_file_in_single_get(self, tmp_path, s3, mock_office):
-        """When S3 hasn't replicated yet, the fallback issues a single full
-        GET to data.ecmwf.int — no .index probe, no Range header. The
-        conversion-time expected_params filter drops unwanted params."""
+    def test_single_member_pulls_full_file_in_one_get(self, tmp_path, mock_office):
+        """fc/cf files are small: one full GET to data.ecmwf.int, no .index
+        probe and no Range header."""
         fixture = FIXTURES / "cf_000_ccsds.grib2"
         grib_bytes = fixture.read_bytes()
 
@@ -453,10 +452,42 @@ class TestECMWFSourceDownloadFallback:
                 eccodes.codes_release(msgid)
         assert count == 2  # 2t + 2d, 1 member
 
-    def test_fallback_failure_leaves_no_target(self, tmp_path, s3, mock_office):
-        """When the fallback download itself fails (500), no file (and no
-        .tmp) is left on disk — atomic-write semantics preserved across
-        the S3 → httpx fallthrough."""
+    def test_ensemble_downloads_via_http_byterange(self, tmp_path, mock_office):
+        """ef/pf files are 6+ GB, so download byte-range-selects the params
+        over HTTP: an .index probe, then a Range GET parsed from the multipart
+        response — never a whole-file pull, and never S3."""
+        index_text = (
+            '{"param": "2t", "_offset": 0, "_length": 100}\n'
+            '{"param": "2d", "_offset": 400, "_length": 50}\n'
+        )
+        part1, part2 = b"G" * 100, b"H" * 50
+        boundary = "ens"
+        body = build_multipart_body(boundary, [(0, part1), (400, part2)])
+        seen: list[str] = []
+
+        def handler(request):
+            seen.append(str(request.url))
+            if str(request.url).endswith(".index"):
+                return httpx.Response(200, text=index_text)
+            return httpx.Response(
+                206, content=body,
+                headers={"Content-Type": f"multipart/byteranges; boundary={boundary}"},
+            )
+
+        office = mock_office(handler=handler)
+        source = ECMWFSource(office=office, model="ifs", stream="enfo",
+                             member_types=["ef"], params=["2t", "2d"])
+        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
+        target = tmp_path / "ef_000.grib2"
+        source.download(file, target)
+
+        assert any(u.endswith(".index") for u in seen)   # byte-range probe, not a full GET
+        assert all("data.ecmwf.int" in u for u in seen)  # origin, never S3
+        assert target.read_bytes() == part1 + part2
+
+    def test_download_failure_leaves_no_target(self, tmp_path, mock_office):
+        """A failed download (500) leaves no file and no .tmp — atomic-write
+        semantics on the HTTP path."""
         def handler(request):
             return httpx.Response(500)
 
@@ -467,152 +498,6 @@ class TestECMWFSourceDownloadFallback:
         target = tmp_path / "cf_000.grib2"
 
         with pytest.raises(httpx.HTTPStatusError):
-            source.download(file, target)
-
-        assert not target.exists()
-        assert not target.with_suffix(target.suffix + ".tmp").exists()
-
-
-class TestECMWFSourceS3Mirror:
-    """ECMWFSource.download prefers the ecmwf-forecasts S3 mirror (boto3 +
-    adaptive retry) and falls back to data.ecmwf.int when S3 hasn't
-    replicated yet.
-
-    Strategy per member_type:
-      - single-member files (fc, cf) → S3 full-file GET (small)
-      - ensemble files (ef, pf)      → S3 parallel single-range GETs
-                                       (~228 MB selection out of ~6 GB file)
-
-    Tests opt into the `s3` fixture (conftest), which spins up moto's
-    in-memory S3 mock with an empty ecmwf-forecasts bucket configured for
-    public-read — real boto3 calls, real S3 response shape including
-    NoSuchKey on missing objects, no network traffic.
-    """
-
-    def _key(self, file):
-        return file.url.removeprefix("https://data.ecmwf.int/forecasts/")
-
-    def test_single_member_uses_s3_full_file(self, tmp_path, s3, mock_office):
-        """fc/cf files are small (one member); single full-file get_object."""
-        grib_bytes = b"GRIB-single-bytes"
-        office = mock_office()
-        source = ECMWFSource(office=office, model="aifs-single", stream="oper",
-                             member_types=["fc"], params=["2t"])
-        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
-        s3.put_object(Bucket="ecmwf-forecasts", Key=self._key(file), Body=grib_bytes)
-
-        target = tmp_path / "fc_000.grib2"
-        source.download(file, target)
-        assert target.read_bytes() == grib_bytes
-
-    def test_ensemble_uses_s3_byterange(self, tmp_path, s3, mock_office):
-        """ef/pf files are huge — fetch .index, select param ranges, parallel
-        single-range GETs, concat (GRIB messages self-contained, order
-        irrelevant)."""
-        # Build a 2000-byte object with known bytes at the offsets we'll select
-        full = bytearray(2000)
-        full[0:150] = b"A" * 150     # "2t" (two contiguous index entries that coalesce)
-        full[500:700] = b"B" * 200   # "2d"
-        full[1000:1999] = b"Z" * 999  # ignored param — must not appear in output
-        index = (
-            '{"param": "2t", "_offset": 0,   "_length": 100}\n'
-            '{"param": "2t", "_offset": 100, "_length": 50}\n'
-            '{"param": "2d", "_offset": 500, "_length": 200}\n'
-            '{"param": "ignored", "_offset": 1000, "_length": 999}\n'
-        )
-        office = mock_office()
-        source = ECMWFSource(office=office, model="ifs", stream="enfo",
-                             member_types=["ef"], params=["2t", "2d"])
-        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
-        key = self._key(file)
-        s3.put_object(Bucket="ecmwf-forecasts", Key=key, Body=bytes(full))
-        s3.put_object(Bucket="ecmwf-forecasts",
-                      Key=key.replace(".grib2", ".index"),
-                      Body=index.encode())
-
-        target = tmp_path / "ef_000.grib2"
-        source.download(file, target)
-
-        out = target.read_bytes()
-        assert len(out) == 150 + 200
-        assert out.count(b"A") == 150
-        assert out.count(b"B") == 200
-        assert b"Z" not in out
-
-    def test_falls_back_when_s3_index_present_but_body_missing(self, tmp_path, s3, mock_office):
-        """The .index file replicates to S3 before the .grib2 body does --
-        a real publication race we see on fresh runs. Without the fix, the
-        byterange path catches NoSuchKey on the index but propagates it
-        from each body range GET, exhausting ingester retries instead of
-        falling back to the ECMWF origin."""
-        ecmwf_bytes = b"x" * 200_000  # plausible ef/pf-shaped payload
-        def handler(request):
-            assert "data.ecmwf.int" in str(request.url)
-            return httpx.Response(200, content=ecmwf_bytes)
-
-        office = mock_office(handler=handler)
-        source = ECMWFSource(office=office, model="ifs", stream="enfo",
-                             member_types=["ef"], params=["2t"])
-        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
-        key = self._key(file)
-
-        # Index landed in S3 but body is still missing on the mirror.
-        s3.put_object(
-            Bucket="ecmwf-forecasts",
-            Key=key.replace(".grib2", ".index"),
-            Body=b'{"param": "2t", "_offset": 0, "_length": 100}\n',
-        )
-
-        target = tmp_path / "ef_000.grib2"
-        source.download(file, target)
-
-        # The httpx fallback served the body, not the absent S3 mirror.
-        assert target.read_bytes() == ecmwf_bytes
-
-    def test_falls_back_to_ecmwf_when_s3_returns_404(self, tmp_path, s3, mock_office):
-        """S3 mirror hasn't replicated yet (empty bucket → NoSuchKey) → fall
-        back to httpx against data.ecmwf.int."""
-        ecmwf_bytes = b"data-ecmwf-int-bytes"
-        def handler(request):
-            assert "data.ecmwf.int" in str(request.url)
-            return httpx.Response(200, content=ecmwf_bytes)
-
-        office = mock_office(handler=handler)
-        source = ECMWFSource(office=office, model="aifs-single", stream="oper",
-                             member_types=["fc"], params=["2t"])
-        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
-        target = tmp_path / "fc_000.grib2"
-
-        source.download(file, target)
-
-        assert target.read_bytes() == ecmwf_bytes
-
-    def test_s3_mid_stream_failure_leaves_no_target(self, tmp_path, monkeypatch, mock_office):
-        """If the S3 download raises after the .tmp file has been opened
-        (mid-stream iter_chunks error), the .tmp is cleaned up — atomic-write
-        semantics preserved on the S3 path. The byterange path uses the same
-        try/finally shape; testing the full-file path is the canary."""
-        from unittest.mock import MagicMock
-        from ecmwf_charts import ecmwf
-
-        def raising_chunks(chunk_size):
-            yield b"partial-bytes"
-            raise RuntimeError("simulated network failure")
-
-        body = MagicMock()
-        body.iter_chunks.side_effect = raising_chunks
-        monkeypatch.setattr(
-            ecmwf._s3, "get_object",
-            lambda **kw: {"Body": body, "ContentLength": 1024},
-        )
-
-        office = mock_office()
-        source = ECMWFSource(office=office, model="aifs-single", stream="oper",
-                             member_types=["fc"], params=["2t"])
-        file = source.files_for_run(datetime(2026, 4, 10, 0), [0])[0]
-        target = tmp_path / "fc_000.grib2"
-
-        with pytest.raises(RuntimeError):
             source.download(file, target)
 
         assert not target.exists()

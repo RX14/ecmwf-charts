@@ -639,26 +639,25 @@ async def test_dwdv1_source_saves_analysis_end_to_end(tmp_path, mock_office):
 
 
 @pytest.mark.asyncio
-async def test_ecmwf_source_saves_analysis_end_to_end(tmp_path, mock_office, s3):
-    """ECMWFSource -- Scheduler dispatch + S3 download via moto."""
-    from ecmwf_charts.ecmwf import ECMWFSource, ECMWF_BASE
+async def test_ecmwf_source_saves_analysis_end_to_end(tmp_path, mock_office):
+    """ECMWFSource -- Scheduler dispatch + HTTP download from data.ecmwf.int."""
+    from ecmwf_charts.ecmwf import ECMWFSource
 
     init_time = datetime(2026, 4, 10, 12)
     now = datetime(2026, 4, 10, 18)
     store = Store(tmp_path / "test.db", tmp_path / "gribs")
 
-    office = mock_office()  # office.http unused -- S3 path wins
+    grib_bytes = (FIXTURES / "cf_000.grib2").read_bytes()
+
+    def handler(request):
+        # Serves both the scheduler's HEAD (availability detection, body
+        # ignored) and the single-member download's full GET.
+        return httpx.Response(200, content=grib_bytes)
+
+    office = mock_office(handler=handler)
     source = ECMWFSource(
         office=office, model="ifs", stream="oper",
         member_types=["cf"], params=["2t"],
-    )
-
-    # Populate moto with the GRIB bytes at the key the source will derive.
-    files = source.files_for_run(init_time, [0])
-    s3_key = files[0].url.removeprefix(f"{ECMWF_BASE}/")
-    s3.put_object(
-        Bucket="ecmwf-forecasts", Key=s3_key,
-        Body=(FIXTURES / "cf_000.grib2").read_bytes(),
     )
 
     config = ProductConfig(
@@ -672,14 +671,9 @@ async def test_ecmwf_source_saves_analysis_end_to_end(tmp_path, mock_office, s3)
         analysis=True,
     )
 
-    def head_only(request):
-        # Scheduler issues HEAD against data.ecmwf.int to detect availability;
-        # download itself goes through S3 (moto). 200 unconditionally.
-        return httpx.Response(200)
-
     ingester = Ingester(store, max_workers=1)
     ingester.start()
-    async_http = httpx.AsyncClient(transport=httpx.MockTransport(head_only))
+    async_http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     scheduler = Scheduler(store, ingester, config, http=async_http, clock=lambda: now)
     stop = asyncio.Event()
 

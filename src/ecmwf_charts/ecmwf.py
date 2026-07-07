@@ -3,17 +3,16 @@
 URL scheme: data.ecmwf.int/forecasts/{date}/{hour}z/{model}/0p25/{stream}/
             {timestamp}-{step}h-{stream}-{member_type}.grib2
 
-Index-based byterange selection (`_download_step` and friends) is kept in
-this module even though ECMWFSource.download currently bypasses it: 50r1
-made multipart byterange serving too slow to use, so we pull full files
-via `_fetch_plain` and let the ingester filter by expected_params at
-conversion time. The byterange machinery stays ready to flip back when
-ECMWF restores throughput.
+Downloads come from the data.ecmwf.int origin over HTTP. Ensemble files are
+6+ GB, so we byterange-select our params from the .index (`_download_step` and
+friends); single-member files are small enough to pull whole via `_fetch_plain`
+and let the ingester filter by expected_params at conversion time. (Origin
+byterange serving was too slow to use for a spell after 50r1; it has since
+recovered.)
 
 Adapted from ecmwf-opendata and multiurl (both Apache 2.0).
 """
 
-import concurrent.futures
 import json
 import logging
 import re
@@ -21,95 +20,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-import boto3
 import httpx
-from botocore import UNSIGNED
-from botocore.config import Config
-from botocore.retries.quota import RetryQuota
-
-# Defang botocore's client-wide retry quota. The default 500-token
-# bucket drains 5 per retry under SlowDown and only refunds 1 per
-# clean first-try success, so a single throttle storm can leave the
-# client unable to retry anything for the rest of the process. We
-# want max_attempts to be the sole retry cap; adaptive's polite
-# rate-limiter (separate mechanism) keeps the per-request pacing.
-RetryQuota.acquire = lambda self, capacity_amount: True
 
 from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
-from ecmwf_charts.source import (
-    RemoteFile, forecast_outputs, _fetch_plain, _s3_get, _s3_full_file,
-)
+from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
 
 log = logging.getLogger(__name__)
 
 
 ECMWF_BASE = "https://data.ecmwf.int/forecasts"
-
-# S3 mirror of ECMWF open data — same path layout under the bucket root,
-# eu-central-1 (Frankfurt). Anonymous read on the public bucket.
-S3_BUCKET = "ecmwf-forecasts"
-# x2 is the sweet spot empirically: S3 throttles 503 SlowDown on single-key
-# concurrent requests above ~3 in flight, and even boto3's adaptive retry
-# spends more time backing off than it gains.
-S3_CONCURRENT_RANGES = 2
-
-_s3 = boto3.client(
-    "s3",
-    config=Config(
-        signature_version=UNSIGNED,
-        retries={"mode": "adaptive", "max_attempts": 10},
-        # Worst-case in-flight = N ingester workers × S3_CONCURRENT_RANGES.
-        # Sized generously so urllib3 doesn't spam "connection pool full,
-        # discarding" warnings if ingester_workers gets bumped.
-        max_pool_connections=32,
-    ),
-)
-
-
-def _s3_byterange(key: str, target: Path, params: list[str], log_label: str) -> bool:
-    """Fetch the .index, select param ranges, parallel single-range GETs,
-    concat to target (GRIB messages are self-contained — order is irrelevant).
-    Returns False on any S3 ClientError (caller falls back to httpx)."""
-    tmp = target.with_suffix(target.suffix + ".tmp")
-    try:
-        idx = _s3_get(_s3, S3_BUCKET, log_label, Key=key.replace(".grib2", ".index"))
-        if idx is None:
-            return False
-        ranges = _compress_parts(_parse_index_lines(idx["Body"].read().decode(), params))
-        total = sum(length for _, length in ranges)
-        log.info("%s (%d ranges, %.1f MiB)", log_label, len(ranges), total / (1 << 20))
-
-        def fetch(part: tuple[int, int]) -> bytes | None:
-            """Returns the range bytes, or None if S3 refused the range
-            (caller abandons the S3 path mid-fetch and falls back)."""
-            off, length = part
-            r = _s3_get(_s3, S3_BUCKET, log_label, Key=key,
-                        Range=f"bytes={off}-{off + length - 1}")
-            if r is None:
-                return None
-            return r["Body"].read()
-
-        # Stream each fetched range straight to .tmp as it completes —
-        # bounds memory use (only ~S3_CONCURRENT_RANGES bodies in flight,
-        # not the whole selection) and makes the partial file visible on
-        # disk for the duration of a long download.
-        body_missing = False
-        with open(tmp, "wb") as f, \
-             concurrent.futures.ThreadPoolExecutor(max_workers=S3_CONCURRENT_RANGES) as pool:
-            for body in pool.map(fetch, ranges):
-                if body is None:
-                    body_missing = True
-                    break
-                f.write(body)
-        if body_missing:
-            tmp.unlink(missing_ok=True)
-            return False
-        tmp.replace(target)
-        return True
-    except Exception:
-        tmp.unlink(missing_ok=True)
-        raise
 
 
 class DownloadError(Exception):
@@ -144,8 +64,6 @@ def _parse_index_lines(text: str, params: list[str]) -> list[tuple[int, int]]:
     by short and require the index entry's ``levtype`` to be anything
     other than ``pl`` (every flat WMO ID we ingest lives outside the
     pressure-level world).
-
-    Shared by the httpx and boto3 fetch paths.
     """
     parsed = [Param.from_code(p) for p in params]
     pl_wants = {(p.wmo_short, str(p.level)) for p in parsed if p.leveltype == "isobaricInhPa"}
@@ -362,39 +280,26 @@ class ECMWFSource:
         return files
 
     def download(self, file: RemoteFile, target: Path) -> None:
-        """Try the S3 mirror first (fast on a server in Europe, offloads
-        ECMWF's origin); fall back to data.ecmwf.int when S3 hasn't
-        replicated yet (typically for freshly-published runs).
+        """Download from the data.ecmwf.int origin over HTTP.
 
         Per file:
           - Ensemble files (member_type ef/pf) are 6+ GB each — too big to
             pull whole, so we byterange-select our params from the .index.
           - Single-member files (fc/cf) are small enough to GET whole and
             let the conversion-time expected_params filter drop the rest.
-
-        After the 50r1 cutover ECMWF's multipart byterange serving on the
-        origin became too slow to use; S3 single-range GETs work fine and
-        boto3's adaptive retry handles the cold-key 503 SlowDown bursts
-        that show up before S3 auto-scales the partition.
         """
-        key = file.url.removeprefix(f"{ECMWF_BASE}/")
-        filename = key.rsplit("/", 1)[-1]
+        filename = file.url.rsplit("/", 1)[-1]
         storage_model = "aifs" if self.model.startswith("aifs") else self.model
         prefix = f"[{storage_model}]"
         if file.member_type in ("ef", "pf"):
-            success = _s3_byterange(
-                key, target, list(file.expected_params),
-                log_label=f"{prefix} S3 byterange {filename}",
+            _download_step(
+                self._office.http, file.url, list(file.expected_params), target,
             )
         else:
-            success = _s3_full_file(
-                _s3, S3_BUCKET, key, target, log_label=f"{prefix} S3 full {filename}",
+            _fetch_plain(
+                self._office.http, file.url, target,
+                log_label=f"{prefix} ECMWF full {filename}",
             )
-        if success:
-            return
-        # S3 hasn't replicated yet (we're keeping pace with publication
-        # faster than the mirror) — pull from data.ecmwf.int origin.
-        _fetch_plain(self._office.http, file.url, target, log_label=f"{prefix} ECMWF full {filename}")
 
 
 # -- Office runtime --
