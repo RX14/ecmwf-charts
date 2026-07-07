@@ -16,6 +16,7 @@ takes a model and returns natives ∪ recipes whose deps are all native.
 import asyncio
 import inspect
 import math
+import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -91,11 +92,20 @@ def _rh_from_t_td(values: dict[str, list[float | None]]) -> list[float | None]:
 # The Lu & Romps solver is CPU-heavy pure-Python (an iterative root-find,
 # ~3 ms per member), so computing a 51-member ensemble inline would block the
 # event loop for seconds. Members are fanned across a process pool instead.
-# Constructed at import as an idle object -- no workers spawn until the first
-# submit -- and safe under ``spawn`` because workers unpickle the target from
-# _heatx_worker and so never import this module (which would otherwise re-run
-# this construction inside each worker).
-_HEATX_POOL = ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 4))
+#
+# forkserver, not plain fork or spawn: a clean helper process is started once,
+# preloads only _heatx_worker (+ pythermalcomfort/numba), and forks workers
+# from itself. numba is thus imported once and inherited by every worker; and
+# -- unlike spawn -- workers never re-import this program's __main__, so the
+# app entry point needs no import-deferral or boot guard. Unlike plain fork,
+# the helper is a fresh minimal process, so nothing of the running server's
+# event loop, threads, or sockets is inherited. Idle until the first submit.
+_HEATX_CTX = multiprocessing.get_context("forkserver")
+_HEATX_CTX.set_forkserver_preload(["ecmwf_charts._heatx_worker"])
+_HEATX_POOL = ProcessPoolExecutor(
+    max_workers=max(1, (os.cpu_count() or 1) - 2),
+    mp_context=_HEATX_CTX,
+)
 
 
 async def _heat_index_lu(values: dict[str, list[float | None]]) -> list[float | None]:
