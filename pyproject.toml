@@ -8,6 +8,7 @@ dependencies = [
     "aio-pika>=9.5.0",
     "boto3>=1.40.0",
     "cfgrib>=0.9.15.1",
+    "earthkit-meteo>=1.0.0",
     "eccodes>=2.46.0",
     "httpx>=0.28.1",
     "httpx-retries>=0.4.6",

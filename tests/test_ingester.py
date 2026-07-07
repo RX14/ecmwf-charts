@@ -584,6 +584,10 @@ class TestReadNetcdfFields:
             ("cloud_area_fraction", "1", None, "tcc", "%", 0.75, 75.0),
             ("wind_speed", "m s-1", 10.0, "10si", "m/s", 7.5, 7.5),
             ("wind_from_direction", "degrees", 10.0, "10wdir", "degrees", 240.0, 240.0),
+            # Surface radiation: W m-2 relabels to W/m² with no numeric change.
+            ("surface_downwelling_shortwave_flux_in_air", "W m-2", None, "ssrd", "W/m²", 620.0, 620.0),
+            # Radiative skin temp shares the K -> °C conversion with 2t.
+            ("surface_temperature", "K", None, "skt", "°C", 303.15, 30.0),
         ])
     def test_self_describes_param_and_converts_cf_units(
         self, tmp_path, var_name, units, height, expect_param, expect_unit,

@@ -43,6 +43,16 @@ class TestFromCode:
         with pytest.raises(ValueError):
             Param.from_code("not_a_param")
 
+    @pytest.mark.parametrize("code,unit", [
+        ("ssrd", "W/m²"), ("ssr", "W/m²"), ("strd", "W/m²"), ("fdir", "W/m²"),
+        ("utci", "°C"), ("mrt", "°C"), ("cossza", ""),
+    ])
+    def test_utci_chain_params_are_registered(self, code, unit):
+        # Every param the reader serves -- radiation natives and the derived
+        # cossza/mrt/utci -- must resolve through the table, or from_code raises
+        # at the boundary. This pins their registration and display unit.
+        assert Param.from_code(code).display_unit == unit
+
     def test_unknown_pressure_short_raises(self):
         with pytest.raises(ValueError):
             Param.from_code("xxx@850hPa")
@@ -169,6 +179,27 @@ class TestFromNetcdf:
     def test_unknown_standard_name_raises(self):
         with pytest.raises(ValueError):
             Param.from_netcdf("sea_surface_temperature", height=1.5)
+
+    @pytest.mark.parametrize("standard_name,short", [
+        ("surface_downwelling_shortwave_flux_in_air",        "ssrd"),
+        ("surface_direct_downwelling_shortwave_flux_in_air", "fdir"),
+        ("net_downward_shortwave_flux_in_air",               "ssr"),
+        ("surface_downwelling_longwave_flux_in_air",         "strd"),
+    ])
+    def test_surface_radiation_flux_maps_to_wmo_short(self, standard_name, short):
+        # MOGREPS surface radiation fluxes have no height coordinate, so the
+        # (name, None) key resolves them; all are W/m² surface fields.
+        p = Param.from_netcdf(standard_name)
+        assert p.wmo_short == short
+        assert p.display_unit == "W/m²"
+        assert p.leveltype == "surface"
+
+    def test_surface_temperature_maps_to_skt(self):
+        # The radiative skin temperature (distinct from soil temperature); no
+        # height coordinate, displayed in °C like the other temperatures.
+        p = Param.from_netcdf("surface_temperature")
+        assert p.wmo_short == "skt"
+        assert p.display_unit == "°C"
 
 
 class TestCode:

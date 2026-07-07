@@ -26,6 +26,7 @@ from typing import Awaitable, Callable
 
 import numpy as np
 import thermofeel
+from earthkit.meteo import solar
 
 from ecmwf_charts._heatx_worker import heat_index_lu_one
 from ecmwf_charts.offices import expected_for_run, stored_params
@@ -41,14 +42,24 @@ Slice = dict[str, dict[str, list[float | None] | None]]
 
 
 @dataclass(frozen=True)
+class PointContext:
+    """The request's geographic point, handed to every recipe's compute. Most
+    recipes ignore it; the ones that need to place the sun (cossza) read the
+    lat/lon off it. Uniform so the engine has a single compute call, no flag."""
+    lat: float
+    lon: float
+
+
+@dataclass(frozen=True)
 class Recipe:
     deps: list[str]
-    # compute reads the whole slice (its deps AND its own output param) and
-    # returns {vt: per-member values} for the vts it newly computed -- it skips
-    # any output slot already filled, so each slot is computed once. It may be
-    # synchronous (the pure-physics recipes) or a coroutine (the heat index,
-    # which offloads to a process pool); the engine awaits it if awaitable.
-    compute: Callable[[Slice], dict[str, list[float | None]] | Awaitable[dict[str, list[float | None]]]]
+    # compute reads the whole slice (its deps AND its own output param) plus the
+    # request PointContext, and returns {vt: per-member values} for the vts it
+    # newly computed -- it skips any output slot already filled, so each slot is
+    # computed once. It may be synchronous (the pure-physics recipes) or a
+    # coroutine (the heat index, which offloads to a process pool); the engine
+    # awaits it if awaitable.
+    compute: Callable[[Slice, PointContext], dict[str, list[float | None]] | Awaitable[dict[str, list[float | None]]]]
 
 
 def _bolton_2d(values: dict[str, list[float | None]]) -> list[float | None]:
@@ -180,24 +191,26 @@ def _10v_from_speed_dir(values: dict[str, list[float | None]]) -> list[float | N
 # the shaded diagonal rolls over (UTCI falls as air temp rises), and vapour
 # pressure past ~55 hPa extrapolates ever more steeply. Wind is clamped
 # rather than refused -- calm and strong wind are legitimate regimes the
-# polynomial has an accepted convention for. The tr-tdb bound is omitted:
-# shaded UTCI has tr == tdb, so it can never trigger (it lands with the mrt
-# recipe that can).
+# polynomial has an accepted convention for. The tr-tdb bound only bites the
+# full radiant index (tr = mrt, which can sit far from air temp); the shaded
+# index has tr == tdb so its difference is always 0, safely inside the bound.
 _UTCI_TDB_ACCEPT = (-55.0, 55.0)   # °C   (fit -50..50, +5 margin)
 _UTCI_VP_ACCEPT_MAX = 55.0         # hPa  (fit ≤50, +5 margin)
+_UTCI_DMRT_ACCEPT = (-40.0, 80.0)  # °C   tr-tdb (fit -30..70, +10 margin)
 _UTCI_WIND_CLAMP = (0.5, 17.0)     # m/s
 
 
 def _utci(tr_key: str):
     """Closure returning a UTCI compute (°C) that reads mean radiant
     temperature from the ``tr_key`` trace, elementwise per member. ``'2t'``
-    gives the shaded index (tr = air temperature); a future mrt param gives
-    the full radiant index. Bröde (2012) polynomial via thermofeel.
+    gives the shaded index (tr = air temperature); ``'mrt'`` gives the full
+    radiant index. Bröde (2012) polynomial via thermofeel.
 
-    Wind clamps to the polynomial's [0.5, 17] m/s range. Air temperature and
-    vapour pressure beyond the fit range plus a smooth-overshoot margin are
-    refused (-> None) rather than extrapolated. Missing members (None) and
-    refused members both surface as None through the single non-finite check.
+    Wind clamps to the polynomial's [0.5, 17] m/s range. Air temperature,
+    vapour pressure, and (for the radiant index) the tr-tdb difference beyond
+    the fit range plus a smooth-overshoot margin are refused (-> None) rather
+    than extrapolated. Missing members (None) and refused members both surface
+    as None through the single non-finite check.
     """
     def compute(values: dict[str, list[float | None]]) -> list[float | None]:
         tdb = np.array(values["2t"], dtype=float)     # °C; None -> nan
@@ -213,10 +226,51 @@ def _utci(tr_key: str):
             refuse = (
                 (tdb < _UTCI_TDB_ACCEPT[0]) | (tdb > _UTCI_TDB_ACCEPT[1])
                 | (ehpa > _UTCI_VP_ACCEPT_MAX)
+                | ((tr - tdb) < _UTCI_DMRT_ACCEPT[0])
+                | ((tr - tdb) > _UTCI_DMRT_ACCEPT[1])
             )
             utci = np.where(refuse, np.nan, utci)
         return [float(x) if np.isfinite(x) else None for x in utci]
     return compute
+
+
+# Longwave surface emissivity for the net-LW reconstruction. Land/vegetation/
+# water sit in a narrow 0.95-0.98 band, and the emission and reflected-sky
+# terms partly cancel (∂LW↑/∂ε = σTs⁴ − LW↓), so MRT moves ~0.2 K per 0.02
+# error -- a land-cover emissivity map isn't worth the dependency. Only needed
+# where net LW is reconstructed (MOGREPS/AIFS); IFS publishes native net LW.
+_SURFACE_EMISSIVITY = 0.96
+_SIGMA = 5.670374419e-8            # Stefan-Boltzmann, W m-2 K-4
+
+
+def _mrt(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Mean radiant temperature (°C) from surface radiation, skin temperature,
+    and the solar zenith cosine, via thermofeel's Di Napoli (2020) MRT. Radiant
+    inputs (all W/m²): ssrd = global horizontal, fdir = horizontal direct beam,
+    ssr = net shortwave, strd = downwelling longwave. Per member.
+
+    Two quantities thermofeel wants aren't published natively and are built here:
+    - the beam normal to the sun, dsrp = fdir / cossza (thermofeel's helper,
+      left as fdir near the horizon where the division blows up);
+    - net longwave strr = strd − LW↑, with the upwelling reconstructed from the
+      skin as εσTs⁴ + (1−ε)·strd (grey-body emission plus reflected sky).
+
+    Missing members (None) surface as None through the single non-finite check.
+    """
+    ssrd = np.array(values["ssrd"], dtype=float)
+    fdir = np.array(values["fdir"], dtype=float)
+    ssr = np.array(values["ssr"], dtype=float)
+    strd = np.array(values["strd"], dtype=float)
+    skt = np.array(values["skt"], dtype=float)      # °C
+    cossza = np.array(values["cossza"], dtype=float)
+    with np.errstate(all="ignore"):
+        dsrp = thermofeel.approximate_dsrp(fdir, cossza)
+        lwup = _SURFACE_EMISSIVITY * _SIGMA * (skt + 273.15) ** 4 + (1 - _SURFACE_EMISSIVITY) * strd
+        strr = strd - lwup
+        mrt = thermofeel.calculate_mean_radiant_temperature(
+            ssrd=ssrd, ssr=ssr, dsrp=dsrp, strd=strd, fdir=fdir, strr=strr, cossza=cossza,
+        ) - 273.15
+    return [float(x) if np.isfinite(x) else None for x in mrt]
 
 
 def _divide_by(hours: float):
@@ -229,13 +283,14 @@ def _divide_by(hours: float):
     return compute
 
 
-def _avg_tprate_from_tp(slice: "Slice") -> dict[str, list[float | None]]:
+def _avg_tprate_from_tp(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
     """Cumulative-since-init tp (mm) to mean rate (mm/h) by deaccumulating
     adjacent steps: (tp(vt) - tp(prev)) / Δt, placed at vt. Reads the previous
     vt off the slice, so it needs both endpoints present and skips the first vt
     (no predecessor). Self-gates on its own ``avg_tprate`` slots. ``prev``
     advances across every vt in the grid, so a missing middle step leaves the
-    straddling pairs uncomputed rather than pairing non-adjacent steps."""
+    straddling pairs uncomputed rather than pairing non-adjacent steps. ``ctx``
+    is unused -- deaccumulation is point-agnostic."""
     out, tp = slice["avg_tprate"], slice["tp"]
     produced: dict[str, list[float | None]] = {}
     prev: str | None = None
@@ -251,13 +306,52 @@ def _avg_tprate_from_tp(slice: "Slice") -> dict[str, list[float | None]]:
     return produced
 
 
+def _solar_cos_zenith(valid_time: str, lat: float, lon: float) -> float:
+    """Cosine of the solar zenith angle at ``(lat, lon)`` and ``valid_time``,
+    via earthkit-meteo (ECMWF's own solar geometry, the pairing thermofeel
+    documents for its MRT). ``valid_time`` is the naive-UTC ISO string the
+    stream carries; earthkit uses its whole-hour hour angle, exact for the
+    on-the-hour forecast steps. Negatives (sun below the horizon) are already
+    clipped to 0 by earthkit, so no guard here."""
+    dt = datetime.fromisoformat(valid_time)
+    cz = solar.cos_solar_zenith_angle(dt, np.array([lat]), np.array([lon]))
+    return float(cz[0])
+
+
+def _cossza(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
+    """Cosine of the solar zenith angle at each still-empty vt, from the request
+    point (``ctx``) and the vt's own timestamp -- the one recipe that reads the
+    point. The value is pure geometry and member-invariant, but it borrows the
+    ensemble's member width off whatever sibling has already landed at the vt,
+    so it is stored at the same cardinality as every other param instead of as
+    a length-1 special case downstream code would have to special-case. deps=[]:
+    it depends on no forecast data, so it fires as soon as any sibling lands (a
+    vt with nothing yet has no width to size to, so it waits). Self-gates on its
+    own slots."""
+    out = slice["cossza"]
+    produced: dict[str, list[float | None]] = {}
+    for vt in out:
+        if out[vt] is not None:
+            continue
+        sibling = next(
+            (slice[p][vt] for p in slice
+             if p != "cossza" and slice[p][vt] is not None),
+            None,
+        )
+        if sibling is None:
+            continue
+        produced[vt] = [_solar_cos_zenith(vt, ctx.lat, ctx.lon)] * len(sibling)
+    return produced
+
+
 def pointwise(output: str, deps: list[str], fn) -> Recipe:
     """Build a Recipe from a single-point physics fn (``{dep: [members]} ->
     [members]``). The wrapper reads the whole slice and applies ``fn`` at every
     vt where the ``output`` slot is still empty and all deps are present --
     self-gating, so each vt is computed once no matter how often the engine
-    re-runs it. Returns ``{vt: [members]}`` for the vts it newly computed."""
-    def compute(slice: Slice) -> dict[str, list[float | None]]:
+    re-runs it. Returns ``{vt: [members]}`` for the vts it newly computed. The
+    engine's ``ctx`` is unused -- point ops don't need geometry."""
+    def compute(slice: Slice, ctx: PointContext) -> dict[str, list[float | None]]:
         out = slice[output]
         return {
             vt: fn({d: slice[d][vt] for d in deps})
@@ -270,8 +364,9 @@ def pointwise(output: str, deps: list[str], fn) -> Recipe:
 def pointwise_async(output: str, deps: list[str], afn) -> Recipe:
     """Async ``pointwise``: ``afn`` returns an awaitable per point (the heat
     index fans members across the process pool). Gathers over the empty-and-
-    ready vts, so the pool work happens once per vt and only for new slots."""
-    async def compute(slice: Slice) -> dict[str, list[float | None]]:
+    ready vts, so the pool work happens once per vt and only for new slots. The
+    engine's ``ctx`` is unused -- point ops don't need geometry."""
+    async def compute(slice: Slice, ctx: PointContext) -> dict[str, list[float | None]]:
         out = slice[output]
         todo = [
             vt for vt in out
@@ -302,6 +397,16 @@ RECIPES: dict[str, list[Recipe]] = {
     "heatx": [pointwise_async("heatx", ["2t", "2r"], _heat_index_lu)],
     # Shaded UTCI (tr = air temperature) from temperature, humidity, wind.
     "utci_shade": [pointwise("utci_shade", ["2t", "2r", "10si"], _utci("2t"))],
+    # Solar geometry. deps=[]: cossza needs no forecast data, only the request
+    # point (ctx) and each vt, so it is servable everywhere and fires the moment
+    # any sibling lands at a vt (which is also where it borrows its member width).
+    "cossza": [Recipe(deps=[], compute=_cossza)],
+    # Mean radiant temperature: the full-sun body temperature from surface
+    # radiation + skin temp + cossza. A chain intermediate feeding full UTCI --
+    # no FE tab of its own, like 2r.
+    "mrt": [pointwise("mrt", ["ssrd", "fdir", "ssr", "strd", "skt", "cossza"], _mrt)],
+    # Full UTCI (tr = mrt): the shaded index plus the solar radiant load.
+    "utci": [pointwise("utci", ["2t", "2r", "10si", "mrt"], _utci("mrt"))],
     # Mean precip rate (mm/h). Met Office publishes fixed-window accumulations,
     # so the rate is a point ÷N per window; exactly one window exists per step,
     # so one ÷N variant fires per vt. Cumulative-since-init models (IFS/AIFS/
@@ -474,6 +579,9 @@ async def derived_stream(
     from ecmwf_charts.param import Param
     params_meta = [Param.from_code(p) for p in params]
 
+    # The request point, constant for the stream; handed to every compute.
+    ctx = PointContext(lat=lat, lon=lon)
+
     async def _points():
         # Each arrival fills its native slot, then re-runs the bucket's usable
         # recipes over the slice until nothing new fires (chains converge by
@@ -497,7 +605,7 @@ async def derived_stream(
                 changed = False
                 for output, variants in usable.items():
                     for recipe in variants:
-                        produced = recipe.compute(sl)
+                        produced = recipe.compute(sl, ctx)
                         if inspect.isawaitable(produced):
                             produced = await produced
                         for vt, values in produced.items():

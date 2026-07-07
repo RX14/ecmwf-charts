@@ -67,6 +67,7 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "Pa":         ("hPa",     0.0,     0.01),
     "m**2 s**-2": ("J/kg",    0.0,     1.0),
     "degrees":    ("degrees", 0.0,     1.0),
+    "W m-2":      ("W/m²",    0.0,     1.0),
 }
 
 # Display unit → OM scale_factor (quantization precision in display units).
@@ -79,6 +80,7 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     "J/kg":  1.0,     # 1 J/kg
     "g/kg":  100.0,   # 0.01 g/kg
     "degrees": 1.0,   # 1° (wind direction)
+    "W/m²":  1.0,     # 1 W/m² (MRT is insensitive well below this)
 }
 
 

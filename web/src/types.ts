@@ -108,6 +108,7 @@ export const PARAMS: ParamConfig[] = [
       key: 'feels_like',
       options: [
         { value: 'utci_shade', label: 'UTCI (shade)' },
+        { value: 'utci',       label: 'UTCI (sun)' },
         { value: 'heatx',      label: 'Heat index' },
       ],
     },

@@ -72,6 +72,14 @@ _METOFFICE_NAMES = {
     "tcc":    "cloud_amount_of_total_cloud",
     "10si":   "wind_speed_at_10m",
     "10wdir": "wind_direction_at_10m",
+    # Surface radiation + radiative skin temp for the MRT recipe. Present in
+    # MOGREPS-G; the deterministic product lacks net shortwave, so it never
+    # lists these (see _MOGREPS_G_PARAMS) and so never requests a stem.
+    "ssrd":   "radiation_flux_in_shortwave_total_downward_at_surface",
+    "fdir":   "radiation_flux_in_shortwave_direct_downward_at_surface",
+    "ssr":    "radiation_flux_in_shortwave_net_at_surface",
+    "strd":   "radiation_flux_in_longwave_downward_at_surface",
+    "skt":    "temperature_at_surface",
 }
 
 
@@ -184,8 +192,12 @@ MetOfficeOffice = _MetOfficeOffice()
 # -- ProductConfigs --
 
 _METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
+# Radiation + skin temp feeding the MRT recipe -> full UTCI. MOGREPS-G only:
+# the deterministic product omits net shortwave, so it can't serve MRT and
+# would 404 chasing a file that doesn't exist.
+_METOFFICE_RADIATION = ["ssrd", "fdir", "ssr", "strd", "skt"]
 _UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
-_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h"]  # no 6 h window
+_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + ["tp~1h", "tp~3h"]  # no 6 h window
 
 # UM-det: 00/12Z run to 168 h, 06/18Z to 69 h. Hourly out to 54 h, then
 # 3-hourly, then 6-hourly on the long cycles.

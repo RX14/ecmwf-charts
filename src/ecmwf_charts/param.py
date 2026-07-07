@@ -50,6 +50,19 @@ _FLAT_PARAMS = {
     "tcc":       ("entireAtmosphere",   0, "%"),
     "heatx":     ("heightAboveGround",  2, "°C"),
     "utci_shade": ("heightAboveGround", 2, "°C"),
+    # Surface radiation fluxes feeding the mean-radiant-temperature recipe:
+    # global-horizontal / net / longwave-down / direct-beam shortwave.
+    "ssrd":      ("surface",            0, "W/m²"),
+    "ssr":       ("surface",            0, "W/m²"),
+    "strd":      ("surface",            0, "W/m²"),
+    "fdir":      ("surface",            0, "W/m²"),
+    # Solar geometry (dimensionless cosine) and the radiant/comfort indices it
+    # feeds. cossza is a derivation intermediate -- never native, never shown --
+    # so its unit is nominal; mrt and utci sit at body height with the other
+    # thermal indices.
+    "cossza":    ("surface",            0, ""),
+    "mrt":       ("heightAboveGround",  2, "°C"),
+    "utci":      ("heightAboveGround",  2, "°C"),
 }
 
 # Met Office NetCDF (CF ``standard_name``, ``height`` coordinate in metres)
@@ -74,6 +87,14 @@ _NETCDF_CF_TO_SHORT: dict[tuple[str, float | None], str] = {
     ("wind_from_direction", 10.0):                   "10wdir",
     ("cloud_area_fraction", None):                   "tcc",
     ("lwe_thickness_of_precipitation_amount", None): "tp",
+    # Surface radiation + radiative skin temp (no height coordinate). MOGREPS-G
+    # only -- the deterministic product omits net shortwave, so it can't serve
+    # the MRT recipe and never asks for these.
+    ("surface_downwelling_shortwave_flux_in_air", None):        "ssrd",
+    ("surface_direct_downwelling_shortwave_flux_in_air", None): "fdir",
+    ("net_downward_shortwave_flux_in_air", None):               "ssr",
+    ("surface_downwelling_longwave_flux_in_air", None):         "strd",
+    ("surface_temperature", None):                              "skt",
 }
 
 
