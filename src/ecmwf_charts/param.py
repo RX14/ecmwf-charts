@@ -46,6 +46,7 @@ _FLAT_PARAMS = {
     "10si":      ("heightAboveGround", 10, "m/s"),
     "10wdir":    ("heightAboveGround", 10, "degrees"),
     "tp":        ("surface",            0, "mm"),
+    "avg_tprate": ("surface",           0, "mm/h"),
     "tcc":       ("entireAtmosphere",   0, "%"),
     "heatx":     ("heightAboveGround",  2, "°C"),
     "utci_shade": ("heightAboveGround", 2, "°C"),

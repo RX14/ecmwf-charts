@@ -826,3 +826,174 @@ class TestSliceEngine:
         got = await _collect(result.points)
         assert len(calls) == 3  # once per vt, not once per arrival
         assert sorted(p.valid_time for p in got if p.param == "heatx") == vts
+
+
+# -- avg_tprate: per-step mean precip rate (mm/h) --
+
+class TestAvgTprateWindowed:
+    """Met Office publishes fixed-window accumulations (tp~1h/3h/6h). The mean
+    rate over a window is the accumulation divided by the window length -- a
+    single-point op, so an ordinary pointwise recipe per window. Only one
+    window exists at any step, so exactly one variant fires per vt."""
+
+    def test_divide_by_converts_accumulation_to_rate(self):
+        from ecmwf_charts.derivation import _divide_by
+        # 6 mm over 3 h = 2 mm/h
+        assert _divide_by(3)({"tp~3h": [6.0]}) == [pytest.approx(2.0)]
+        assert _divide_by(1)({"tp~1h": [2.0]}) == [pytest.approx(2.0)]
+
+    def test_divide_by_propagates_none_per_member(self):
+        from ecmwf_charts.derivation import _divide_by
+        assert _divide_by(6)({"tp~6h": [12.0, None]}) == [pytest.approx(2.0), None]
+
+
+class TestAvgTprateCumulative:
+    """Cumulative-since-init models (IFS/AIFS/GEM native tp) give the rate by
+    deaccumulating adjacent steps: (tp(n) - tp(n-1)) / Δt, placed at vt n. A
+    single bespoke recipe reading the previous vt off the slice -- self-gates
+    on its own output, so out-of-order arrival and gaps fall out."""
+
+    def _slice(self, tp_by_vt):
+        vts = list(tp_by_vt)
+        return {
+            "avg_tprate": {vt: None for vt in vts},
+            "tp": dict(tp_by_vt),
+        }
+
+    def test_deaccumulates_adjacent_cumulative_tp(self):
+        from ecmwf_charts.derivation import _avg_tprate_from_tp
+        sl = self._slice({
+            "2026-05-01T00:00:00": [0.0],
+            "2026-05-01T03:00:00": [6.0],
+        })
+        out = _avg_tprate_from_tp(sl)
+        # rate over [00, 03] = (6-0)/3 = 2 mm/h, placed at 03
+        assert out == {"2026-05-01T03:00:00": [pytest.approx(2.0)]}
+        # first vt has no predecessor -> no bar
+        assert "2026-05-01T00:00:00" not in out
+
+    def test_variable_interval(self):
+        from ecmwf_charts.derivation import _avg_tprate_from_tp
+        sl = self._slice({
+            "2026-05-01T00:00:00": [0.0],
+            "2026-05-01T03:00:00": [6.0],   # 3 h gap -> (6-0)/3 = 2
+            "2026-05-01T09:00:00": [18.0],  # 6 h gap -> (18-6)/6 = 2
+        })
+        out = _avg_tprate_from_tp(sl)
+        assert out["2026-05-01T03:00:00"] == [pytest.approx(2.0)]
+        assert out["2026-05-01T09:00:00"] == [pytest.approx(2.0)]
+
+    def test_none_endpoint_yields_none(self):
+        from ecmwf_charts.derivation import _avg_tprate_from_tp
+        sl = self._slice({
+            "2026-05-01T00:00:00": [0.0, 0.0],
+            "2026-05-01T03:00:00": [6.0, None],
+        })
+        out = _avg_tprate_from_tp(sl)
+        assert out["2026-05-01T03:00:00"] == [pytest.approx(2.0), None]
+
+    def test_missing_predecessor_leaves_gap(self):
+        # tp for the middle step never arrived (still None): the pairs that
+        # straddle it can't compute, but the surrounding pair still does.
+        from ecmwf_charts.derivation import _avg_tprate_from_tp
+        sl = self._slice({
+            "2026-05-01T00:00:00": [0.0],
+            "2026-05-01T03:00:00": None,     # not arrived
+            "2026-05-01T06:00:00": [12.0],
+        })
+        out = _avg_tprate_from_tp(sl)
+        assert "2026-05-01T03:00:00" not in out   # predecessor 00 present but cur None
+        assert "2026-05-01T06:00:00" not in out   # predecessor 03 is None
+        assert out == {}
+
+    def test_self_gates_on_filled_output(self):
+        # A slot already computed is not recomputed (returns only new vts).
+        from ecmwf_charts.derivation import _avg_tprate_from_tp
+        sl = self._slice({
+            "2026-05-01T00:00:00": [0.0],
+            "2026-05-01T03:00:00": [6.0],
+        })
+        sl["avg_tprate"]["2026-05-01T03:00:00"] = [99.0]  # pretend already done
+        assert _avg_tprate_from_tp(sl) == {}
+
+
+class TestAvgTprateServable:
+    def test_servable_for_ukmo_via_windows(self):
+        # ukmo-global publishes tp~1h/3h/6h natively -> avg_tprate via ÷N.
+        assert "avg_tprate" in servable_params("ukmo-global", "fc")
+
+    def test_servable_for_ifs_via_cumulative_tp(self):
+        # IFS publishes cumulative tp natively -> avg_tprate via deaccumulate.
+        assert "avg_tprate" in servable_params("ifs", "fc")
+
+
+class TestAvgTprateEmission:
+    """avg_tprate through the engine: the cumulative recipe deaccumulates
+    adjacent tp across vts; the windowed recipes fire whichever ÷N variant's
+    window is present at each step."""
+
+    def _fc_inner(self, run, model, points, vts, params):
+        return _fake_inner(
+            inner_points=points,
+            expected_per_run={run.id: RunExpected(
+                model=model, init_time=vts[0], valid_times=vts,
+                member_types=["fc"], params=params,
+            )},
+        )
+
+    @pytest.mark.asyncio
+    async def test_cumulative_emits_rate_across_vts(self):
+        run = Run(model="ifs", init_time=datetime(2026, 5, 1, 0))
+        vt0, vt3 = "2026-05-01T00:00:00", "2026-05-01T03:00:00"
+        points = [
+            StepResult(run_id=run.id, model="ifs", valid_time=vt0,
+                       member_type="fc", param="tp", values=[0.0]),
+            StepResult(run_id=run.id, model="ifs", valid_time=vt3,
+                       member_type="fc", param="tp", values=[6.0]),
+        ]
+        inner = self._fc_inner(run, "ifs", points, [vt0, vt3], ["tp"])
+        result = await derived_stream(inner, ["avg_tprate"], 52.5, 13.4, [run])
+        got = await _collect(result.points)
+        by_vt = {p.valid_time: p.values[0] for p in got if p.param == "avg_tprate"}
+        assert by_vt[vt3] == pytest.approx(2.0)   # (6-0)/3
+        assert vt0 not in by_vt                    # first step: no predecessor
+
+    @pytest.mark.asyncio
+    async def test_windowed_fires_matching_divisor_per_vt(self):
+        # A 1h window at an hourly step and a 3h window at a 3-hourly step both
+        # normalise to mm/h via the matching ÷N variant -- disjoint per vt.
+        run = Run(model="ukmo-global", init_time=datetime(2026, 5, 1, 0))
+        vt_1h, vt_3h = "2026-05-01T01:00:00", "2026-05-03T09:00:00"
+        points = [
+            StepResult(run_id=run.id, model="ukmo-global", valid_time=vt_1h,
+                       member_type="fc", param="tp~1h", values=[2.0]),
+            StepResult(run_id=run.id, model="ukmo-global", valid_time=vt_3h,
+                       member_type="fc", param="tp~3h", values=[6.0]),
+        ]
+        inner = self._fc_inner(run, "ukmo-global", points, [vt_1h, vt_3h],
+                               ["tp~1h", "tp~3h"])
+        result = await derived_stream(inner, ["avg_tprate"], 51.5, -0.1, [run])
+        got = await _collect(result.points)
+        by_vt = {p.valid_time: p.values[0] for p in got if p.param == "avg_tprate"}
+        assert by_vt[vt_1h] == pytest.approx(2.0)   # 2 mm / 1 h
+        assert by_vt[vt_3h] == pytest.approx(2.0)   # 6 mm / 3 h
+
+    @pytest.mark.asyncio
+    async def test_cumulative_out_of_order_predecessor_arrives_late(self):
+        # The successor's tp arrives before its predecessor's. The rate can't
+        # compute until the predecessor lands; the arrival that completes the
+        # pair (vt0) is what emits the rate at vt3.
+        run = Run(model="ifs", init_time=datetime(2026, 5, 1, 0))
+        vt0, vt3 = "2026-05-01T00:00:00", "2026-05-01T03:00:00"
+        points = [
+            StepResult(run_id=run.id, model="ifs", valid_time=vt3,
+                       member_type="fc", param="tp", values=[6.0]),   # successor first
+            StepResult(run_id=run.id, model="ifs", valid_time=vt0,
+                       member_type="fc", param="tp", values=[0.0]),   # predecessor late
+        ]
+        inner = self._fc_inner(run, "ifs", points, [vt0, vt3], ["tp"])
+        result = await derived_stream(inner, ["avg_tprate"], 52.5, 13.4, [run])
+        got = await _collect(result.points)
+        by_vt = {p.valid_time: p.values[0] for p in got if p.param == "avg_tprate"}
+        assert by_vt[vt3] == pytest.approx(2.0)
+        assert vt0 not in by_vt

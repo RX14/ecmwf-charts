@@ -219,6 +219,38 @@ def _utci(tr_key: str):
     return compute
 
 
+def _divide_by(hours: float):
+    """Point op: a fixed-window precip accumulation (mm) to its mean rate
+    (mm/h) -- accumulation / window. The window length is baked in; the single
+    dep is whichever ``tp~Nh`` window this variant consumes. Per-member."""
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        (members,) = values.values()
+        return [None if x is None else x / hours for x in members]
+    return compute
+
+
+def _avg_tprate_from_tp(slice: "Slice") -> dict[str, list[float | None]]:
+    """Cumulative-since-init tp (mm) to mean rate (mm/h) by deaccumulating
+    adjacent steps: (tp(vt) - tp(prev)) / Δt, placed at vt. Reads the previous
+    vt off the slice, so it needs both endpoints present and skips the first vt
+    (no predecessor). Self-gates on its own ``avg_tprate`` slots. ``prev``
+    advances across every vt in the grid, so a missing middle step leaves the
+    straddling pairs uncomputed rather than pairing non-adjacent steps."""
+    out, tp = slice["avg_tprate"], slice["tp"]
+    produced: dict[str, list[float | None]] = {}
+    prev: str | None = None
+    for vt in tp:
+        if (prev is not None and out[vt] is None
+                and tp[vt] is not None and tp[prev] is not None):
+            dt = (datetime.fromisoformat(vt) - datetime.fromisoformat(prev)).total_seconds() / 3600.0
+            produced[vt] = [
+                None if (a is None or b is None) else (b - a) / dt
+                for a, b in zip(tp[prev], tp[vt])
+            ]
+        prev = vt
+    return produced
+
+
 def pointwise(output: str, deps: list[str], fn) -> Recipe:
     """Build a Recipe from a single-point physics fn (``{dep: [members]} ->
     [members]``). The wrapper reads the whole slice and applies ``fn`` at every
@@ -270,6 +302,17 @@ RECIPES: dict[str, list[Recipe]] = {
     "heatx": [pointwise_async("heatx", ["2t", "2r"], _heat_index_lu)],
     # Shaded UTCI (tr = air temperature) from temperature, humidity, wind.
     "utci_shade": [pointwise("utci_shade", ["2t", "2r", "10si"], _utci("2t"))],
+    # Mean precip rate (mm/h). Met Office publishes fixed-window accumulations,
+    # so the rate is a point ÷N per window; exactly one window exists per step,
+    # so one ÷N variant fires per vt. Cumulative-since-init models (IFS/AIFS/
+    # GEM) instead deaccumulate adjacent steps. Only one path is servable per
+    # model -- windows vs cumulative tp are never both native.
+    "avg_tprate": [
+        pointwise("avg_tprate", ["tp~1h"], _divide_by(1)),
+        pointwise("avg_tprate", ["tp~3h"], _divide_by(3)),
+        pointwise("avg_tprate", ["tp~6h"], _divide_by(6)),
+        Recipe(deps=["tp"], compute=_avg_tprate_from_tp),
+    ],
 }
 
 
