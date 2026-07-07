@@ -33,16 +33,22 @@ from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
 from ecmwf_charts.store import Run
 
 
+# One (run, mt) bucket's data: param -> {valid_time: per-member values, or
+# None for a slot not yet filled}. The engine pre-seeds every closure param at
+# every expected vt to None, so a recipe's compute sees the whole grid and
+# gates on its own output slots.
+Slice = dict[str, dict[str, list[float | None] | None]]
+
+
 @dataclass(frozen=True)
 class Recipe:
     deps: list[str]
-    # A compute may be synchronous (the pure-physics recipes) or a coroutine
-    # (the heat index, which offloads to a process pool); the stream awaits
-    # the result if it's awaitable.
-    compute: Callable[
-        [dict[str, list[float | None]]],
-        list[float | None] | Awaitable[list[float | None]],
-    ]
+    # compute reads the whole slice (its deps AND its own output param) and
+    # returns {vt: per-member values} for the vts it newly computed -- it skips
+    # any output slot already filled, so each slot is computed once. It may be
+    # synchronous (the pure-physics recipes) or a coroutine (the heat index,
+    # which offloads to a process pool); the engine awaits it if awaitable.
+    compute: Callable[[Slice], dict[str, list[float | None]] | Awaitable[dict[str, list[float | None]]]]
 
 
 def _bolton_2d(values: dict[str, list[float | None]]) -> list[float | None]:
@@ -213,45 +219,69 @@ def _utci(tr_key: str):
     return compute
 
 
-# Recipes keyed by output param. Each output maps to a list of variants;
-# ``_match_recipe`` picks the first whose deps are all native to a given
-# model, so a model that partitions a quantity differently is a pure append.
+def pointwise(output: str, deps: list[str], fn) -> Recipe:
+    """Build a Recipe from a single-point physics fn (``{dep: [members]} ->
+    [members]``). The wrapper reads the whole slice and applies ``fn`` at every
+    vt where the ``output`` slot is still empty and all deps are present --
+    self-gating, so each vt is computed once no matter how often the engine
+    re-runs it. Returns ``{vt: [members]}`` for the vts it newly computed."""
+    def compute(slice: Slice) -> dict[str, list[float | None]]:
+        out = slice[output]
+        return {
+            vt: fn({d: slice[d][vt] for d in deps})
+            for vt in out
+            if out[vt] is None and all(slice[d][vt] is not None for d in deps)
+        }
+    return Recipe(deps=deps, compute=compute)
+
+
+def pointwise_async(output: str, deps: list[str], afn) -> Recipe:
+    """Async ``pointwise``: ``afn`` returns an awaitable per point (the heat
+    index fans members across the process pool). Gathers over the empty-and-
+    ready vts, so the pool work happens once per vt and only for new slots."""
+    async def compute(slice: Slice) -> dict[str, list[float | None]]:
+        out = slice[output]
+        todo = [
+            vt for vt in out
+            if out[vt] is None and all(slice[d][vt] is not None for d in deps)
+        ]
+        results = await asyncio.gather(*(
+            afn({d: slice[d][vt] for d in deps}) for vt in todo
+        ))
+        return dict(zip(todo, results))
+    return Recipe(deps=deps, compute=compute)
+
+
+# Recipes keyed by output param. Each output maps to a list of variants; the
+# emit loop fires the first whose deps are present at a vt, so a model that
+# partitions a quantity differently is a pure append.
 RECIPES: dict[str, list[Recipe]] = {
-    "2d":    [Recipe(deps=["2t", "2r"],           compute=_bolton_2d)],
+    "2d":    [pointwise("2d", ["2t", "2r"], _bolton_2d)],
     # Inverse of 2d, for sources that publish dewpoint but not RH — the
     # humidity input the heat-index recipe needs. 2d<->2r is a cycle
-    # (like 10si<->10u/10v), resolved by the in-progress guard.
-    "2r":    [Recipe(deps=["2t", "2d"],           compute=_rh_from_t_td)],
-    "10si": [Recipe(deps=["10u", "10v"],          compute=_wind_speed("10u", "10v"))],
+    # (like 10si<->10u/10v); it stays inert without a native breaker.
+    "2r":    [pointwise("2r", ["2t", "2d"], _rh_from_t_td)],
+    "10si": [pointwise("10si", ["10u", "10v"], _wind_speed("10u", "10v"))],
     # Inverse, for sources that publish speed + direction (Met Office):
     # components from 10si + 10wdir so the u/v-consuming wind-rose works.
-    "10u":  [Recipe(deps=["10si", "10wdir"],      compute=_10u_from_speed_dir)],
-    "10v":  [Recipe(deps=["10si", "10wdir"],      compute=_10v_from_speed_dir)],
+    "10u":  [pointwise("10u", ["10si", "10wdir"], _10u_from_speed_dir)],
+    "10v":  [pointwise("10v", ["10si", "10wdir"], _10v_from_speed_dir)],
     # Lu & Romps (2022) extended heat index from 2m temperature + RH.
-    "heatx": [Recipe(deps=["2t", "2r"],           compute=_heat_index_lu)],
+    "heatx": [pointwise_async("heatx", ["2t", "2r"], _heat_index_lu)],
     # Shaded UTCI (tr = air temperature) from temperature, humidity, wind.
-    "utci_shade": [Recipe(deps=["2t", "2r", "10si"], compute=_utci("2t"))],
+    "utci_shade": [pointwise("utci_shade", ["2t", "2r", "10si"], _utci("2t"))],
 }
-
-
-def _match_recipe(output_param: str, natives: set[str]) -> Recipe | None:
-    """Return the first recipe for ``output_param`` whose deps are
-    a subset of the given natives, or None if no variant matches."""
-    for recipe in RECIPES.get(output_param, ()):
-        if set(recipe.deps).issubset(natives):
-            return recipe
-    return None
 
 
 def servable_params(model: str, member_type: str) -> set[str]:
     """What the reader can serve for this (model, mt) bucket: native params
     plus any derivable from them via RECIPES, including chains (recipes
-    whose deps are themselves derived). Fixpoint expansion: keep adding
-    any recipe whose deps are now in the servable set, until no more get
-    added.
+    whose deps are themselves derived). Fixpoint expansion: keep adding an
+    output once any of its variants has all deps in the servable set, until
+    no more get added.
 
-    Per-mt because natives differ per bucket (GDPS fc has q@PL, GEPS pf
-    has r@PL instead), and the chosen recipe variant depends on which
+    Per-mt because natives differ per bucket (GDPS fc has 2d, GEPS pf
+    has 2r instead), and the usable recipe variant depends on which
     deps are actually available in that bucket.
 
     Raises like ``stored_params`` if no office handles the model. Returns
@@ -260,55 +290,52 @@ def servable_params(model: str, member_type: str) -> set[str]:
     changed = True
     while changed:
         changed = False
-        for output in RECIPES:
+        for output, variants in RECIPES.items():
             if output in servable:
                 continue
-            if _match_recipe(output, servable) is not None:
+            if any(set(v.deps) <= servable for v in variants):
                 servable.add(output)
                 changed = True
     return servable
 
 
-def _resolve_recipes(
+def resolve(
     params: list[str], natives: set[str], servable: set[str],
-) -> dict[str, Recipe]:
-    """Build ``{derived_param: Recipe}`` for the requested ``params`` that
-    aren't native, depth-first so a chained intermediate is inserted into the
-    dict before the recipe that consumes it (the emission loop relies on that
-    order).
+) -> tuple[set[str], dict[str, list[Recipe]]]:
+    """For one (model, mt) bucket, given its native params, its servable
+    closure, and the client's requested params, return ``(fetch, usable)``:
 
-    Cycle-safe: a dep that's currently mid-resolution is treated as
-    unsatisfiable, so a cyclic recipe variant is skipped for the next
-    (acyclic) one. The recipe graph genuinely contains a cycle
-    (``10si`` <-> ``10u``/``10v``); without the in-progress guard a variant
-    whose cyclic dep happened to be ``servable`` would recurse forever.
+    - ``fetch``  -- the native leaves the inner stream must deliver.
+    - ``usable`` -- ``{derived output: [variants whose deps are all servable]}``
+      for every derived param reached from the request (requested-derived plus
+      chained intermediates).
+
+    Fixpoint over the requested subgraph: from the requested params, walk down
+    through usable variants' deps until nothing new is reached. Cycle-safe by
+    monotone growth (no recursion to overflow, no in-progress guard) -- a
+    variant whose deps never bottom out in natives is kept but simply never
+    fires, since data-driven emission only runs a variant once its deps are
+    actually present.
     """
-    derived_recipes: dict[str, Recipe] = {}
-    in_progress: set[str] = set()
-
-    def _resolve(p: str) -> bool:
-        if p in natives or p in derived_recipes:
-            return True
-        if p not in servable or p in in_progress:
-            return False
-        in_progress.add(p)
-        try:
-            for variant in RECIPES.get(p, ()):
-                # Every non-native dep must actually resolve; one that's
-                # mid-resolution (a cycle) returns False, so this variant is
-                # skipped in favour of the next. Resolving the deps here also
-                # inserts them into derived_recipes before p.
-                if all(d in natives or _resolve(d) for d in variant.deps):
-                    derived_recipes[p] = variant
-                    return True
-            return False
-        finally:
-            in_progress.discard(p)
-
-    for p in params:
-        if p not in natives:
-            _resolve(p)
-    return derived_recipes
+    reached = set(params)
+    usable: dict[str, list[Recipe]] = {}
+    changed = True
+    while changed:
+        changed = False
+        for p in list(reached):
+            if p in natives or p in usable:
+                continue
+            variants = [v for v in RECIPES.get(p, ()) if set(v.deps) <= servable]
+            if not variants:
+                continue
+            usable[p] = variants
+            for v in variants:
+                for d in v.deps:
+                    if d not in reached:
+                        reached.add(d)
+                        changed = True
+    fetch = {p for p in reached if p in natives}
+    return fetch, usable
 
 
 async def derived_stream(
@@ -340,44 +367,34 @@ async def derived_stream(
     Reader instance) keeps the dependency a one-way edge from derivation
     to reader's data classes, and lets tests pass a stub stream directly.
     """
-    # Per-(run, mt) routing: (direct_set, {derived_param: chosen_recipe}).
-    # Keyed on the mt as well as the run because two products of the same
-    # model can publish different param sets per member-type bucket --
-    # CMC GDPS (fc) publishes native 2d while GEPS (pf) publishes 2r
-    # instead, so the fc bucket resolves 2d as direct and the pf bucket
-    # resolves it via the bolton recipe. Routing at the (run, mt) grain
-    # is what lets the emit loop choose correctly when StepResults arrive.
-    #
-    # Chains: a recipe whose deps include another derived param resolves
-    # via depth-first recursion, inserting intermediates into
-    # derived_recipes before their consumers so the dict iteration order
-    # matches dependency order.
-    routing: dict[tuple[str, str], tuple[set[str], dict[str, Recipe]]] = {}
+    # Per-(run, mt) plan: the usable recipe variants to run, and the closure of
+    # params that get a slot in that bucket (native leaves to fetch ∪ derived
+    # outputs). Keyed on mt as well as run because two products of one model
+    # publish different param sets per bucket -- CMC GDPS (fc) has native 2d,
+    # GEPS (pf) has 2r instead -- so 2d resolves direct in fc and via the
+    # bolton recipe in pf.
+    usable_by: dict[tuple[str, str], dict[str, list[Recipe]]] = {}
+    closure_by: dict[tuple[str, str], set[str]] = {}
     inner_fetch: set[str] = set()
-    # Per-run union of advertised params (direct ∪ requested-derived
-    # across the run's mts), used to rewrite expected[run].params below.
+    # Per-run union of advertised params (natives ∪ requested-derived across
+    # the run's mts), used to rewrite expected[run].params below.
     advertised_per_run: dict[str, set[str]] = {}
     for run in runs:
-        # Pull mts the same way the reader does so routing is built
-        # before the inner stream opens. since defaults to run.init_time
-        # for forecast runs; analysis runs require a caller-supplied since.
+        # Pull mts the same way the reader does so the plan is built before the
+        # inner stream opens. since defaults to run.init_time for forecast
+        # runs; analysis runs require a caller-supplied since.
         run_since = since if since is not None else run.init_time
         _, member_types = expected_for_run(run, since=run_since, until=until)
         advertised: set[str] = set()
         for mt in member_types:
             natives = stored_params(run.model, mt)
             servable = servable_params(run.model, mt)
-            direct = {p for p in params if p in natives}
-            derived_recipes = _resolve_recipes(params, natives, servable)
-            routing[(run.id, mt)] = (direct, derived_recipes)
-            inner_fetch |= direct
-            for recipe in derived_recipes.values():
-                # The inner stream only knows how to fetch natives; the
-                # rest of the chain materialises in the buffer from the
-                # recipe.
-                inner_fetch |= {d for d in recipe.deps if d in natives}
-            advertised |= direct
-            advertised |= set(derived_recipes) & set(params)
+            fetch, usable = resolve(params, natives, servable)
+            usable_by[(run.id, mt)] = usable
+            closure_by[(run.id, mt)] = fetch | set(usable)
+            inner_fetch |= fetch
+            advertised |= {p for p in params if p in natives}
+            advertised |= set(usable) & set(params)
         advertised_per_run[run.id] = advertised
 
     inner = await inner_stream(
@@ -386,12 +403,20 @@ async def derived_stream(
     )
 
     requested = set(params)
-    # Rewrite expected per-run params to reflect the client's request,
-    # filtered to what each run can actually serve (direct or derived)
-    # in at least one of its mts. Chained intermediates (derived params
-    # the client didn't ask for, only included to feed another derivation)
-    # are NOT advertised — the client sees the same surface as if
-    # chaining weren't a thing.
+    # Pre-seed the accumulator: for each (run, mt), every closure param at every
+    # expected vt starts as None. A recipe's compute then sees the whole grid
+    # and gates on its own output slots (None == not yet computed); series
+    # recipes read adjacent vts off the same grid.
+    bucket: dict[tuple[str, str], Slice] = {}
+    for (run_id, mt), closure in closure_by.items():
+        re = inner.expected.get(run_id)
+        if re is None:
+            continue
+        bucket[(run_id, mt)] = {p: {vt: None for vt in re.valid_times} for p in closure}
+
+    # Rewrite expected per-run params to the client's request, filtered to what
+    # each run can serve (native or derived) in at least one mt. Chained
+    # intermediates the client didn't ask for are NOT advertised.
     new_expected: dict[str, RunExpected] = {}
     for run_id, re in inner.expected.items():
         new_expected[run_id] = RunExpected(
@@ -407,49 +432,43 @@ async def derived_stream(
     params_meta = [Param.from_code(p) for p in params]
 
     async def _points():
-        # Buffer per (run_id, vt, mt) -> {param: per-member values}. Holds
-        # native StepResult values until a recipe's deps are all present,
-        # then emits the derived StepResult. Native passes through eagerly.
-        # Chained intermediates land in the buffer but aren't yielded —
-        # only params the client actually requested cross the boundary.
-        buf: dict[tuple[str, str, str], dict[str, list]] = {}
+        # Each arrival fills its native slot, then re-runs the bucket's usable
+        # recipes over the slice until nothing new fires (chains converge by
+        # iteration). Every recipe self-gates on its own output slots, so a
+        # slot is computed once no matter how often the loop re-runs; emission
+        # is exactly the slots that went None -> filled this arrival.
         async for sr in inner.points:
-            key = (sr.run_id, sr.valid_time, sr.member_type)
-            direct, derived_recipes = routing.get(
-                (sr.run_id, sr.member_type), (set(), {}),
-            )
+            sl = bucket.get((sr.run_id, sr.member_type))
+            if sl is None:
+                continue
 
-            if sr.param in direct:
-                yield sr
+            slot = sl.get(sr.param)
+            if slot is not None and sr.valid_time in slot and slot[sr.valid_time] is None:
+                slot[sr.valid_time] = sr.values
+                if sr.param in requested:
+                    yield sr
 
-            buf.setdefault(key, {})[sr.param] = sr.values
-
-            # Fixpoint: a derived param's emission can unlock further
-            # derivations whose deps now include the just-computed value.
-            # Keep iterating until no new param fires.
+            usable = usable_by[(sr.run_id, sr.member_type)]
             changed = True
             while changed:
                 changed = False
-                for derived_p, recipe in derived_recipes.items():
-                    if derived_p in buf[key]:
-                        continue
-                    if not all(d in buf[key] for d in recipe.deps):
-                        continue
-                    dep_values = {d: buf[key][d] for d in recipe.deps}
-                    derived_values = recipe.compute(dep_values)
-                    if inspect.isawaitable(derived_values):
-                        derived_values = await derived_values
-                    buf[key][derived_p] = derived_values
-                    changed = True
-                    if derived_p in requested:
-                        yield StepResult(
-                            run_id=sr.run_id,
-                            model=sr.model,
-                            valid_time=sr.valid_time,
-                            member_type=sr.member_type,
-                            param=derived_p,
-                            values=derived_values,
-                        )
+                for output, variants in usable.items():
+                    for recipe in variants:
+                        produced = recipe.compute(sl)
+                        if inspect.isawaitable(produced):
+                            produced = await produced
+                        for vt, values in produced.items():
+                            sl[output][vt] = values
+                            changed = True
+                            if output in requested:
+                                yield StepResult(
+                                    run_id=sr.run_id,
+                                    model=sr.model,
+                                    valid_time=vt,
+                                    member_type=sr.member_type,
+                                    param=output,
+                                    values=values,
+                                )
 
     return StreamResult(
         lat=inner.lat,

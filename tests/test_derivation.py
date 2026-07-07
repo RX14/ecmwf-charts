@@ -15,7 +15,17 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ecmwf_charts.derivation import RECIPES, derived_stream, servable_params
+from ecmwf_charts.derivation import (
+    _10u_from_speed_dir,
+    _10v_from_speed_dir,
+    _bolton_2d,
+    _heat_index_lu,
+    _rh_from_t_td,
+    _utci,
+    _wind_speed,
+    derived_stream,
+    servable_params,
+)
 from ecmwf_charts.reader import RunExpected, StepResult, StreamResult
 from ecmwf_charts.store import Run
 
@@ -41,9 +51,7 @@ class TestBolton2d:
     """Td = 243.5γ / (17.67 − γ), γ = ln(RH/100) + 17.67·T/(T+243.5)."""
 
     def _compute(self, t, rh):
-        recipe = RECIPES["2d"][0]
-        result = recipe.compute({"2t": [t], "2r": [rh]})
-        return result[0]
+        return _bolton_2d({"2t": [t], "2r": [rh]})[0]
 
     def test_saturation_means_dewpoint_equals_temperature(self):
         """At RH=100%, dewpoint equals the air temperature."""
@@ -76,7 +84,7 @@ class TestBolton2d:
     def test_per_member_array_handled(self):
         """compute operates elementwise over the per-member arrays at one
         (vt, mt) point."""
-        result = RECIPES["2d"][0].compute({
+        result = _bolton_2d({
             "2t": [20.0, 10.0, None],
             "2r": [50.0, 80.0, 60.0],
         })
@@ -89,23 +97,23 @@ class TestWindSpeed:
     point, from surface components (10u, 10v → 10si)."""
 
     def test_surface_recipe_computes_magnitude(self):
-        result = RECIPES["10si"][0].compute({"10u": [3.0], "10v": [4.0]})
+        result = _wind_speed("10u", "10v")({"10u": [3.0], "10v": [4.0]})
         assert abs(result[0] - 5.0) < 1e-6
 
     def test_zero_components_yield_zero(self):
-        result = RECIPES["10si"][0].compute({"10u": [0.0], "10v": [0.0]})
+        result = _wind_speed("10u", "10v")({"10u": [0.0], "10v": [0.0]})
         assert result[0] == 0.0
 
     def test_negative_components_still_yield_positive_magnitude(self):
-        result = RECIPES["10si"][0].compute({"10u": [-3.0], "10v": [-4.0]})
+        result = _wind_speed("10u", "10v")({"10u": [-3.0], "10v": [-4.0]})
         assert abs(result[0] - 5.0) < 1e-6
 
     def test_propagates_none(self):
-        assert RECIPES["10si"][0].compute({"10u": [None], "10v": [4.0]})[0] is None
-        assert RECIPES["10si"][0].compute({"10u": [3.0], "10v": [None]})[0] is None
+        assert _wind_speed("10u", "10v")({"10u": [None], "10v": [4.0]})[0] is None
+        assert _wind_speed("10u", "10v")({"10u": [3.0], "10v": [None]})[0] is None
 
     def test_per_member_array_handled(self):
-        result = RECIPES["10si"][0].compute({
+        result = _wind_speed("10u", "10v")({
             "10u": [3.0, 0.0, None],
             "10v": [4.0, 5.0, 2.0],
         })
@@ -123,30 +131,30 @@ class TestWindComponents:
 
     def test_from_north_blows_southward(self):
         # wind FROM north (0°) blows toward the south: v negative, u ≈ 0
-        assert RECIPES["10u"][0].compute({"10si": [5.0], "10wdir": [0.0]})[0] == pytest.approx(0.0, abs=1e-9)
-        assert RECIPES["10v"][0].compute({"10si": [5.0], "10wdir": [0.0]})[0] == pytest.approx(-5.0)
+        assert _10u_from_speed_dir({"10si": [5.0], "10wdir": [0.0]})[0] == pytest.approx(0.0, abs=1e-9)
+        assert _10v_from_speed_dir({"10si": [5.0], "10wdir": [0.0]})[0] == pytest.approx(-5.0)
 
     def test_from_east_blows_westward(self):
-        assert RECIPES["10u"][0].compute({"10si": [5.0], "10wdir": [90.0]})[0] == pytest.approx(-5.0)
-        assert RECIPES["10v"][0].compute({"10si": [5.0], "10wdir": [90.0]})[0] == pytest.approx(0.0, abs=1e-9)
+        assert _10u_from_speed_dir({"10si": [5.0], "10wdir": [90.0]})[0] == pytest.approx(-5.0)
+        assert _10v_from_speed_dir({"10si": [5.0], "10wdir": [90.0]})[0] == pytest.approx(0.0, abs=1e-9)
 
     def test_from_west_blows_eastward(self):
-        assert RECIPES["10u"][0].compute({"10si": [5.0], "10wdir": [270.0]})[0] == pytest.approx(5.0)
+        assert _10u_from_speed_dir({"10si": [5.0], "10wdir": [270.0]})[0] == pytest.approx(5.0)
 
     def test_roundtrip_through_speed_recovers_magnitude(self):
         # (s, dir) → u, v → speed returns s; the components are consistent
         # with the existing 10si recipe.
         s, d = 7.3, 217.0
-        u = RECIPES["10u"][0].compute({"10si": [s], "10wdir": [d]})[0]
-        v = RECIPES["10v"][0].compute({"10si": [s], "10wdir": [d]})[0]
-        assert RECIPES["10si"][0].compute({"10u": [u], "10v": [v]})[0] == pytest.approx(s)
+        u = _10u_from_speed_dir({"10si": [s], "10wdir": [d]})[0]
+        v = _10v_from_speed_dir({"10si": [s], "10wdir": [d]})[0]
+        assert _wind_speed("10u", "10v")({"10u": [u], "10v": [v]})[0] == pytest.approx(s)
 
     def test_propagates_none(self):
-        assert RECIPES["10u"][0].compute({"10si": [None], "10wdir": [90.0]})[0] is None
-        assert RECIPES["10v"][0].compute({"10si": [5.0], "10wdir": [None]})[0] is None
+        assert _10u_from_speed_dir({"10si": [None], "10wdir": [90.0]})[0] is None
+        assert _10v_from_speed_dir({"10si": [5.0], "10wdir": [None]})[0] is None
 
     def test_per_member_array_handled(self):
-        u = RECIPES["10u"][0].compute({"10si": [5.0, 10.0], "10wdir": [90.0, 270.0]})
+        u = _10u_from_speed_dir({"10si": [5.0, 10.0], "10wdir": [90.0, 270.0]})
         assert u[0] == pytest.approx(-5.0)
         assert u[1] == pytest.approx(10.0)
 
@@ -164,14 +172,14 @@ class TestRelativeHumidity:
     recipes (heat index)."""
 
     def _compute(self, t, td):
-        return RECIPES["2r"][0].compute({"2t": [t], "2d": [td]})[0]
+        return _rh_from_t_td({"2t": [t], "2d": [td]})[0]
 
     def test_dewpoint_equal_to_temperature_is_saturation(self):
         assert self._compute(20.0, 20.0) == pytest.approx(100.0)
 
     def test_round_trips_with_bolton_dewpoint(self):
         # Bolton: T=20, RH=50 → Td≈9.27; inverting that Td recovers RH=50.
-        td = RECIPES["2d"][0].compute({"2t": [20.0], "2r": [50.0]})[0]
+        td = _bolton_2d({"2t": [20.0], "2r": [50.0]})[0]
         assert self._compute(20.0, td) == pytest.approx(50.0, abs=1e-6)
 
     def test_lower_dewpoint_means_drier(self):
@@ -186,7 +194,7 @@ class TestRelativeHumidity:
         assert self._compute(20.0, None) is None
 
     def test_per_member_array_handled(self):
-        result = RECIPES["2r"][0].compute({
+        result = _rh_from_t_td({
             "2t": [20.0, 20.0, None],
             "2d": [20.0, 5.0, 5.0],
         })
@@ -247,7 +255,7 @@ class TestHeatIndexLu:
         monkeypatch.setattr(d, "_HEATX_POOL", _InlineExecutor())
         ts = [35.0, None, 10.0, 30.0]
         rhs = [80.0, 80.0, 50.0, 70.0]
-        got = await d.RECIPES["heatx"][0].compute({"2t": ts, "2r": rhs})
+        got = await d._heat_index_lu({"2t": ts, "2r": rhs})
         assert got == [heat_index_lu_one(t, rh) for t, rh in zip(ts, rhs)]
         assert got[1] is None
         assert got[0] > 35.0
@@ -261,7 +269,7 @@ class TestHeatIndexLu:
         from ecmwf_charts._heatx_worker import heat_index_lu_one
         ts = [35.0, None, 10.0, 30.0, 25.0, 40.0]
         rhs = [80.0, 80.0, 50.0, 70.0, 40.0, 90.0]
-        got = await RECIPES["heatx"][0].compute({"2t": ts, "2r": rhs})
+        got = await _heat_index_lu({"2t": ts, "2r": rhs})
         assert got == [heat_index_lu_one(t, rh) for t, rh in zip(ts, rhs)]
 
 
@@ -589,38 +597,63 @@ class TestPerMemberTypeRouting:
         assert set(inner.captured["params"]) == {"2d", "2t", "2r"}
 
 
-class TestResolveRecipes:
-    """``_resolve_recipes`` builds the {derived_param: Recipe} chain for the
-    requested params depth-first, so chained intermediates land in the dict
-    before their consumers. It is cycle-safe: a dep that's mid-resolution is
-    treated as unsatisfiable, so a cyclic recipe variant is skipped in favour
-    of an acyclic one (the recipe graph has a real cycle, 10si<->10u/10v)."""
+class TestResolve:
+    """``resolve(requested, natives, servable)`` returns ``(fetch, usable)``
+    for one bucket: ``fetch`` = native leaves the inner stream must deliver,
+    ``usable`` = ``{derived output: [variants whose deps are servable]}`` the
+    engine will run. Fixpoint over the requested subgraph -- no depth-first
+    ordering and no cycle guard (data-driven firing picks the variant per vt;
+    an unbreakable cycle simply never fires)."""
 
-    def test_resolves_components_from_native_speed_dir(self):
-        from ecmwf_charts.derivation import _resolve_recipes
-        natives = {"10si", "10wdir"}
-        servable = {"10si", "10wdir", "10u", "10v"}
-        rr = _resolve_recipes(["10u", "10v"], natives, servable)
-        assert set(rr) == {"10u", "10v"}
-        assert rr["10u"].deps == ["10si", "10wdir"]
+    def test_derived_request_returns_variant_and_native_leaves(self):
+        from ecmwf_charts.derivation import resolve
+        fetch, usable = resolve(["10si"], {"10u", "10v"}, {"10u", "10v", "10si"})
+        assert fetch == {"10u", "10v"}
+        assert set(usable) == {"10si"}
+        assert usable["10si"][0].deps == ["10u", "10v"]
 
-    def test_native_param_yields_no_recipe(self):
-        from ecmwf_charts.derivation import _resolve_recipes
-        assert _resolve_recipes(["10si"], {"10si"}, {"10si"}) == {}
+    def test_native_request_yields_no_recipe(self):
+        from ecmwf_charts.derivation import resolve
+        fetch, usable = resolve(["10si"], {"10si"}, {"10si"})
+        assert fetch == {"10si"}
+        assert usable == {}
 
-    def test_cyclic_variant_skipped_for_acyclic_without_hanging(self, monkeypatch):
-        # X has a cyclic variant (X<-Y) listed BEFORE its bootstrap (X<-N);
-        # Y<-X closes the loop. servable_params bootstraps {N,X,Y} via X<-N,
-        # but a naive resolver greedily picks X<-Y and recurses forever.
+    def test_chain_returns_intermediate_and_leaves(self):
+        # heatx <- 2r <- (2t, 2d): the intermediate 2r and the leaves 2t/2d
+        # both surface, so the engine runs 2r then heatx and fetches 2t/2d.
+        from ecmwf_charts.derivation import resolve
+        fetch, usable = resolve(
+            ["heatx"], {"2t", "2d"}, {"2t", "2d", "2r", "heatx"},
+        )
+        assert fetch == {"2t", "2d"}
+        assert set(usable) == {"2r", "heatx"}
+        assert usable["2r"][0].deps == ["2t", "2d"]
+        assert usable["heatx"][0].deps == ["2t", "2r"]
+
+    def test_real_cycle_2d_2r_terminates_both_directions(self):
+        # 2d<->2r is a real cycle. resolve must terminate and land on the
+        # native breaker whichever side is native.
+        from ecmwf_charts.derivation import resolve
+        fetch_r, usable_r = resolve(["2r"], {"2t", "2d"}, {"2t", "2d", "2r"})
+        assert fetch_r == {"2t", "2d"} and set(usable_r) == {"2r"}
+        fetch_d, usable_d = resolve(["2d"], {"2t", "2r"}, {"2t", "2r", "2d"})
+        assert fetch_d == {"2t", "2r"} and set(usable_d) == {"2d"}
+
+    def test_synthetic_cycle_terminates_and_keeps_native_breaker(self, monkeypatch):
+        # X has a cyclic variant (X<-Y) and a bootstrap (X<-N); Y<-X closes the
+        # loop. The fixpoint must terminate (no recursion to overflow) and keep
+        # the N-fed variant so X is reachable from the native breaker.
         import ecmwf_charts.derivation as d
-        from ecmwf_charts.derivation import Recipe, _resolve_recipes
+        from ecmwf_charts.derivation import Recipe, resolve
         dummy = lambda v: []
         monkeypatch.setattr(d, "RECIPES", {
             "X": [Recipe(deps=["Y"], compute=dummy), Recipe(deps=["N"], compute=dummy)],
             "Y": [Recipe(deps=["X"], compute=dummy)],
         })
-        rr = _resolve_recipes(["X"], {"N"}, {"N", "X", "Y"})
-        assert rr["X"].deps == ["N"]  # acyclic variant chosen; no RecursionError
+        fetch, usable = resolve(["X"], {"N"}, {"N", "X", "Y"})
+        assert fetch == {"N"}
+        assert "X" in usable
+        assert any(v.deps == ["N"] for v in usable["X"])  # breaker retained
 
 
 class TestUtciShade:
@@ -634,7 +667,7 @@ class TestUtciShade:
     refusal, None handling -- not the library physics, which it owns upstream."""
 
     def _compute(self, t, rh, wind):
-        return RECIPES["utci_shade"][0].compute(
+        return _utci("2t")(
             {"2t": [t], "2r": [rh], "10si": [wind]}
         )[0]
 
@@ -691,7 +724,7 @@ class TestUtciShade:
         assert self._compute(30.0, 50.0, None) is None
 
     def test_per_member_array_handled(self):
-        result = RECIPES["utci_shade"][0].compute({
+        result = _utci("2t")({
             "2t":   [30.0, 35.0, None],
             "2r":   [50.0, 80.0, 50.0],
             "10si": [2.0, 1.0, 2.0],
@@ -704,3 +737,92 @@ class TestUtciShade:
         # AIFS has 2t + 10u/10v + 2d natively; 2r derives from 2t+2d and
         # 10si from 10u/10v, so utci_shade is servable via two chains.
         assert "utci_shade" in servable_params("aifs", "fc")
+
+
+class TestSliceEngine:
+    """The engine buffers per (run, mt) across all vts and each recipe
+    self-gates on its own output slots, so a derived param emits once per vt
+    regardless of arrival order, and an output slot is computed exactly once
+    no matter how many arrivals re-run the fixpoint."""
+
+    def _uv(self, run, vt, u, v):
+        return [
+            StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                       member_type="fc", param="10u", values=[u]),
+            StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                       member_type="fc", param="10v", values=[v]),
+        ]
+
+    def _inner(self, run, points, vts):
+        return _fake_inner(
+            inner_points=points,
+            expected_per_run={run.id: RunExpected(
+                model="aifs", init_time=vts[0], valid_times=vts,
+                member_types=["fc"], params=["10u", "10v"],
+            )},
+        )
+
+    @pytest.mark.asyncio
+    async def test_emits_derived_across_multiple_vts(self):
+        run = _aifs_run()
+        vt1, vt2 = "2026-05-01T00:00:00", "2026-05-01T06:00:00"
+        points = self._uv(run, vt1, 3.0, 4.0) + self._uv(run, vt2, 6.0, 8.0)
+        result = await derived_stream(self._inner(run, points, [vt1, vt2]),
+                                      ["10si"], 48.86, 2.35, [run])
+        got = await _collect(result.points)
+        by_vt = {p.valid_time: p.values[0] for p in got if p.param == "10si"}
+        assert by_vt[vt1] == pytest.approx(5.0)
+        assert by_vt[vt2] == pytest.approx(10.0)
+
+    @pytest.mark.asyncio
+    async def test_derived_handles_out_of_order_arrival(self):
+        # Deps arrive jumbled across vts; the slice self-gate still emits each
+        # vt's derived once its own deps are complete.
+        run = _aifs_run()
+        vt1, vt2 = "2026-05-01T00:00:00", "2026-05-01T06:00:00"
+        u1, v1 = self._uv(run, vt1, 3.0, 4.0)
+        u2, v2 = self._uv(run, vt2, 6.0, 8.0)
+        points = [v2, u1, v1, u2]  # out of order, interleaved across vts
+        result = await derived_stream(self._inner(run, points, [vt1, vt2]),
+                                      ["10si"], 48.86, 2.35, [run])
+        got = await _collect(result.points)
+        by_vt = {p.valid_time: p.values[0] for p in got if p.param == "10si"}
+        assert by_vt[vt1] == pytest.approx(5.0)
+        assert by_vt[vt2] == pytest.approx(10.0)
+
+    @pytest.mark.asyncio
+    async def test_output_slot_computed_once_per_vt(self, monkeypatch):
+        # The fixpoint re-runs every recipe on every arrival, but a recipe
+        # self-gates on its output slot, so the underlying compute fires once
+        # per vt -- not once per arrival. A counting recipe over three vts
+        # (plus a duplicate arrival) must tally exactly three computes.
+        import ecmwf_charts.derivation as d
+        from ecmwf_charts.derivation import pointwise
+        calls: list[str] = []
+
+        def counting(values):
+            calls.append("x")
+            return values["2t"]
+
+        monkeypatch.setattr(d, "RECIPES", {"heatx": [pointwise("heatx", ["2t"], counting)]})
+        run = _aifs_run()
+        vts = ["2026-05-01T00:00:00", "2026-05-01T06:00:00", "2026-05-01T12:00:00"]
+        arrivals = [
+            StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                       member_type="fc", param="2t", values=[15.0])
+            for vt in vts
+        ] + [  # duplicate arrival for vt[0] -- must not recompute
+            StepResult(run_id=run.id, model="aifs", valid_time=vts[0],
+                       member_type="fc", param="2t", values=[15.0])
+        ]
+        inner = _fake_inner(
+            inner_points=arrivals,
+            expected_per_run={run.id: RunExpected(
+                model="aifs", init_time=vts[0], valid_times=vts,
+                member_types=["fc"], params=["2t"],
+            )},
+        )
+        result = await derived_stream(inner, ["heatx"], 48.86, 2.35, [run])
+        got = await _collect(result.points)
+        assert len(calls) == 3  # once per vt, not once per arrival
+        assert sorted(p.valid_time for p in got if p.param == "heatx") == vts
