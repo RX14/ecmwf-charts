@@ -631,10 +631,12 @@ class TestStream:
         store = Store(tmp_path / "test.db", tmp_path / "gribs")
         run = store.create_run("aifs", INIT_TIME)
         reader = Reader(store)
-        # skt (surface temperature) is in the param registry but no model
-        # publishes it natively and no recipe derives it.
-        result = await reader.stream(["skt"], LAT, LON, [run])
-        assert "skt" not in result.expected[run.id].params
+        # 10wdir (wind direction) is in the param registry, but AIFS publishes
+        # wind components (10u/10v) and no recipe produces direction from them,
+        # so it is unservable for this run. (skt no longer fits -- AIFS now
+        # downloads it for the UTCI radiation chain.)
+        result = await reader.stream(["10wdir"], LAT, LON, [run])
+        assert "10wdir" not in result.expected[run.id].params
         points = await _collect(result.points)
         assert points == []
         store.close()

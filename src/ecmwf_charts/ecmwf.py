@@ -333,6 +333,13 @@ _ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc", "t@850hPa"]
 # natively, so no skin-temperature reconstruction.
 _IFS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "ssr_acc", "strd_acc", "str_acc"]
 
+# AIFS publishes accumulated down-shortwave and down-longwave and instantaneous
+# skin temperature, but no net shortwave (ssr) or net longwave (str). So it
+# downloads ssrd_acc/strd_acc (deaccumulated to flux) + skt: net longwave is
+# reconstructed from the skin, and net shortwave from a surface-albedo
+# climatology -- the inputs the full-UTCI chain needs from AIFS.
+_AIFS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "strd_acc", "skt"]
+
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))
 
@@ -348,7 +355,7 @@ AIFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="aifs-ens", stream="enfo",
-        member_types=["cf", "pf"], params=_ECMWF_PARAMS,
+        member_types=["cf", "pf"], params=_AIFS_PARAMS,
     ),
 )
 
@@ -399,7 +406,7 @@ AIFS_SINGLE = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="aifs-single", stream="oper",
-        member_types=["fc"], params=_ECMWF_PARAMS,
+        member_types=["fc"], params=_AIFS_PARAMS,
     ),
 )
 
