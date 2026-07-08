@@ -168,6 +168,27 @@ class TestConvertToOm:
         reader.close()
         assert -50 < val < 60  # °C range, not 200-300 K range
 
+    def test_accumulated_radiation_converts_to_joule_om(self, tmp_path):
+        """Full ingest->OM for the accumulated path: the large since-init J/m²
+        values must survive the OM encoding at scale 1e-4, and the OM must carry
+        the J/m² unit the reader checks against the param. Locks the scale
+        choice and the *_acc naming through to disk."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        import numpy as np
+        acc = {"ssrd_acc", "ssr_acc", "strd_acc", "str_acc"}
+        result = _convert_to_om(
+            FIXTURES / "ifs_radiation_accum_006.grib2", tmp_path, "fc",
+            expected_outputs=_outputs(["fc"], acc, [6]),
+        )["fc"]
+        assert sorted(p for p, _, _ in result) == sorted(acc)
+        ssrd_path = next(path for p, _, path in result if p == "ssrd_acc")
+        reader = OmFileReader(str(ssrd_path))
+        assert reader.get_child_by_name("unit").read_scalar() == "J/m²"
+        val = float(np.array(reader.get_child_by_name("data")[0:1, 0:1, 0:1]).flatten()[0])
+        reader.close()
+        assert val == pytest.approx(3_240_000.0, abs=1e4)  # J/m², within the OM quantum
+
     def test_ingests_all_params_with_known_units(self, tmp_path):
         """All params whose GRIB unit is known get ingested."""
         from ecmwf_charts.ingester import _convert_to_om
@@ -428,6 +449,38 @@ class TestReadGribFields:
         # canonicalise is the nearest we can get to "what does it skip".
         fields = list(read_grib_fields(FIXTURES / "cmc_wmo_triplet.grib2", "fc", {"tp", "tcc"}))
         assert len(fields) == 2  # unknown third message was dropped
+
+
+class TestGribAccumulation:
+    """Accumulated surface radiation (GRIB2 typeOfStatisticalProcessing=1, J/m²)
+    is routed to its *_acc code and stored raw in J/m² -- the office-agnostic
+    mechanism behind IFS's since-init radiation, detected from the message
+    metadata just as the NetCDF reader keys on its accumulation bounds. Read
+    end-to-end from a real accumulation fixture (ifs_radiation_accum_006)."""
+
+    FIXTURE = FIXTURES / "ifs_radiation_accum_006.grib2"
+
+    def test_accumulated_radiation_routes_to_acc_codes(self):
+        # The fixture holds ssrd/ssr/strd/str as accumulations; each must land
+        # under its *_acc code, distinct from the bare W/m² flux.
+        from ecmwf_charts.ingester import read_grib_fields
+        want = {"ssrd_acc", "ssr_acc", "strd_acc", "str_acc"}
+        fields = {f.param for f in read_grib_fields(self.FIXTURE, "fc", want)}
+        assert fields == want
+
+    def test_accumulated_radiation_stored_as_joules(self):
+        from ecmwf_charts.ingester import read_grib_fields
+        f = next(iter(read_grib_fields(self.FIXTURE, "fc", {"ssrd_acc"})))
+        assert f.display_unit == "J/m²"                  # raw energy, not W/m²
+        assert f.vals[0] == pytest.approx(3_240_000.0)   # add 0, mul 1
+        assert f.scale_factor == 1e-4
+
+    def test_bare_flux_code_does_not_match_accumulation(self):
+        # Requesting the bare (instantaneous) ssrd must NOT pick up the
+        # accumulated message -- they are distinct params, so an instantaneous
+        # feed and this accumulated one never collide.
+        from ecmwf_charts.ingester import read_grib_fields
+        assert list(read_grib_fields(self.FIXTURE, "fc", {"ssrd"})) == []
 
 
 class TestConvertNetcdfToOm:

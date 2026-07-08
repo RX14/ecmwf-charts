@@ -180,6 +180,31 @@ def write_wmo_triplet_message(
     eccodes.codes_release(msgid)
 
 
+def write_accumulated_message(
+    f, param: str, base: float, end_step: int, grid: dict = GRID,
+):
+    """Write a GRIB2 accumulation message (productDefinitionTemplateNumber=8,
+    typeOfStatisticalProcessing=1) -- how ECMWF encodes its since-init surface
+    radiation. The shortName sets the accumulated unit (ssrd/ssr/strd/str ->
+    J m**-2) and eccodes reports stepType=accum, which the ingester detects to
+    route the flux to its *_acc code. ``base`` is the accumulated energy (J/m²)
+    filling the field; ``end_step`` is the hours-since-init the sum runs to."""
+    msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+    for k, v in grid.items():
+        eccodes.codes_set(msgid, k, v)
+    eccodes.codes_set(msgid, "packingType", "grid_simple")
+    eccodes.codes_set(msgid, "bitsPerValue", 16)
+    eccodes.codes_set(msgid, "productDefinitionTemplateNumber", 8)
+    eccodes.codes_set(msgid, "shortName", param)
+    eccodes.codes_set(msgid, "typeOfStatisticalProcessing", 1)
+    eccodes.codes_set(msgid, "dataDate", 20260410)
+    eccodes.codes_set(msgid, "dataTime", 0)
+    eccodes.codes_set(msgid, "stepRange", f"0-{end_step}")
+    eccodes.codes_set_values(msgid, np.full(grid["Ni"] * grid["Nj"], base))
+    eccodes.codes_write(msgid, f)
+    eccodes.codes_release(msgid)
+
+
 def reencode_to_ccsds(src: Path, dst: Path):
     """Re-encode a grid_simple file to CCSDS packing for testing the reverse."""
     with open(src, "rb") as fin, open(dst, "wb") as fout:
@@ -261,6 +286,17 @@ def main():
         write_pressure_level_message(f, "q", 850, base=0.008,  step=0)
         write_pressure_level_message(f, "t", 500, base=243.15, step=0)
     print(f"wrote {pl_path} ({pl_path.stat().st_size} bytes)")
+
+    # ECMWF accumulated-radiation fixture: since-init surface radiation as
+    # GRIB2 accumulations (J/m², typeOfStatisticalProcessing=1). The ingester
+    # must route each to its *_acc code (ssrd -> ssrd_acc, ...) and store J/m².
+    accum_path = FIXTURE_DIR / "ifs_radiation_accum_006.grib2"
+    with open(accum_path, "wb") as f:
+        write_accumulated_message(f, "ssrd", base=3_240_000.0, end_step=6)
+        write_accumulated_message(f, "ssr",  base=2_700_000.0, end_step=6)
+        write_accumulated_message(f, "strd", base=8_200_000.0, end_step=6)
+        write_accumulated_message(f, "str",  base=-1_080_000.0, end_step=6)
+    print(f"wrote {accum_path} ({accum_path.stat().st_size} bytes)")
 
     # CMC-style fixture: total precipitation and total cloud cover encoded
     # as their WMO triplets (0,1,8) and (0,6,1). eccodes returns

@@ -19,6 +19,7 @@ from ecmwf_charts.derivation import (
     _10u_from_speed_dir,
     _10v_from_speed_dir,
     _bolton_2d,
+    _deaccumulate,
     _heat_index_lu,
     _rh_from_t_td,
     _utci,
@@ -33,6 +34,11 @@ from ecmwf_charts.store import Run
 # A request point for recipes that need one; the point-agnostic recipes ignore
 # it but still take it, since the engine hands every compute the same ctx.
 _CTX = PointContext(lat=51.5, lon=-0.1)
+
+# The cumulative-tp -> mm/h deaccumulator, built from the shared series builder
+# exactly as the RECIPES block does; bound here so the behaviour tests can call
+# it directly (production inlines it in RECIPES rather than keeping a name).
+_avg_tprate = _deaccumulate("avg_tprate", "tp", per_second=False)
 
 
 class _InlineExecutor:
@@ -324,6 +330,26 @@ class TestServableParams:
         assert "cossza" in ps            # deps=[] -> servable everywhere
         assert "utci_shade" in ps        # shaded index needs no radiation
 
+    def test_ifs_ensemble_serves_full_utci_via_deaccumulation_and_erbs(self):
+        # IFS ENS (stored mt pf) publishes accumulated radiation (ssrd_acc etc.)
+        # + 2t/2d/10u/10v. The chain deaccumulates each to flux, reconstructs
+        # cossza, Erbs-decomposes fdir, and reaches mrt + full utci -- every
+        # radiation node here is derived, none native (unlike MOGREPS).
+        ps = servable_params("ifs", "pf")
+        assert {"ssrd_acc", "ssr_acc", "strd_acc", "str_acc"}.issubset(ps)   # natives
+        assert {"ssrd", "ssr", "strd", "str", "fdir"}.issubset(ps)           # deaccum/decomp
+        assert {"cossza", "mrt", "utci"}.issubset(ps)                        # chain
+
+    def test_ifs_single_lacks_radiation_so_no_full_utci(self):
+        # HRES/single (fc) doesn't carry the accumulated radiation (ENS-only for
+        # now -- its analysis bucket stores just step 0, which can't
+        # deaccumulate), so mrt/utci aren't servable; cossza still is.
+        ps = servable_params("ifs", "fc")
+        assert "ssrd_acc" not in ps
+        assert "mrt" not in ps
+        assert "utci" not in ps
+        assert "cossza" in ps
+
 
 # -- derived_stream wrapper --
 
@@ -593,6 +619,50 @@ class TestDerivedStreamEmission:
         assert points[0].values[0] is not None
         assert points[0].values[0] > 28.0   # solar load lifts it above the air temp
 
+    @pytest.mark.asyncio
+    async def test_emits_full_utci_for_ifs_via_deaccumulation_and_erbs(self):
+        """End-to-end for the ECMWF path: IFS accumulated radiation (J/m²) at two
+        steps plus temps/winds arrive; the wrapper deaccumulates each to a flux,
+        Erbs-decomposes fdir, places cossza, and emits full utci -- only at the
+        second step, since the first has no predecessor to deaccumulate against.
+        A hot, sunny afternoon point => the solar load lifts utci above the air."""
+        run = Run(model="ifs", init_time=datetime(2026, 6, 21, 0))
+        v0, v1 = "2026-06-21T11:00:00", "2026-06-21T14:00:00"     # 3 h apart, daytime
+        # accumulated-since-init energy (J/m²) at the two steps; the [v0,v1]
+        # difference over 3 h gives ~midday fluxes (W/m² in parens).
+        acc = {
+            "ssrd_acc": (5_000_000.0, 5_000_000.0 + 600 * 10800),   # ssrd ~600
+            "ssr_acc":  (4_000_000.0, 4_000_000.0 + 500 * 10800),   # ssr  ~500
+            "strd_acc": (16_000_000.0, 16_000_000.0 + 380 * 10800), # strd ~380
+            "str_acc":  (-7_000_000.0, -7_000_000.0 - 80 * 10800),  # str  ~-80
+        }
+        inst = {"2t": 28.0, "2d": 16.0, "10u": 1.4, "10v": 1.4}     # -> 2r, wind ~2
+        arrivals = []
+        for vt, idx in ((v0, 0), (v1, 1)):
+            for p, pair in acc.items():
+                arrivals.append(StepResult(run_id=run.id, model="ifs", valid_time=vt,
+                                           member_type="pf", param=p, values=[pair[idx]]))
+            for p, val in inst.items():
+                arrivals.append(StepResult(run_id=run.id, model="ifs", valid_time=vt,
+                                           member_type="pf", param=p, values=[val]))
+        inner = _fake_inner(
+            inner_points=arrivals,
+            expected_per_run={run.id: RunExpected(
+                model="ifs", init_time="2026-06-21T00:00:00",
+                valid_times=[v0, v1], member_types=["pf"],
+                params=list(acc) + list(inst),
+            )},
+        )
+        result = await derived_stream(inner, ["utci"], 51.5, -0.1, [run])
+        points = await _collect(result.points)
+        # only the accumulated + temp/wind natives are fetched; every radiation
+        # node (flux, str, fdir, cossza, mrt) is derived and stays internal.
+        assert set(inner.captured["params"]) == set(acc) | set(inst)
+        # utci emits once -- at the second step; the first has no predecessor.
+        assert [(p.param, p.valid_time) for p in points] == [("utci", v1)]
+        assert points[0].values[0] is not None
+        assert points[0].values[0] > 28.0   # solar load lifts it above the air temp
+
 
 def _gem_run():
     return Run(model="gem", init_time=datetime(2026, 5, 1, 0))
@@ -714,16 +784,17 @@ class TestResolve:
         assert "X" in usable
         assert any(v.deps == ["N"] for v in usable["X"])  # breaker retained
 
-    def test_full_utci_chain_pulls_in_cossza_mrt_and_leaves(self):
-        # utci <- (2t, 2r, 10si, mrt); mrt <- (ssrd, fdir, ssr, strd, skt,
-        # cossza); cossza <- (); 2r <- (2t, 2d); 10si <- (10u, 10v). From a
-        # radiation+humidity+wind-component bucket, resolve must reach every
-        # intermediate (incl. deps-free cossza) and fetch only the natives.
+    def test_full_utci_chain_pulls_in_cossza_str_mrt_and_leaves(self):
+        # utci <- (2t, 2r, 10si, mrt); mrt <- (ssrd, ssr, strd, fdir, str,
+        # cossza); str <- (strd, skt) reconstructed; cossza <- (); 2r <- (2t,
+        # 2d); 10si <- (10u, 10v). From a MOGREPS radiation+humidity+wind
+        # bucket, resolve must reach every intermediate (incl. deps-free cossza
+        # and the reconstructed net-LW str) and fetch only the natives.
         from ecmwf_charts.derivation import resolve
         natives = {"ssrd", "fdir", "ssr", "strd", "skt", "2t", "2d", "10u", "10v"}
-        servable = natives | {"2r", "10si", "cossza", "mrt", "utci"}
+        servable = natives | {"2r", "10si", "cossza", "str", "mrt", "utci"}
         fetch, usable = resolve(["utci"], natives, servable)
-        assert {"cossza", "mrt", "utci", "2r", "10si"}.issubset(usable)
+        assert {"cossza", "str", "mrt", "utci", "2r", "10si"}.issubset(usable)
         assert usable["cossza"][0].deps == []            # deps-free geometry
         assert fetch == {"ssrd", "fdir", "ssr", "strd", "skt", "2t", "2d", "10u", "10v"}
 
@@ -933,60 +1004,101 @@ class TestAvgTprateCumulative:
         }
 
     def test_deaccumulates_adjacent_cumulative_tp(self):
-        from ecmwf_charts.derivation import _avg_tprate_from_tp
         sl = self._slice({
             "2026-05-01T00:00:00": [0.0],
             "2026-05-01T03:00:00": [6.0],
         })
-        out = _avg_tprate_from_tp(sl, _CTX)
+        out = _avg_tprate(sl, _CTX)
         # rate over [00, 03] = (6-0)/3 = 2 mm/h, placed at 03
         assert out == {"2026-05-01T03:00:00": [pytest.approx(2.0)]}
         # first vt has no predecessor -> no bar
         assert "2026-05-01T00:00:00" not in out
 
     def test_variable_interval(self):
-        from ecmwf_charts.derivation import _avg_tprate_from_tp
         sl = self._slice({
             "2026-05-01T00:00:00": [0.0],
             "2026-05-01T03:00:00": [6.0],   # 3 h gap -> (6-0)/3 = 2
             "2026-05-01T09:00:00": [18.0],  # 6 h gap -> (18-6)/6 = 2
         })
-        out = _avg_tprate_from_tp(sl, _CTX)
+        out = _avg_tprate(sl, _CTX)
         assert out["2026-05-01T03:00:00"] == [pytest.approx(2.0)]
         assert out["2026-05-01T09:00:00"] == [pytest.approx(2.0)]
 
     def test_none_endpoint_yields_none(self):
-        from ecmwf_charts.derivation import _avg_tprate_from_tp
         sl = self._slice({
             "2026-05-01T00:00:00": [0.0, 0.0],
             "2026-05-01T03:00:00": [6.0, None],
         })
-        out = _avg_tprate_from_tp(sl, _CTX)
+        out = _avg_tprate(sl, _CTX)
         assert out["2026-05-01T03:00:00"] == [pytest.approx(2.0), None]
 
     def test_missing_predecessor_leaves_gap(self):
         # tp for the middle step never arrived (still None): the pairs that
         # straddle it can't compute, but the surrounding pair still does.
-        from ecmwf_charts.derivation import _avg_tprate_from_tp
         sl = self._slice({
             "2026-05-01T00:00:00": [0.0],
             "2026-05-01T03:00:00": None,     # not arrived
             "2026-05-01T06:00:00": [12.0],
         })
-        out = _avg_tprate_from_tp(sl, _CTX)
+        out = _avg_tprate(sl, _CTX)
         assert "2026-05-01T03:00:00" not in out   # predecessor 00 present but cur None
         assert "2026-05-01T06:00:00" not in out   # predecessor 03 is None
         assert out == {}
 
     def test_self_gates_on_filled_output(self):
         # A slot already computed is not recomputed (returns only new vts).
-        from ecmwf_charts.derivation import _avg_tprate_from_tp
         sl = self._slice({
             "2026-05-01T00:00:00": [0.0],
             "2026-05-01T03:00:00": [6.0],
         })
         sl["avg_tprate"]["2026-05-01T03:00:00"] = [99.0]  # pretend already done
-        assert _avg_tprate_from_tp(sl, _CTX) == {}
+        assert _avg_tprate(sl, _CTX) == {}
+
+
+class TestDeaccumulateFlux:
+    """The per_second deaccumulation: accumulated-since-init energy (J/m²) to
+    mean flux (W/m²) over each step, (src(vt)-src(prev))/Δt_seconds. Same series
+    machinery as the tp->mm/h path above, so this pins only the seconds divisor,
+    the J/m² -> W/m² conversion, and the step-0/no-predecessor edge; ordering,
+    gaps and self-gating are shared and covered by TestAvgTprateCumulative."""
+
+    def _slice(self, out_key, src_key, acc_by_vt):
+        return {out_key: {vt: None for vt in acc_by_vt}, src_key: dict(acc_by_vt)}
+
+    def test_energy_to_flux_over_step(self):
+        # step 0 = 0; +3h = 3.24 MJ/m² -> (3.24e6-0)/(3·3600) = 300 W/m². Step 0
+        # itself has no predecessor -> no flux.
+        rate = _deaccumulate("ssrd", "ssrd_acc", per_second=True)
+        sl = self._slice("ssrd", "ssrd_acc", {
+            "2026-07-08T00:00:00": [0.0],
+            "2026-07-08T03:00:00": [3_240_000.0],
+        })
+        out = rate(sl, _CTX)
+        assert out["2026-07-08T03:00:00"][0] == pytest.approx(300.0)
+        assert "2026-07-08T00:00:00" not in out
+
+    def test_uses_actual_dt_across_3h_then_6h(self):
+        # Δt read from the timestamps, so the 3h->6h cadence change is handled:
+        # both windows accumulate at 300 W/m².
+        rate = _deaccumulate("ssrd", "ssrd_acc", per_second=True)
+        sl = self._slice("ssrd", "ssrd_acc", {
+            "2026-07-08T00:00:00": [0.0],
+            "2026-07-08T03:00:00": [3_240_000.0],                  # /10800 = 300
+            "2026-07-08T09:00:00": [3_240_000.0 + 6_480_000.0],    # /21600 = 300
+        })
+        out = rate(sl, _CTX)
+        assert out["2026-07-08T03:00:00"][0] == pytest.approx(300.0)
+        assert out["2026-07-08T09:00:00"][0] == pytest.approx(300.0)
+
+    def test_decreasing_accumulation_gives_negative_flux(self):
+        # str_acc grows more negative (net LW loss) -> negative flux, the strr
+        # mrt expects. −1.08 MJ/m² over 3h -> −100 W/m².
+        rate = _deaccumulate("str", "str_acc", per_second=True)
+        sl = self._slice("str", "str_acc", {
+            "2026-07-08T00:00:00": [0.0],
+            "2026-07-08T03:00:00": [-1_080_000.0],
+        })
+        assert rate(sl, _CTX)["2026-07-08T03:00:00"][0] == pytest.approx(-100.0)
 
 
 class TestAvgTprateServable:
@@ -1075,22 +1187,22 @@ class TestAvgTprateEmission:
 
 class TestSolarCosZenith:
     """``_solar_cos_zenith(valid_time, lat, lon)`` is the cosine of the solar
-    zenith angle at a point and instant, via earthkit-meteo (ECMWF's own, the
-    pairing thermofeel documents). These pin our thin wrapper -- ISO parse,
-    scalar return, night clipping -- not earthkit's astronomy, which it owns."""
+    zenith angle at a point and instant, via pvlib's NREL solar-position
+    algorithm. These pin our thin wrapper -- UTC localization, scalar return,
+    night clipping -- not pvlib's astronomy, which it owns."""
 
-    def test_delegates_faithfully_to_earthkit(self):
-        # Match earthkit exactly -- no hardcoded constant that rots across
-        # library versions. Naive-UTC datetime, length-1 lat/lon arrays.
-        import numpy as np
-        from datetime import datetime
-        from earthkit.meteo import solar
+    def test_delegates_faithfully_to_pvlib(self):
+        # Match pvlib exactly -- no hardcoded constant that rots across library
+        # versions. UTC-localized DatetimeIndex, geometric zenith -> cosine.
+        import math
+        import pandas as pd
+        import pvlib
         from ecmwf_charts.derivation import _solar_cos_zenith
         vt, lat, lon = "2026-06-21T12:00:00", 51.5, -0.1
-        expected = float(solar.cos_solar_zenith_angle(
-            datetime.fromisoformat(vt), np.array([lat]), np.array([lon]),
-        )[0])
-        assert _solar_cos_zenith(vt, lat, lon) == pytest.approx(expected)
+        zenith = float(pvlib.solarposition.get_solarposition(
+            pd.DatetimeIndex([vt], tz="UTC"), lat, lon,
+        )["zenith"].iloc[0])
+        assert _solar_cos_zenith(vt, lat, lon) == pytest.approx(math.cos(math.radians(zenith)))
 
     def test_summer_noon_sun_is_high(self):
         # London, summer solstice noon UTC: sun well up, cossza near its peak.
@@ -1098,8 +1210,8 @@ class TestSolarCosZenith:
         assert _solar_cos_zenith("2026-06-21T12:00:00", 51.5, -0.1) > 0.8
 
     def test_night_is_clipped_to_zero(self):
-        # Sun below the horizon: earthkit clips negatives to 0, so no need for
-        # our own max(0, .) guard.
+        # Sun below the horizon: pvlib gives a negative cosine, our wrapper
+        # clips it to 0 (the MRT model takes no negative solar load).
         from ecmwf_charts.derivation import _solar_cos_zenith
         assert _solar_cos_zenith("2026-06-21T00:00:00", 51.5, -0.1) == 0.0
 
@@ -1161,54 +1273,52 @@ class TestCossza:
 
 
 class TestMrt:
-    """Mean radiant temperature (°C) from surface radiation + skin temp +
-    cossza, via thermofeel's Di Napoli (2020) MRT. We reconstruct net longwave
-    strr from the skin (εσTs⁴ + (1−ε)·LW↓, ε=0.96) since MOGREPS gives no native
-    net LW, and approximate the beam dsrp from fdir/cossza. These pin the
-    reconstruction + faithful delegation, not thermofeel's physics upstream."""
+    """Mean radiant temperature (°C) from surface radiation, net longwave (str),
+    and cossza, via thermofeel's Di Napoli (2020) MRT. Net LW arrives ready as a
+    dep (reconstructed or deaccumulated upstream, per model); _mrt only builds
+    the beam dsrp from fdir/cossza and delegates. These pin faithful delegation,
+    not thermofeel's physics upstream, nor the net-LW reconstruction (TestStr)."""
 
     def _vals(self, **over):
-        v = {"ssrd": [600.0], "fdir": [400.0], "ssr": [550.0],
-             "strd": [350.0], "skt": [30.0], "cossza": [0.8]}
+        v = {"ssrd": [600.0], "ssr": [550.0], "strd": [350.0],
+             "fdir": [400.0], "str": [-120.0], "cossza": [0.8]}
         v.update(over)
         return v
 
-    def test_delegates_faithfully_with_our_reconstruction(self):
-        # Rebuild strr + dsrp exactly as _mrt does -- using the module's own
-        # constants, not literals -- and compare to a direct thermofeel call.
+    def test_delegates_faithfully_to_thermofeel(self):
+        # Rebuild dsrp exactly as _mrt does and pass net LW straight through as
+        # strr -- compare to a direct thermofeel call. No reconstruction here.
         import numpy as np
         import thermofeel
-        from ecmwf_charts.derivation import _mrt, _SURFACE_EMISSIVITY, _SIGMA
+        from ecmwf_charts.derivation import _mrt
         v = self._vals()
-        ssrd, fdir, ssr, strd, skt, cz = (
-            np.array(v[k], float) for k in ("ssrd", "fdir", "ssr", "strd", "skt", "cossza")
+        ssrd, ssr, strd, fdir, strr, cz = (
+            np.array(v[k], float) for k in ("ssrd", "ssr", "strd", "fdir", "str", "cossza")
         )
         dsrp = thermofeel.approximate_dsrp(fdir, cz)
-        lwup = _SURFACE_EMISSIVITY * _SIGMA * (skt + 273.15) ** 4 + (1 - _SURFACE_EMISSIVITY) * strd
-        strr = strd - lwup
         expected = float(thermofeel.calculate_mean_radiant_temperature(
             ssrd=ssrd, ssr=ssr, dsrp=dsrp, strd=strd, fdir=fdir, strr=strr, cossza=cz,
         )[0] - 273.15)
         assert _mrt(v)[0] == pytest.approx(expected)
 
     def test_sun_load_lifts_mrt_above_air(self):
-        # Strong beam on a warm surface: MRT sits well above a ~30°C air temp.
+        # Strong beam: MRT sits well above a ~30°C air temp.
         from ecmwf_charts.derivation import _mrt
         assert _mrt(self._vals())[0] > 30.0
 
     def test_night_is_longwave_only_and_finite(self):
-        # Sun down: no SW (ssrd/fdir/ssr = 0, cossza = 0). MRT is longwave-only,
-        # finite, and near surface/air temperatures -- no NaN, no None.
+        # Sun down: no SW (ssrd/fdir/ssr = 0, cossza = 0), net LW loss only. MRT
+        # is finite and near surface/air temperatures -- no NaN, no None.
         from ecmwf_charts.derivation import _mrt
-        got = _mrt(self._vals(ssrd=[0.0], fdir=[0.0], ssr=[0.0], cossza=[0.0], skt=[12.0]))[0]
+        got = _mrt(self._vals(ssrd=[0.0], fdir=[0.0], ssr=[0.0], cossza=[0.0], str=[-30.0]))[0]
         assert got is not None
         assert -40.0 < got < 50.0
 
     def test_propagates_none_per_member(self):
         from ecmwf_charts.derivation import _mrt
         got = _mrt(self._vals(
-            ssrd=[600.0, None], fdir=[400.0, 400.0], ssr=[550.0, 550.0],
-            strd=[350.0, 350.0], skt=[30.0, 30.0], cossza=[0.8, 0.8],
+            ssrd=[600.0, None], ssr=[550.0, 550.0], strd=[350.0, 350.0],
+            fdir=[400.0, 400.0], str=[-120.0, -120.0], cossza=[0.8, 0.8],
         ))
         assert got[0] is not None
         assert got[1] is None
@@ -1216,11 +1326,92 @@ class TestMrt:
     def test_per_member_array_handled(self):
         from ecmwf_charts.derivation import _mrt
         got = _mrt(self._vals(
-            ssrd=[600.0, 100.0], fdir=[400.0, 20.0], ssr=[550.0, 90.0],
-            strd=[350.0, 340.0], skt=[30.0, 15.0], cossza=[0.8, 0.3],
+            ssrd=[600.0, 100.0], ssr=[550.0, 90.0], strd=[350.0, 340.0],
+            fdir=[400.0, 20.0], str=[-120.0, -140.0], cossza=[0.8, 0.3],
         ))
         assert len(got) == 2
-        assert got[0] > got[1]   # more sun + hotter surface -> higher MRT
+        assert got[0] > got[1]   # more sun -> higher MRT
+
+
+class TestStr:
+    """Net longwave flux str (W/m²) reconstructed from downwelling LW + skin
+    temperature for models without native net LW (MOGREPS/AIFS):
+    str = strd − (εσTs⁴ + (1−ε)·strd), ε=0.96. (The ECMWF path instead
+    deaccumulates native accumulated str -- see TestDeaccumulateFlux.)"""
+
+    def test_reconstructs_net_lw_with_emissivity(self):
+        # Rebuild the grey-body upwelling from the module's own constants and
+        # compare -- pins the ε=0.96 reconstruction, not a literal.
+        from ecmwf_charts.derivation import _str_from_skin, _SURFACE_EMISSIVITY, _SIGMA
+        strd, skt = 350.0, 30.0
+        lwup = _SURFACE_EMISSIVITY * _SIGMA * (skt + 273.15) ** 4 + (1 - _SURFACE_EMISSIVITY) * strd
+        assert _str_from_skin({"strd": [strd], "skt": [skt]})[0] == pytest.approx(strd - lwup)
+
+    def test_warm_surface_loses_longwave(self):
+        # A surface warmer than the effective sky emits more than it receives:
+        # net LW is negative (a loss).
+        from ecmwf_charts.derivation import _str_from_skin
+        assert _str_from_skin({"strd": [350.0], "skt": [30.0]})[0] < 0.0
+
+    def test_propagates_none_per_member(self):
+        from ecmwf_charts.derivation import _str_from_skin
+        got = _str_from_skin({"strd": [350.0, None], "skt": [30.0, 30.0]})
+        assert got[0] is not None and got[1] is None
+
+    def test_per_member_array_handled(self):
+        from ecmwf_charts.derivation import _str_from_skin
+        got = _str_from_skin({"strd": [350.0, 340.0], "skt": [30.0, 15.0]})
+        assert len(got) == 2 and all(x < 0 for x in got)
+
+
+class TestFdirErbs:
+    """Horizontal direct beam fdir (W/m²) from ssrd + cossza via pvlib's Erbs
+    decomposition, for models without native fdir (ECMWF). fdir = ssrd − dhi;
+    pvlib clamps to all-diffuse near the horizon so fdir -> 0 at low sun. These
+    pin our slice wrapper + the ssrd−dhi extraction, not pvlib's correlation."""
+
+    VT = "2026-06-21T12:00:00"
+
+    def _slice(self, ssrd, cossza):
+        return {"ssrd": {self.VT: ssrd}, "cossza": {self.VT: cossza},
+                "fdir": {self.VT: None}}
+
+    def test_delegates_to_pvlib_erbs(self):
+        # fdir = ssrd − pvlib's diffuse horizontal, at our cossza-derived zenith.
+        import numpy as np
+        import pvlib
+        from ecmwf_charts.derivation import _fdir_erbs
+        ghi, cz = 800.0, 0.8
+        zen = np.degrees(np.arccos(cz))
+        doy = datetime.fromisoformat(self.VT).timetuple().tm_yday
+        dhi = float(pvlib.irradiance.erbs(np.array([ghi]), np.array([zen]), doy)["dhi"][0])
+        out = _fdir_erbs(self._slice([ghi], [cz]), _CTX)
+        assert out[self.VT][0] == pytest.approx(ghi - dhi)
+
+    def test_clear_sky_is_mostly_beam(self):
+        # High sun, high GHI (clear): the direct beam is a large share of GHI.
+        from ecmwf_charts.derivation import _fdir_erbs
+        out = _fdir_erbs(self._slice([900.0], [0.9]), _CTX)
+        assert out[self.VT][0] > 0.5 * 900.0
+
+    def test_sun_down_no_beam(self):
+        # cossza 0 -> pvlib clamps to all-diffuse -> no direct beam.
+        from ecmwf_charts.derivation import _fdir_erbs
+        out = _fdir_erbs(self._slice([0.0], [0.0]), _CTX)
+        assert out[self.VT][0] == pytest.approx(0.0, abs=1.0)
+
+    def test_propagates_none_per_member(self):
+        from ecmwf_charts.derivation import _fdir_erbs
+        out = _fdir_erbs(self._slice([800.0, None], [0.8, 0.8]), _CTX)
+        assert out[self.VT][0] is not None and out[self.VT][1] is None
+
+    def test_self_gates_and_waits_for_deps(self):
+        from ecmwf_charts.derivation import _fdir_erbs
+        filled = self._slice([800.0], [0.8]); filled["fdir"][self.VT] = [123.0]
+        assert _fdir_erbs(filled, _CTX) == {}          # already computed
+        waiting = {"ssrd": {self.VT: [800.0]}, "cossza": {self.VT: None},
+                   "fdir": {self.VT: None}}
+        assert _fdir_erbs(waiting, _CTX) == {}          # cossza not yet placed
 
 
 class TestUtciRadiantBound:

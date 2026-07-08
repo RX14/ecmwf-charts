@@ -45,13 +45,22 @@ class TestFromCode:
 
     @pytest.mark.parametrize("code,unit", [
         ("ssrd", "W/m²"), ("ssr", "W/m²"), ("strd", "W/m²"), ("fdir", "W/m²"),
-        ("utci", "°C"), ("mrt", "°C"), ("cossza", ""),
+        ("str", "W/m²"), ("utci", "°C"), ("mrt", "°C"), ("cossza", ""),
     ])
     def test_utci_chain_params_are_registered(self, code, unit):
-        # Every param the reader serves -- radiation natives and the derived
-        # cossza/mrt/utci -- must resolve through the table, or from_code raises
-        # at the boundary. This pins their registration and display unit.
+        # Every param the reader serves -- radiation natives (including net LW
+        # str) and the derived cossza/mrt/utci -- must resolve through the
+        # table, or from_code raises at the boundary. This pins their
+        # registration and display unit.
         assert Param.from_code(code).display_unit == unit
+
+    @pytest.mark.parametrize("code", ["ssrd_acc", "ssr_acc", "str_acc", "strd_acc"])
+    def test_accumulated_radiation_codes_are_joules(self, code):
+        # The internal accumulated-energy forms (J/m², since-init) some centres
+        # publish are distinct codes from the bare W/m² flux they deaccumulate
+        # into, so the two never share a unit under one name.
+        assert Param.from_code(code).display_unit == "J/m²"
+        assert Param.from_code(code).leveltype == "surface"
 
     def test_unknown_pressure_short_raises(self):
         with pytest.raises(ValueError):
@@ -108,6 +117,33 @@ class TestFromGrib:
     def test_unknown_short_raises(self):
         with pytest.raises(ValueError):
             Param.from_grib("not_a_param", "isobaricInhPa", 850)
+
+    def test_accumulated_radiation_routes_to_acc_code(self):
+        # A radiation flux short arriving with accumulation metadata (GRIB
+        # stepType=accum, J/m²) resolves to its distinct *_acc code, so the
+        # accumulated energy stays separate from the instantaneous W/m² flux
+        # published under the bare name. The ingester supplies accumulated=
+        # from typeOfStatisticalProcessing, mirroring from_netcdf's period.
+        p = Param.from_grib("ssrd", "surface", 0, accumulated=True)
+        assert p.code == "ssrd_acc"
+        assert p.display_unit == "J/m²"
+
+    def test_net_longwave_accumulated_routes_to_str_acc(self):
+        assert Param.from_grib("str", "surface", 0, accumulated=True).code == "str_acc"
+
+    def test_instantaneous_radiation_stays_bare_flux(self):
+        # Without accumulation metadata the same short is the bare W/m² flux --
+        # a centre publishing instantaneous ssrd is not misrouted to _acc.
+        p = Param.from_grib("ssrd", "surface", 0)
+        assert p.code == "ssrd"
+        assert p.display_unit == "W/m²"
+
+    def test_non_radiation_accumulated_short_is_not_remapped(self):
+        # The _acc remap covers only the radiation fluxes whose bare name is
+        # the instantaneous form. tp accumulates too, but its bare name already
+        # means the accumulation -- no instantaneous tp to collide with -- so
+        # accumulated=True leaves it bare tp.
+        assert Param.from_grib("tp", "surface", 0, accumulated=True).code == "tp"
 
 
 class TestFromNetcdf:
@@ -216,6 +252,27 @@ class TestCode:
         assert Param("tcc", "entireAtmosphere", 0, "%").code == "tcc"
 
 
+class TestGribParam:
+    """``grib_param`` is the GRIB shortName a param appears under in a
+    message/index: wmo_short for everything except the accumulated radiation
+    codes, which appear under their bare short (the inverse of from_grib's
+    accumulated remap). The ECMWF index downloader matches on this so a
+    requested ssrd_acc selects the index's 'ssrd' entry."""
+
+    def test_accumulated_code_maps_back_to_bare_short(self):
+        assert Param.from_code("ssrd_acc").grib_param == "ssrd"
+        assert Param.from_code("str_acc").grib_param == "str"
+
+    def test_flat_param_grib_param_is_wmo_short(self):
+        assert Param.from_code("2t").grib_param == "2t"
+        assert Param.from_code("ssrd").grib_param == "ssrd"
+
+    def test_pressure_param_grib_param_is_bare_short(self):
+        # Never accumulated, so it's just the wmo_short (the @level is matched
+        # separately, by levelist).
+        assert Param.from_code("t@850hPa").grib_param == "t"
+
+
 class TestPeriod:
     """Period-qualified codes (``tp~1h``, ``tp~3h``, ``tp~6h``): a base
     param plus an accumulation/statistic window via the ``~`` separator,
@@ -300,6 +357,8 @@ class TestRoundTrip:
         "tp~1h",       # period-qualified accumulation
         "tp~6h",       # period-qualified, wider window
         "t@850hPa~3h", # level + period combined
+        "str",         # net longwave flux
+        "ssrd_acc",    # accumulated-energy form
     ])
     def test_from_code_then_code(self, code):
         assert Param.from_code(code).code == code

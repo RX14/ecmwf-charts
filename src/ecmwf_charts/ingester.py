@@ -68,6 +68,7 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "m**2 s**-2": ("J/kg",    0.0,     1.0),
     "degrees":    ("degrees", 0.0,     1.0),
     "W m-2":      ("W/m²",    0.0,     1.0),
+    "J m**-2":    ("J/m²",    0.0,     1.0),
 }
 
 # Display unit → OM scale_factor (quantization precision in display units).
@@ -81,6 +82,11 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     "g/kg":  100.0,   # 0.01 g/kg
     "degrees": 1.0,   # 1° (wind direction)
     "W/m²":  1.0,     # 1 W/m² (MRT is insensitive well below this)
+    # Accumulated radiation energy: quantum 1e4 J/m², which deaccumulates to
+    # <1 W/m² over the shortest (3 h) step -- matching the W/m² flux precision
+    # while keeping the large since-init values compactly packed (~30% of raw
+    # vs ~72% at scale 1).
+    "J/m²":  1e-4,
 }
 
 
@@ -192,10 +198,22 @@ def _grib_param(msgid) -> tuple[str, str] | None:
             short,
             eccodes.codes_get(msgid, "typeOfLevel"),
             eccodes.codes_get(msgid, "level"),
+            accumulated=_grib_accumulated(msgid),
         )
     except ValueError:
         return None
     return p.code, units
+
+
+def _grib_accumulated(msgid) -> bool:
+    """Whether the message is a time accumulation (typeOfStatisticalProcessing
+    == 1) rather than an instantaneous field. Routes the accumulated radiation
+    fluxes to their *_acc codes in ``from_grib``. Instantaneous fields don't
+    carry the key; eccodes signals that by raising."""
+    try:
+        return eccodes.codes_get(msgid, "typeOfStatisticalProcessing") == 1
+    except eccodes.KeyValueNotFoundError:
+        return False
 
 
 def _grib_unit(msgid, units: str) -> str:

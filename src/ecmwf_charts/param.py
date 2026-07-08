@@ -11,7 +11,8 @@ Two flavours of param code coexist:
   discriminator the parser uses to switch shapes.
 
 ``Param.from_grib`` constructs a Param from raw GRIB metadata, applying
-provider-specific shortName aliasing (``CLCT → tcc``, ``CAPE_INS → cape``)
+provider-specific shortName aliasing (``CLCT → tcc``, ``CAPE_INS → cape``),
+routing time-accumulated radiation fluxes to their distinct ``_acc`` codes,
 and validating that the result is in our known-param set.
 ``Param.from_code`` is the inverse: parse a canonical string back to a
 Param. Together they're the only public surface of this module.
@@ -51,11 +52,21 @@ _FLAT_PARAMS = {
     "heatx":     ("heightAboveGround",  2, "°C"),
     "utci_shade": ("heightAboveGround", 2, "°C"),
     # Surface radiation fluxes feeding the mean-radiant-temperature recipe:
-    # global-horizontal / net / longwave-down / direct-beam shortwave.
+    # global-horizontal / net / longwave-down / direct-beam shortwave, and net
+    # longwave (native for centres that publish it, reconstructed elsewhere).
     "ssrd":      ("surface",            0, "W/m²"),
     "ssr":       ("surface",            0, "W/m²"),
     "strd":      ("surface",            0, "W/m²"),
     "fdir":      ("surface",            0, "W/m²"),
+    "str":       ("surface",            0, "W/m²"),
+    # Accumulated-energy forms (J/m², since-init) of the radiation fluxes above,
+    # as ECMWF GRIB publishes them. Kept as distinct codes so the bare names
+    # stay the instantaneous/mean W/m² flux; a deaccumulation recipe converts
+    # *_acc -> flux. Never surfaced to the client (like cossza).
+    "ssrd_acc":  ("surface",            0, "J/m²"),
+    "ssr_acc":   ("surface",            0, "J/m²"),
+    "strd_acc":  ("surface",            0, "J/m²"),
+    "str_acc":   ("surface",            0, "J/m²"),
     # Solar geometry (dimensionless cosine) and the radiant/comfort indices it
     # feeds. cossza is a derivation intermediate -- never native, never shown --
     # so its unit is nominal; mrt and utci sit at body height with the other
@@ -104,6 +115,20 @@ _NETCDF_CF_TO_SHORT: dict[tuple[str, float | None], str] = {
 _SHORTNAME_ALIASES = {
     "CLCT":     "tcc",
 }
+
+# Radiation flux GRIB shortNames whose bare code is the instantaneous/mean W/m²
+# flux, so their time-accumulated form (GRIB stepType=accum, J/m²) takes a
+# distinct _acc code. Applied in from_grib only when the message carries
+# accumulation metadata, so a centre publishing an instantaneous ssrd is not
+# misrouted. tp is deliberately absent: its bare name already means the
+# accumulation, so there is no instantaneous form to disambiguate from.
+_GRIB_ACCUMULATED_CODES = {
+    "ssrd": "ssrd_acc",
+    "ssr":  "ssr_acc",
+    "strd": "strd_acc",
+    "str":  "str_acc",
+}
+_ACC_CODE_TO_GRIB_SHORT = {acc: short for short, acc in _GRIB_ACCUMULATED_CODES.items()}
 
 # WMO GRIB2 (discipline, parameterCategory, parameterNumber) triplets to
 # (canonical_short, GRIB_units) used by ``resolve_unknown_triplet`` as a
@@ -155,14 +180,30 @@ class Param:
             s += f"~{self.period}h"
         return s
 
+    @property
+    def grib_param(self) -> str:
+        """The GRIB shortName this param appears under in a message or .index:
+        wmo_short for everything except the accumulated radiation codes, which
+        appear under their bare short (ssrd_acc -> ssrd). The inverse of
+        from_grib's accumulated remap; the ECMWF index downloader matches on
+        this so a requested ssrd_acc selects the index's 'ssrd' entry."""
+        return _ACC_CODE_TO_GRIB_SHORT.get(self.wmo_short, self.wmo_short)
+
     @classmethod
-    def from_grib(cls, short: str, leveltype: str, level: int) -> "Param":
+    def from_grib(
+        cls, short: str, leveltype: str, level: int, *, accumulated: bool = False,
+    ) -> "Param":
         """Construct from raw GRIB metadata. Applies provider-specific
         shortName aliasing; for flat WMO IDs the GRIB-reported leveltype
         and level are ignored in favour of the canonical table values
-        (the WMO shortName already determines them). Raises ValueError
+        (the WMO shortName already determines them). ``accumulated`` (the
+        caller reads it from the message's typeOfStatisticalProcessing, as
+        ``from_netcdf`` reads ``period`` from the file's bounds) routes a
+        radiation flux short to its distinct _acc code. Raises ValueError
         if the resulting short isn't one we recognize."""
         short = _SHORTNAME_ALIASES.get(short, short)
+        if accumulated:
+            short = _GRIB_ACCUMULATED_CODES.get(short, short)
         if short in _FLAT_PARAMS:
             lt, lvl, unit = _FLAT_PARAMS[short]
             return cls(wmo_short=short, leveltype=lt, level=lvl, display_unit=unit)

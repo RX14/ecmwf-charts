@@ -25,8 +25,9 @@ from math import log
 from typing import Awaitable, Callable
 
 import numpy as np
+import pandas as pd
+import pvlib
 import thermofeel
-from earthkit.meteo import solar
 
 from ecmwf_charts._heatx_worker import heat_index_lu_one
 from ecmwf_charts.offices import expected_for_run, stored_params
@@ -238,35 +239,47 @@ def _utci(tr_key: str):
 # water sit in a narrow 0.95-0.98 band, and the emission and reflected-sky
 # terms partly cancel (∂LW↑/∂ε = σTs⁴ − LW↓), so MRT moves ~0.2 K per 0.02
 # error -- a land-cover emissivity map isn't worth the dependency. Only needed
-# where net LW is reconstructed (MOGREPS/AIFS); IFS publishes native net LW.
+# where net LW is reconstructed (MOGREPS/AIFS); ECMWF carries net LW itself (as
+# an accumulation, deaccumulated to flux), so it needs no skin reconstruction.
 _SURFACE_EMISSIVITY = 0.96
 _SIGMA = 5.670374419e-8            # Stefan-Boltzmann, W m-2 K-4
 
 
+def _str_from_skin(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Net longwave flux str (W/m², downward-positive) reconstructed from the
+    downwelling longwave and the skin temperature, for models that don't publish
+    it natively (MOGREPS/AIFS): str = strd − LW↑, with the upwelling a grey-body
+    emission plus reflected sky, εσTs⁴ + (1−ε)·strd, ε=0.96, Ts the skin (°C).
+    Per member; missing members surface as None through the non-finite check."""
+    strd = np.array(values["strd"], dtype=float)
+    skt = np.array(values["skt"], dtype=float)      # °C
+    with np.errstate(all="ignore"):
+        lwup = _SURFACE_EMISSIVITY * _SIGMA * (skt + 273.15) ** 4 + (1 - _SURFACE_EMISSIVITY) * strd
+        net = strd - lwup
+    return [float(x) if np.isfinite(x) else None for x in net]
+
+
 def _mrt(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Mean radiant temperature (°C) from surface radiation, skin temperature,
-    and the solar zenith cosine, via thermofeel's Di Napoli (2020) MRT. Radiant
-    inputs (all W/m²): ssrd = global horizontal, fdir = horizontal direct beam,
-    ssr = net shortwave, strd = downwelling longwave. Per member.
+    """Mean radiant temperature (°C) from surface radiation and the solar zenith
+    cosine, via thermofeel's Di Napoli (2020) MRT. Radiant inputs (all W/m²):
+    ssrd = global horizontal, fdir = horizontal direct beam, ssr = net shortwave,
+    strd = downwelling longwave, str = net longwave (thermofeel's strr). Per
+    member.
 
-    Two quantities thermofeel wants aren't published natively and are built here:
-    - the beam normal to the sun, dsrp = fdir / cossza (thermofeel's helper,
-      left as fdir near the horizon where the division blows up);
-    - net longwave strr = strd − LW↑, with the upwelling reconstructed from the
-      skin as εσTs⁴ + (1−ε)·strd (grey-body emission plus reflected sky).
-
-    Missing members (None) surface as None through the single non-finite check.
+    The beam normal to the sun, dsrp = fdir / cossza, is thermofeel's helper
+    (left as fdir near the horizon where the division blows up). Net longwave
+    arrives ready as a dep -- reconstructed from the skin or deaccumulated from
+    native accumulated net LW, per model. Missing members (None) surface as None
+    through the single non-finite check.
     """
     ssrd = np.array(values["ssrd"], dtype=float)
     fdir = np.array(values["fdir"], dtype=float)
     ssr = np.array(values["ssr"], dtype=float)
     strd = np.array(values["strd"], dtype=float)
-    skt = np.array(values["skt"], dtype=float)      # °C
+    strr = np.array(values["str"], dtype=float)
     cossza = np.array(values["cossza"], dtype=float)
     with np.errstate(all="ignore"):
         dsrp = thermofeel.approximate_dsrp(fdir, cossza)
-        lwup = _SURFACE_EMISSIVITY * _SIGMA * (skt + 273.15) ** 4 + (1 - _SURFACE_EMISSIVITY) * strd
-        strr = strd - lwup
         mrt = thermofeel.calculate_mean_radiant_temperature(
             ssrd=ssrd, ssr=ssr, dsrp=dsrp, strd=strd, fdir=fdir, strr=strr, cossza=cossza,
         ) - 273.15
@@ -283,39 +296,72 @@ def _divide_by(hours: float):
     return compute
 
 
-def _avg_tprate_from_tp(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
-    """Cumulative-since-init tp (mm) to mean rate (mm/h) by deaccumulating
-    adjacent steps: (tp(vt) - tp(prev)) / Δt, placed at vt. Reads the previous
-    vt off the slice, so it needs both endpoints present and skips the first vt
-    (no predecessor). Self-gates on its own ``avg_tprate`` slots. ``prev``
+def _deaccumulate(out_key: str, src_key: str, *, per_second: bool):
+    """Build a series recipe turning an accumulated-since-init field into its
+    mean rate over each step: (src(vt) - src(prev)) / Δt, placed at vt. Reads
+    the previous vt off the slice, so it needs both endpoints present and skips
+    the first vt (no predecessor). Self-gates on its own output slots. ``prev``
     advances across every vt in the grid, so a missing middle step leaves the
-    straddling pairs uncomputed rather than pairing non-adjacent steps. ``ctx``
-    is unused -- deaccumulation is point-agnostic."""
-    out, tp = slice["avg_tprate"], slice["tp"]
+    straddling pairs uncomputed rather than pairing non-adjacent steps.
+
+    ``per_second`` divides Δt in seconds (accumulated energy J/m² -> flux W/m²);
+    otherwise in hours (accumulated precip mm -> rate mm/h). ``ctx`` is unused --
+    deaccumulation is point-agnostic."""
+    def compute(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
+        out, src = slice[out_key], slice[src_key]
+        produced: dict[str, list[float | None]] = {}
+        prev: str | None = None
+        for vt in src:
+            if (prev is not None and out[vt] is None
+                    and src[vt] is not None and src[prev] is not None):
+                secs = (datetime.fromisoformat(vt) - datetime.fromisoformat(prev)).total_seconds()
+                dt = secs if per_second else secs / 3600.0
+                produced[vt] = [
+                    None if (a is None or b is None) else (b - a) / dt
+                    for a, b in zip(src[prev], src[vt])
+                ]
+            prev = vt
+        return produced
+    return compute
+
+
+def _fdir_erbs(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
+    """Horizontal direct-beam shortwave (fdir, W/m²) from global horizontal
+    (ssrd) and the solar zenith cosine, for models that don't publish fdir
+    natively (ECMWF opendata strips it). Delegates the Erbs (1982) clearness-
+    index decomposition to pvlib, which returns the diffuse horizontal; the
+    direct beam on the horizontal is the remainder, fdir = ssrd − dhi. pvlib
+    clamps the diffuse fraction to 1 near the horizon (its max_zenith), so fdir
+    -> 0 as the sun sets. Per member; self-gates; needs ssrd + cossza at the vt.
+
+    Erbs beat DISC/DIRINT/Boland on our data (validated against MOGREPS native
+    fdir); DNI-based models amplify the low-sun tail through thermofeel's
+    dsrp = fdir/cossza, which the horizontal-space Erbs split avoids."""
+    ssrd, cz, out = slice["ssrd"], slice["cossza"], slice["fdir"]
     produced: dict[str, list[float | None]] = {}
-    prev: str | None = None
-    for vt in tp:
-        if (prev is not None and out[vt] is None
-                and tp[vt] is not None and tp[prev] is not None):
-            dt = (datetime.fromisoformat(vt) - datetime.fromisoformat(prev)).total_seconds() / 3600.0
-            produced[vt] = [
-                None if (a is None or b is None) else (b - a) / dt
-                for a, b in zip(tp[prev], tp[vt])
-            ]
-        prev = vt
+    for vt in out:
+        if out[vt] is not None or ssrd[vt] is None or cz[vt] is None:
+            continue
+        doy = datetime.fromisoformat(vt).timetuple().tm_yday
+        ghi = np.array([np.nan if g is None else g for g in ssrd[vt]], dtype=float)
+        czv = np.array([np.nan if c is None else c for c in cz[vt]], dtype=float)
+        zenith = np.degrees(np.arccos(np.clip(czv, 0.0, 1.0)))
+        with np.errstate(all="ignore"):
+            dhi = np.asarray(pvlib.irradiance.erbs(ghi, zenith, doy)["dhi"], dtype=float)
+            fdir = ghi - dhi
+        produced[vt] = [float(f) if np.isfinite(f) else None for f in fdir]
     return produced
 
 
 def _solar_cos_zenith(valid_time: str, lat: float, lon: float) -> float:
     """Cosine of the solar zenith angle at ``(lat, lon)`` and ``valid_time``,
-    via earthkit-meteo (ECMWF's own solar geometry, the pairing thermofeel
-    documents for its MRT). ``valid_time`` is the naive-UTC ISO string the
-    stream carries; earthkit uses its whole-hour hour angle, exact for the
-    on-the-hour forecast steps. Negatives (sun below the horizon) are already
-    clipped to 0 by earthkit, so no guard here."""
-    dt = datetime.fromisoformat(valid_time)
-    cz = solar.cos_solar_zenith_angle(dt, np.array([lat]), np.array([lon]))
-    return float(cz[0])
+    via pvlib's NREL solar-position algorithm. ``valid_time`` is the naive-UTC
+    ISO string the stream carries, localized to UTC for the ephemeris. The sun
+    below the horizon gives a negative cosine, clipped to 0 -- the MRT model
+    takes no negative solar load."""
+    ts = pd.DatetimeIndex([valid_time], tz="UTC")
+    zenith = float(pvlib.solarposition.get_solarposition(ts, lat, lon)["zenith"].iloc[0])
+    return max(0.0, math.cos(math.radians(zenith)))
 
 
 def _cossza(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
@@ -401,22 +447,40 @@ RECIPES: dict[str, list[Recipe]] = {
     # point (ctx) and each vt, so it is servable everywhere and fires the moment
     # any sibling lands at a vt (which is also where it borrows its member width).
     "cossza": [Recipe(deps=[], compute=_cossza)],
+    # Surface radiation fluxes (W/m²). Native (instantaneous) for MOGREPS; for
+    # ECMWF, deaccumulated from the since-init accumulated energy (*_acc, J/m²)
+    # over each step by the shared builder, per_second (J/m² -> W/m²).
+    "ssrd": [Recipe(deps=["ssrd_acc"], compute=_deaccumulate("ssrd", "ssrd_acc", per_second=True))],
+    "ssr":  [Recipe(deps=["ssr_acc"],  compute=_deaccumulate("ssr",  "ssr_acc",  per_second=True))],
+    "strd": [Recipe(deps=["strd_acc"], compute=_deaccumulate("strd", "strd_acc", per_second=True))],
+    # Net longwave (W/m²): reconstructed from the skin where a model doesn't
+    # publish it (MOGREPS/AIFS), else deaccumulated from native accumulated net
+    # LW (ECMWF). Disjoint deps per model, so only one variant is ever servable.
+    "str": [
+        pointwise("str", ["strd", "skt"], _str_from_skin),
+        Recipe(deps=["str_acc"], compute=_deaccumulate("str", "str_acc", per_second=True)),
+    ],
+    # Horizontal direct-beam shortwave: native for MOGREPS; Erbs decomposition
+    # from ssrd + cossza where the feed strips it (ECMWF opendata). Native wins
+    # in resolve, so this variant only fires for ECMWF.
+    "fdir": [Recipe(deps=["ssrd", "cossza"], compute=_fdir_erbs)],
     # Mean radiant temperature: the full-sun body temperature from surface
-    # radiation + skin temp + cossza. A chain intermediate feeding full UTCI --
-    # no FE tab of its own, like 2r.
-    "mrt": [pointwise("mrt", ["ssrd", "fdir", "ssr", "strd", "skt", "cossza"], _mrt)],
+    # radiation + net longwave + cossza. A chain intermediate feeding full UTCI
+    # -- no FE tab of its own, like 2r. One recipe, no model branch: the net-LW
+    # and direct-beam differences are absorbed by the str/fdir nodes below it.
+    "mrt": [pointwise("mrt", ["ssrd", "ssr", "strd", "fdir", "str", "cossza"], _mrt)],
     # Full UTCI (tr = mrt): the shaded index plus the solar radiant load.
     "utci": [pointwise("utci", ["2t", "2r", "10si", "mrt"], _utci("mrt"))],
     # Mean precip rate (mm/h). Met Office publishes fixed-window accumulations,
     # so the rate is a point ÷N per window; exactly one window exists per step,
     # so one ÷N variant fires per vt. Cumulative-since-init models (IFS/AIFS/
-    # GEM) instead deaccumulate adjacent steps. Only one path is servable per
-    # model -- windows vs cumulative tp are never both native.
+    # GEM) instead deaccumulate adjacent steps (mm, per_hour). Only one path is
+    # servable per model -- windows vs cumulative tp are never both native.
     "avg_tprate": [
         pointwise("avg_tprate", ["tp~1h"], _divide_by(1)),
         pointwise("avg_tprate", ["tp~3h"], _divide_by(3)),
         pointwise("avg_tprate", ["tp~6h"], _divide_by(6)),
-        Recipe(deps=["tp"], compute=_avg_tprate_from_tp),
+        Recipe(deps=["tp"], compute=_deaccumulate("avg_tprate", "tp", per_second=False)),
     ],
 }
 

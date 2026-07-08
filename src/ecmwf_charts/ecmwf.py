@@ -59,15 +59,17 @@ class _GribRef:
 def _parse_index_lines(text: str, params: list[str]) -> list[tuple[int, int]]:
     """Parse an ECMWF .index document, return raw (offset, length) pairs
     for matching params. Each canonical code is decoded via
-    ``Param.from_code``: pressure-level ``@``-codes match by (short,
-    levelist) so we only fetch the requested level; flat WMO IDs match
-    by short and require the index entry's ``levtype`` to be anything
-    other than ``pl`` (every flat WMO ID we ingest lives outside the
-    pressure-level world).
+    ``Param.from_code`` and matched by its ``grib_param`` (the GRIB
+    shortName it appears under -- wmo_short, except accumulated radiation
+    codes like ``ssrd_acc`` which appear under the bare ``ssrd``):
+    pressure-level ``@``-codes match by (grib_param, levelist) so we only
+    fetch the requested level; flat WMO IDs match by grib_param and require
+    the index entry's ``levtype`` to be anything other than ``pl`` (every
+    flat WMO ID we ingest lives outside the pressure-level world).
     """
     parsed = [Param.from_code(p) for p in params]
-    pl_wants = {(p.wmo_short, str(p.level)) for p in parsed if p.leveltype == "isobaricInhPa"}
-    flat_wants = {p.wmo_short for p in parsed if p.leveltype != "isobaricInhPa"}
+    pl_wants = {(p.grib_param, str(p.level)) for p in parsed if p.leveltype == "isobaricInhPa"}
+    flat_wants = {p.grib_param for p in parsed if p.leveltype != "isobaricInhPa"}
 
     parts = []
     for line in text.splitlines():
@@ -325,6 +327,14 @@ ECMWFOffice = _ECMWFOffice()
 
 _ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc", "t@850hPa"]
 
+# Accumulated-since-init surface radiation (J/m²), deaccumulated to flux and fed
+# through the Erbs decomposition + MRT recipes to serve full (sun-exposed) UTCI.
+# ENS only for now -- the ensemble is the primary product, and the single/HRES
+# analysis bucket stores just step 0, where a lone accumulation can't
+# deaccumulate. skt is not needed: IFS carries net longwave (str) natively, so
+# no skin-temperature reconstruction.
+_IFS_ENS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "ssr_acc", "strd_acc", "str_acc"]
+
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))
 
@@ -357,7 +367,7 @@ IFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="enfo",
-        member_types=["ef"], params=_ECMWF_PARAMS,
+        member_types=["ef"], params=_IFS_ENS_PARAMS,
     ),
 )
 
