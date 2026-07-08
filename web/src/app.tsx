@@ -411,10 +411,15 @@ function App() {
         })
         for (const [run_id, meta] of runMeta) {
           if (!meta.params.has(param)) continue
+          // A run can have no valid times (e.g. no analysis data for this
+          // time range yet). It has nothing to span, so it gets no anchor:
+          // reaching for meta.times[0] on an empty array would pin the x-axis
+          // to the epoch (1970), collapsing the data to a sliver.
+          if (!meta.times.length) continue
           traceList.push({
             run_id, model: meta.model, init_time: meta.init_time,
             member_type: '_anchor', member: 0,
-            times: [meta.times[0] ?? 0, meta.times[meta.times.length - 1] ?? 0],
+            times: [meta.times[0], meta.times[meta.times.length - 1]],
             values: [0, 0],
           })
         }
