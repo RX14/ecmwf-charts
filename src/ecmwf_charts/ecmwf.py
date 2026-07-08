@@ -328,12 +328,10 @@ ECMWFOffice = _ECMWFOffice()
 _ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc", "t@850hPa"]
 
 # Accumulated-since-init surface radiation (J/m²), deaccumulated to flux and fed
-# through the Erbs decomposition + MRT recipes to serve full (sun-exposed) UTCI.
-# ENS only for now -- the ensemble is the primary product, and the single/HRES
-# analysis bucket stores just step 0, where a lone accumulation can't
-# deaccumulate. skt is not needed: IFS carries net longwave (str) natively, so
-# no skin-temperature reconstruction.
-_IFS_ENS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "ssr_acc", "strd_acc", "str_acc"]
+# through the Erbs decomposition + MRT recipes to serve full (sun-exposed) UTCI
+# from both IFS products. skt is not needed: IFS carries net longwave (str)
+# natively, so no skin-temperature reconstruction.
+_IFS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "ssr_acc", "strd_acc", "str_acc"]
 
 _IFS_STEPS_LONG = list(range(0, 147, 3)) + list(range(150, 366, 6))
 _IFS_STEPS_SHORT = list(range(0, 147, 3))
@@ -367,7 +365,7 @@ IFS_ENS = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="enfo",
-        member_types=["ef"], params=_IFS_ENS_PARAMS,
+        member_types=["ef"], params=_IFS_PARAMS,
     ),
 )
 
@@ -384,7 +382,7 @@ IFS_SINGLE = ProductConfig(
     source=ECMWFSource(
         office=ECMWFOffice,
         model="ifs", stream="oper",
-        member_types=["fc"], params=_ECMWF_PARAMS,
+        member_types=["fc"], params=_IFS_PARAMS,
     ),
     analysis=True,
 )

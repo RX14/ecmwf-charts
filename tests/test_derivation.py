@@ -340,15 +340,12 @@ class TestServableParams:
         assert {"ssrd", "ssr", "strd", "str", "fdir"}.issubset(ps)           # deaccum/decomp
         assert {"cossza", "mrt", "utci"}.issubset(ps)                        # chain
 
-    def test_ifs_single_lacks_radiation_so_no_full_utci(self):
-        # HRES/single (fc) doesn't carry the accumulated radiation (ENS-only for
-        # now -- its analysis bucket stores just step 0, which can't
-        # deaccumulate), so mrt/utci aren't servable; cossza still is.
+    def test_ifs_single_serves_full_utci_like_the_ensemble(self):
+        # HRES/single (fc) carries the same accumulated radiation as the
+        # ensemble, so it serves the whole chain too -- deterministic full UTCI.
         ps = servable_params("ifs", "fc")
-        assert "ssrd_acc" not in ps
-        assert "mrt" not in ps
-        assert "utci" not in ps
-        assert "cossza" in ps
+        assert {"ssrd_acc", "ssr_acc", "strd_acc", "str_acc"}.issubset(ps)
+        assert {"cossza", "mrt", "utci"}.issubset(ps)
 
 
 # -- derived_stream wrapper --
