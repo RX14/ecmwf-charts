@@ -12,7 +12,8 @@
     "material-symbols": "^0",
     "react": "^19",
     "react-dom": "^19",
-    "suncalc3": "^2.0.5"
+    "suncalc3": "^2.0.5",
+    "tz-lookup": "^6.1.25"
   },
   "devDependencies": {
     "@types/leaflet": "^1",

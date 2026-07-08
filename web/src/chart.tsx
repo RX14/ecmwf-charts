@@ -7,6 +7,7 @@ import { GridComponent, TooltipComponent, MarkAreaComponent } from 'echarts/comp
 import type { GridComponentOption, TooltipComponentOption, MarkAreaComponentOption } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
 import SunCalc from 'suncalc3'
+import tzlookup from 'tz-lookup'
 
 use([LineChart, GridComponent, TooltipComponent, MarkAreaComponent, CanvasRenderer])
 
@@ -211,6 +212,32 @@ function nightBands(xMin: number, xMax: number, lat: number, lon: number): [numb
     d.setUTCDate(d.getUTCDate() + 1)
   }
   return bands
+}
+
+// Offset (local wall clock - UTC) in ms at instant t, for an IANA timezone.
+// en-US fixes the calendar (Gregorian) and digits (ASCII) so the parts parse as
+// numbers; hourCycle h23 keeps midnight as 0 rather than 24.
+function tzOffsetMs(t: number, tz: string): number {
+  const p = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }).formatToParts(t)
+  const g = (k: string) => +p.find(x => x.type === k)!.value
+  return Date.UTC(g('year'), g('month') - 1, g('day'), g('hour'), g('minute'), g('second')) - t
+}
+
+// Epoch ms of every local midnight in [xMin, xMax]. Offset is recomputed at
+// each candidate so a DST transition mid-window shifts subsequent boundaries.
+function localMidnights(xMin: number, xMax: number, tz: string): number[] {
+  const out: number[] = []
+  const DAY = 86400000
+  let mid = Math.floor((xMin + tzOffsetMs(xMin, tz)) / DAY) * DAY - tzOffsetMs(xMin, tz)
+  while (mid <= xMax) {
+    const corrected = Math.floor((mid + tzOffsetMs(mid, tz)) / DAY) * DAY - tzOffsetMs(mid, tz)
+    if (corrected >= xMin) out.push(corrected)
+    mid = corrected + DAY
+  }
+  return out
 }
 
 function percentiles(values: number[], ps: number[]): number[] {
@@ -1258,6 +1285,18 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     }
     const nights = nightBands(xMin, xMax, chartData.lat, chartData.lon)
 
+    // The chart reads in the pinned location's local time: axis labels and the
+    // tooltip localise here, while all data stays true-UTC epoch ms.
+    const pinTz = tzlookup(chartData.lat, chartData.lon)
+    const dayTicks = localMidnights(xMin, xMax, pinTz)
+    const dayFmt = new Intl.DateTimeFormat(undefined, {
+      timeZone: pinTz, weekday: 'short', day: 'numeric', month: 'short',
+    })
+    const tooltipFmt = new Intl.DateTimeFormat(undefined, {
+      timeZone: pinTz, weekday: 'short', day: 'numeric', month: 'short',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    })
+
     const series: LineSeriesOption[] = config.centerpiece.kind === 'filled-plume'
       ? buildFilledPlumeSeries(allData, compareAllData, config.centerpiece)
       : isPrecip
@@ -1332,7 +1371,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     const setOptStart = performance.now()
     chartRef.current.setOption({
       animation: false,
-      useUTC: false,
+      useUTC: true,
       backgroundColor: 'transparent',
       grid: isFilledPlume ? [
         { left: 25, right: 20, top: 10, bottom: totalStripH + 30 },
@@ -1341,18 +1380,23 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           bottom: stripHeights.slice(i + 1).reduce((a, b) => a + b, 0) + 30,
         })),
       ] : { left: 10, right: 20, top: 10, bottom: 30, containLabel: true },
+      // Ticks/labels sit at pin-local midnights; splitLine stays off as before.
       xAxis: isFilledPlume ? [
         { type: 'time' as const, gridIndex: 0, splitLine: { show: false }, axisLabel: { show: false }, axisTick: { show: false } },
         ...stripHeights.map((_h, i) => {
           const isLast = i === stripHeights.length - 1
           return {
             type: 'time' as const, gridIndex: i + 1, splitLine: { show: false },
-            ...(isLast ? {} : { axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } }),
+            ...(isLast
+              ? { axisTick: { customValues: dayTicks }, axisLabel: { customValues: dayTicks, hideOverlap: true, formatter: (v: number) => dayFmt.format(v) } }
+              : { axisLabel: { show: false }, axisTick: { show: false }, axisLine: { show: false } }),
           }
         }),
       ] : {
         type: 'time' as const,
         splitLine: { show: false },
+        axisTick: { customValues: dayTicks },
+        axisLabel: { customValues: dayTicks, hideOverlap: true, formatter: (v: number) => dayFmt.format(v) },
       },
       yAxis: isFilledPlume ? [
         { type: 'value' as const, gridIndex: 0, name: chartData.unit, nameLocation: 'middle' as const, nameGap: 40, splitLine: { lineStyle: { color: 'rgba(0,0,0,0.06)' } } },
@@ -1380,10 +1424,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           const ps = params as { axisValue: number; value: [number, number] }[]
           if (!ps?.length) return ''
           const axisTime = ps[0].axisValue
-          const time = new Date(axisTime).toLocaleDateString('en-GB', {
-            weekday: 'short', day: 'numeric', month: 'short',
-            hour: '2-digit', minute: '2-digit', hour12: false,
-          })
+          const time = tooltipFmt.format(axisTime)
 
           const fmtUnit = (u: string) => u && !u.startsWith('°') ? ` ${u}` : u
           const fmt = (s: { p10: number; p50: number; p90: number }, unit: string) =>
