@@ -189,6 +189,16 @@ class TestUKRadiationAsymmetry:
         urls = [f.url for f in MOGREPS_UK.source.files_for_run(datetime(2026, 7, 7, 0), [1])]
         assert any("radiation_flux_in_shortwave_net_at_surface" in u for u in urls)
 
+    def test_mogreps_uk_omits_radiation_at_step0(self):
+        # MOGREPS-UK publishes no step-0 radiation snapshot -- the fluxes and
+        # skin temperature start at step 1 (verified against the bucket), so
+        # enumerating them at step 0 just 404s. The screen fields, which do
+        # exist at step 0, must still be enumerated.
+        urls = [f.url for f in MOGREPS_UK.source.files_for_run(datetime(2026, 7, 7, 0), [0])]
+        assert not any("radiation_flux" in u for u in urls)
+        assert not any("temperature_at_surface" in u for u in urls)   # skt
+        assert any("temperature_at_screen_level" in u for u in urls)  # 2t still present
+
     def test_ukv_never_enumerates_radiation(self):
         urls = [f.url for f in UKV.source.files_for_run(datetime(2026, 7, 7, 3), list(range(6)))]
         assert not any("radiation_flux" in u for u in urls)

@@ -113,13 +113,17 @@ class MetOfficeSource:
 
     def __init__(
         self, office, bucket: str, run_prefix, member_type: str,
-        params: list[str],
+        params: list[str], no_step0_params: frozenset[str] = frozenset(),
     ):
         self._office = office
         self._bucket = bucket
         self._run_prefix = run_prefix
         self.member_types = [member_type]
         self.params = params
+        # Params with no step-0 field. MOGREPS-UK omits the step-0 radiation
+        # snapshot (fluxes + skin temp start at step 1), unlike MOGREPS-G which
+        # carries them from step 0; enumerating them at step 0 would 404.
+        self._no_step0_params = no_step0_params
         self.http: httpx.Client | None = None  # set by Office.run; unused (S3)
 
     @property
@@ -143,6 +147,8 @@ class MetOfficeSource:
         instant = [p for p in self.params if p in _METOFFICE_NAMES]
         for step in steps:
             for code in instant:
+                if step == 0 and code in self._no_step0_params:
+                    continue
                 files.append(self._file(init_time, step, code, _METOFFICE_NAMES[code], mt))
 
         # Precip windows we ingest, as hours (tp~1h → 1). A step gap produces
@@ -309,6 +315,7 @@ MOGREPS_UK = ProductConfig(
     source=MetOfficeSource(
         office=MetOfficeOffice, bucket=_UK_ENS_BUCKET, run_prefix=_uk_ens_prefix,
         member_type="ef", params=_MOGREPS_UK_PARAMS,
+        no_step0_params=frozenset(_METOFFICE_RADIATION),
     ),
 )
 
