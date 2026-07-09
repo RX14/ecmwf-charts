@@ -21,6 +21,13 @@ FIXTURE_DIR = Path(__file__).parent / "fixtures"
 # south-first (latitude increases with index), lon in -180..180.
 _MO_10KM = dict(nj=1920, ni=2560, lat0=-89.953125, lon0=-179.9296875, dlat=0.09375, dlon=0.140625)
 _MO_20KM = dict(nj=960, ni=1280, lat0=-89.90625, lon0=-179.859375, dlat=0.1875, dlon=0.28125)
+# Met Office UK Lambert Azimuthal Equal Area 2 km grid, matching
+# GRID_REGISTRY's metoffice_uk_2km. x/y are cell centres in metres; the
+# projection origin + ellipsoid populate the grid_mapping variable.
+_MO_UK_2KM = dict(
+    ni=1042, nj=970, x0=-1158000.0, y0=-1036000.0, dx=2000.0, dy=2000.0,
+    lat0=54.9, lon0=-2.5, semi_major=6378137.0, semi_minor=6356752.314140356,
+)
 
 
 def write_netcdf(path, var_name, units, value, grid, *, forecast_period,
@@ -70,6 +77,66 @@ def write_netcdf(path, var_name, units, value, grid, *, forecast_period,
                 v[i] = np.full((nj, ni), value + r, dtype=np.float32)
         v.units = units
         v.standard_name = var_name
+    finally:
+        ds.close()
+
+
+def write_netcdf_laea(path, var_name, units, value, grid, *, forecast_period,
+                      realizations=None, height=None, period=None):
+    """Write a Met Office UK-shaped NetCDF on a Lambert Azimuthal Equal Area
+    grid: a data variable over (projection_y_coordinate,
+    projection_x_coordinate) -- optionally with a leading realization -- plus
+    the projected x/y coordinate arrays (metres) and a
+    ``lambert_azimuthal_equal_area`` grid_mapping variable carrying the CF
+    projection attrs. Mirrors ``write_netcdf`` otherwise (forecast_period,
+    height, accumulation bnds, per-realization value+r)."""
+    ni, nj = grid["ni"], grid["nj"]
+    x = grid["x0"] + np.arange(ni) * grid["dx"]
+    y = grid["y0"] + np.arange(nj) * grid["dy"]
+    ds = netCDF4.Dataset(path, "w")
+    try:
+        ds.createDimension("projection_x_coordinate", ni)
+        ds.createDimension("projection_y_coordinate", nj)
+        xv = ds.createVariable("projection_x_coordinate", "f4", ("projection_x_coordinate",))
+        xv[:] = x
+        xv.units = "m"
+        yv = ds.createVariable("projection_y_coordinate", "f4", ("projection_y_coordinate",))
+        yv[:] = y
+        yv.units = "m"
+        gm = ds.createVariable("lambert_azimuthal_equal_area", "i4", ())
+        gm.grid_mapping_name = "lambert_azimuthal_equal_area"
+        gm.latitude_of_projection_origin = grid["lat0"]
+        gm.longitude_of_projection_origin = grid["lon0"]
+        gm.semi_major_axis = grid["semi_major"]
+        gm.semi_minor_axis = grid["semi_minor"]
+        gm.false_easting = 0.0
+        gm.false_northing = 0.0
+        fp = ds.createVariable("forecast_period", "i4", ())
+        fp.units = "seconds"
+        fp[...] = forecast_period
+        if period is not None:
+            ds.createDimension("bnds", 2)
+            fpb = ds.createVariable("forecast_period_bnds", "i4", ("bnds",))
+            fpb[:] = [forecast_period - period * 3600, forecast_period]
+            fp.bounds = "forecast_period_bnds"
+        if height is not None:
+            h = ds.createVariable("height", "f4", ())
+            h.units = "m"
+            h.standard_name = "height"
+            h[...] = height
+        dims = ("projection_y_coordinate", "projection_x_coordinate")
+        if realizations is None:
+            v = ds.createVariable(var_name, "f4", dims, zlib=True)
+            v[:] = np.full((nj, ni), value, dtype=np.float32)
+        else:
+            ds.createDimension("realization", len(realizations))
+            ds.createVariable("realization", "i4", ("realization",))[:] = realizations
+            v = ds.createVariable(var_name, "f4", ("realization", *dims), zlib=True)
+            for i, r in enumerate(realizations):
+                v[i] = np.full((nj, ni), value + r, dtype=np.float32)
+        v.units = units
+        v.standard_name = var_name
+        v.grid_mapping = "lambert_azimuthal_equal_area"
     finally:
         ds.close()
 
@@ -377,6 +444,17 @@ def main_netcdf():
     p = FIXTURE_DIR / "mo_det_tp1h.nc"
     write_netcdf(p, "lwe_thickness_of_precipitation_amount", "m", 0.0005,
                  _MO_10KM, forecast_period=3600, period=1)
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    # UKV deterministic on the LAEA 2 km grid: screen temperature, step 0.
+    p = FIXTURE_DIR / "mo_uk_det_2t.nc"
+    write_netcdf_laea(p, "air_temperature", "K", 283.15, _MO_UK_2KM,
+                      forecast_period=0, height=1.5)
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    # MOGREPS-UK ensemble on the LAEA grid: 3 realizations, step 1 (3600s).
+    # Realization 0 is the control (drives the ef -> cf/pf split downstream).
+    p = FIXTURE_DIR / "mo_uk_ens_2t.nc"
+    write_netcdf_laea(p, "air_temperature", "K", 283.15, _MO_UK_2KM,
+                      forecast_period=3600, realizations=[0, 1, 2], height=1.5)
     print(f"wrote {p} ({p.stat().st_size} bytes)")
 
 

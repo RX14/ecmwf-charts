@@ -16,10 +16,15 @@ from ecmwf_charts.metoffice import (
     MetOfficeSource,
     _DET_BUCKET,
     _ENS_BUCKET,
+    _UK_ENS_BUCKET,
     _det_prefix,
     _ens_prefix,
+    _uk_det_prefix,
+    _uk_ens_prefix,
     _UM_DET_PARAMS,
     _MOGREPS_G_PARAMS,
+    UKV,
+    MOGREPS_UK,
 )
 
 
@@ -146,6 +151,70 @@ class TestPrecipWindows:
         src = ens_source(mock_office, params=["tp~1h"])
         f = files_by_relpath(src.files_for_run(datetime(2026, 5, 28, 0), [0, 1]))["ef_tp~1h_001.nc"]
         assert f.expected_outputs == frozenset({("cf", "tp~1h", 1), ("pf", "tp~1h", 1)})
+
+
+class TestUKPrefixes:
+    """The UK products reuse MetOfficeSource with new run-dir prefixes: UKV is
+    a flat run dir in the shared atmospheric bucket, MOGREPS-UK is
+    date-hierarchical in the UK ensemble bucket. These exercise the prefix
+    formatting code via the keys it composes."""
+
+    def test_ukv_key_is_flat_run_dir_in_atmospheric_bucket(self, mock_office):
+        src = MetOfficeSource(mock_office(), _DET_BUCKET, _uk_det_prefix, "fc", ["2t"])
+        f = src.files_for_run(datetime(2026, 7, 7, 3), [0])[0]
+        assert f.url == (
+            "https://met-office-atmospheric-model-data.s3.eu-west-2.amazonaws.com/"
+            "uk-deterministic-2km/20260707T0300Z/"
+            "20260707T0300Z-PT0000H00M-temperature_at_screen_level.nc"
+        )
+
+    def test_mogreps_uk_key_is_date_hierarchical_in_uk_ensemble_bucket(self, mock_office):
+        src = MetOfficeSource(mock_office(), _UK_ENS_BUCKET, _uk_ens_prefix, "ef", ["2t"])
+        f = src.files_for_run(datetime(2026, 7, 7, 0), [1])[0]
+        assert f.url == (
+            "https://met-office-uk-ensemble-model-data.s3.eu-west-2.amazonaws.com/"
+            "uk-ensemble/2026/07/07/T0000Z/"
+            "20260707T0100Z-PT0001H00M-temperature_at_screen_level.nc"
+        )
+
+
+class TestUKRadiationAsymmetry:
+    """Verified against the live buckets: MOGREPS-UK publishes net shortwave so
+    it can feed the MRT/UTCI recipe; UKV does not, so — like the global
+    deterministic — it must never enumerate a radiation file (which would
+    404). Asserted behaviourally through what files_for_run emits, not by
+    re-stating the param lists."""
+
+    def test_mogreps_uk_enumerates_surface_radiation(self):
+        urls = [f.url for f in MOGREPS_UK.source.files_for_run(datetime(2026, 7, 7, 0), [1])]
+        assert any("radiation_flux_in_shortwave_net_at_surface" in u for u in urls)
+
+    def test_ukv_never_enumerates_radiation(self):
+        urls = [f.url for f in UKV.source.files_for_run(datetime(2026, 7, 7, 3), list(range(6)))]
+        assert not any("radiation_flux" in u for u in urls)
+
+    def test_ukv_still_enumerates_surface_and_precip(self):
+        # The exclusion is radiation-specific: UKV must still fetch the screen
+        # fields and the gap-derived hourly precip.
+        urls = [f.url for f in UKV.source.files_for_run(datetime(2026, 7, 7, 3), [0, 1])]
+        assert any("temperature_at_screen_level" in u for u in urls)
+        assert any("precipitation_accumulation-PT01H" in u for u in urls)
+
+
+class TestUKCycleHorizons:
+    """UKV runs three lengths of cycle (nowcast/short/medium); steps_for must
+    dispatch on the run hour so a nowcast cycle forecasts a shorter horizon
+    than a medium one. MOGREPS-UK runs one length every cycle."""
+
+    def test_ukv_horizon_grows_nowcast_short_medium(self):
+        nowcast = UKV.steps_for(datetime(2026, 7, 7, 1))   # 01Z
+        short = UKV.steps_for(datetime(2026, 7, 7, 0))     # 00Z
+        medium = UKV.steps_for(datetime(2026, 7, 7, 3))    # 03Z
+        assert max(nowcast) < max(short) < max(medium)
+
+    def test_mogreps_uk_horizon_is_cycle_independent(self):
+        assert MOGREPS_UK.steps_for(datetime(2026, 7, 7, 1)) == \
+            MOGREPS_UK.steps_for(datetime(2026, 7, 7, 3))
 
 
 class TestDownload:

@@ -526,6 +526,23 @@ class TestConvertNetcdfToOm:
         assert pf_reader.get_child_by_name("data").shape == (960, 1280, 2)
         pf_reader.close()
 
+    def test_nc_projected_laea_writes_rectangular_om(self, tmp_path):
+        """A UKV LAEA file converts to a rectangular [nj, ni, members] OM
+        tagged with the metoffice_uk_2km grid: _write_om takes the regular-grid
+        branch for an LAEAGrid (it's not an UnstructuredGrid), sizing the array
+        from the grid's nj/ni."""
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+        result = _convert_to_om(
+            FIXTURES / "mo_uk_det_2t.nc", tmp_path, "fc",
+            expected_outputs=_outputs(["fc"], {"2t"}),
+        )["fc"]
+        om_path = next(path for p, _, path in result if p == "2t")
+        reader = OmFileReader(str(om_path))
+        assert reader.get_child_by_name("grid").read_scalar() == "metoffice_uk_2km"
+        assert reader.get_child_by_name("data").shape == (970, 1042, 1)
+        reader.close()
+
 
 class TestReadNetcdfFields:
     """Unit tests for ``read_netcdf_fields``: the Met Office NetCDF reader.
@@ -557,6 +574,27 @@ class TestReadNetcdfFields:
         from ecmwf_charts.ingester import read_netcdf_fields
         fields = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
         assert {f.member for f in fields} == {0, 1, 2}
+
+    def test_projected_laea_file_identifies_uk_grid(self):
+        """UKV/MOGREPS-UK files store the diagnostic over
+        (projection_y, projection_x) with a LAEA grid_mapping and no lat/lon
+        variables. The reader must discover the data var by its projected dims
+        and identify the metoffice_uk_2km grid -- the old lat/lon-only path
+        couldn't do either."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_uk_det_2t.nc", "fc", {"2t"}))
+        assert len(fields) == 1
+        assert fields[0].param == "2t"
+        assert fields[0].member == 0
+        assert fields[0].grid_id == "metoffice_uk_2km"
+
+    def test_projected_ensemble_file_yields_field_per_realization(self):
+        """A MOGREPS-UK LAEA file with a realization dimension yields one Field
+        per realization, each tagged with the UK grid."""
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(FIXTURES / "mo_uk_ens_2t.nc", "ef", {"2t"}))
+        assert {f.member for f in fields} == {0, 1, 2}
+        assert all(f.grid_id == "metoffice_uk_2km" for f in fields)
 
     def test_member_type_set_from_arg(self):
         from ecmwf_charts.ingester import read_netcdf_fields

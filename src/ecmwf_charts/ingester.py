@@ -32,7 +32,7 @@ import numpy as np
 from omfiles import OmFileWriter
 
 from ecmwf_charts.param import Param, resolve_unknown_triplet
-from ecmwf_charts.reader import GRID_REGISTRY, _UNSTRUCTURED_GRIDS
+from ecmwf_charts.reader import GRID_REGISTRY, LatLonGrid, LAEAGrid, UnstructuredGrid
 from ecmwf_charts.source import RemoteFile
 from ecmwf_charts.store import MemberType, Run, Store
 
@@ -293,27 +293,74 @@ def read_grib_fields(
 _GRID_MATCH_ATOL_DEG = 0.001
 
 
-def _identify_grid_netcdf(lat: np.ndarray, lon: np.ndarray) -> str:
-    """Match a NetCDF file's latitude/longitude coordinate arrays to a
-    GRID_REGISTRY entry. Derives ni/nj/lat0/lon0/dlat/dlon from the actual
-    arrays and matches within ``_GRID_MATCH_ATOL_DEG`` (the file's float32
-    coords won't equal the registry's float64 values exactly). The grid's
-    ``dlat`` is the registry sign convention: positive for a north-first
-    scan, so it equals the negation of the array's south-to-north step."""
+# Projected x/y coords are metres; 2 km spacing, so a 1 m tolerance is far
+# below any real spacing and far above the float32 rounding.
+_GRID_MATCH_ATOL_M = 1.0
+
+
+def _identify_grid_netcdf(ds: "netCDF4.Dataset") -> str:
+    """Identify the grid of a Met Office NetCDF file and return its registry
+    ID — the NetCDF counterpart to ``_identify_grid`` for GRIB, covering every
+    grid kind a NetCDF file can carry. Dispatches on the coordinate variables
+    present: lon/lat degrees (LatLonGrid) or projected x/y metres (LAEAGrid).
+    """
+    v = ds.variables
+    if "latitude" in v and "longitude" in v:
+        return _match_latlon_grid(v["latitude"][:], v["longitude"][:])
+    if "projection_x_coordinate" in v and "projection_y_coordinate" in v:
+        return _match_laea_grid(
+            v["projection_x_coordinate"][:], v["projection_y_coordinate"][:],
+        )
+    raise ValueError(
+        f"NetCDF has no recognised grid coordinates (vars: {list(v)})"
+    )
+
+
+def _match_latlon_grid(lat: np.ndarray, lon: np.ndarray) -> str:
+    """Match latitude/longitude coordinate arrays to a LatLonGrid registry
+    entry. Derives ni/nj/lat0/lon0/dlat/dlon from the actual arrays and
+    matches within ``_GRID_MATCH_ATOL_DEG`` (the file's float32 coords won't
+    equal the registry's float64 values exactly). The grid's ``dlat`` is the
+    registry sign convention: positive for a north-first scan, so it equals
+    the negation of the array's south-to-north step."""
     nj, ni = len(lat), len(lon)
     lat0, lon0 = float(lat[0]), float(lon[0])
     dlat = -float(lat[1] - lat[0])
     dlon = float(lon[1] - lon[0])
     for grid_id, g in GRID_REGISTRY.items():
-        if (g.ni == ni and g.nj == nj
+        if (isinstance(g, LatLonGrid)
+                and g.ni == ni and g.nj == nj
                 and math.isclose(g.lat0, lat0, abs_tol=_GRID_MATCH_ATOL_DEG)
                 and math.isclose(g.lon0, lon0, abs_tol=_GRID_MATCH_ATOL_DEG)
                 and math.isclose(g.dlat, dlat, abs_tol=_GRID_MATCH_ATOL_DEG)
                 and math.isclose(g.dlon, dlon, abs_tol=_GRID_MATCH_ATOL_DEG)):
             return grid_id
     raise ValueError(
-        f"Unknown NetCDF grid: ni={ni}, nj={nj}, lat0={lat0}, lon0={lon0}, "
-        f"dlat={dlat}, dlon={dlon}"
+        f"Unknown lat/lon NetCDF grid: ni={ni}, nj={nj}, lat0={lat0}, "
+        f"lon0={lon0}, dlat={dlat}, dlon={dlon}"
+    )
+
+
+def _match_laea_grid(x: np.ndarray, y: np.ndarray) -> str:
+    """Match projected x/y (metre) coordinate arrays to an LAEAGrid registry
+    entry, by grid geometry (ni/nj/x0/y0/dx/dy). The projection itself is
+    implied by the grid_mapping the file carries; the one LAEA grid we hold is
+    uniquely fixed by its extent."""
+    ni, nj = len(x), len(y)
+    x0, y0 = float(x[0]), float(y[0])
+    dx = float(x[1] - x[0])
+    dy = float(y[1] - y[0])
+    for grid_id, g in GRID_REGISTRY.items():
+        if (isinstance(g, LAEAGrid)
+                and g.ni == ni and g.nj == nj
+                and math.isclose(g.x0, x0, abs_tol=_GRID_MATCH_ATOL_M)
+                and math.isclose(g.y0, y0, abs_tol=_GRID_MATCH_ATOL_M)
+                and math.isclose(g.dx, dx, abs_tol=_GRID_MATCH_ATOL_M)
+                and math.isclose(g.dy, dy, abs_tol=_GRID_MATCH_ATOL_M)):
+            return grid_id
+    raise ValueError(
+        f"Unknown projected NetCDF grid: ni={ni}, nj={nj}, x0={x0}, y0={y0}, "
+        f"dx={dx}, dy={dy}"
     )
 
 
@@ -347,9 +394,11 @@ def read_netcdf_fields(
     ``_UNIT_CONVERSIONS`` table.
 
     A Met Office file holds one diagnostic at one step: a single data
-    variable over ``(latitude, longitude)`` or ``(realization, latitude,
-    longitude)``. Deterministic files yield a single Field at member 0;
-    ensemble files yield one per realization. ``member_type`` is the
+    variable over the grid's spatial dims -- ``(latitude, longitude)`` for the
+    global (lat/lon) products or ``(projection_y_coordinate,
+    projection_x_coordinate)`` for the UK (LAEA) products -- optionally with a
+    leading ``realization``. Deterministic files yield a single Field at
+    member 0; ensemble files yield one per realization. ``member_type`` is the
     file-declared mt the caller passes; the router rewrites it (the ef ->
     cf/pf split) downstream.
 
@@ -363,7 +412,9 @@ def read_netcdf_fields(
         try:
             data_var = next(
                 v for v in ds.variables.values()
-                if "latitude" in v.dimensions and "longitude" in v.dimensions
+                if ("latitude" in v.dimensions and "longitude" in v.dimensions)
+                or ("projection_x_coordinate" in v.dimensions
+                    and "projection_y_coordinate" in v.dimensions)
             )
             height = float(ds["height"][...]) if "height" in ds.variables else None
             # An accumulation carries forecast_period_bnds = [start, end]; the
@@ -387,7 +438,7 @@ def read_netcdf_fields(
                         f"Unknown NetCDF unit {units!r} for {param} in {nc_path}"
                     )
                 display_unit, add, mul = _UNIT_CONVERSIONS[units]
-                grid_id = _identify_grid_netcdf(ds["latitude"][:], ds["longitude"][:])
+                grid_id = _identify_grid_netcdf(ds)
                 # forecast_period is the lead time in seconds at the step's end
                 # (the accumulation window's closing edge for *_accumulation files).
                 step = int(ds["forecast_period"][:]) // 3600
@@ -424,18 +475,21 @@ def _write_om(tf: "TargetFile", out_dir: Path) -> Path:
     sorted_members = sorted(tf.members)
     n_members = len(sorted_members)
 
-    if tf.grid_id in GRID_REGISTRY:
-        grid = GRID_REGISTRY[tf.grid_id]
-        arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
-        for i, m in enumerate(sorted_members):
-            arr[:, :, i] = tf.members[m].reshape(grid.nj, grid.ni)
-        chunks = [8, 8, n_members]
-    else:
+    grid = GRID_REGISTRY[tf.grid_id]
+    if isinstance(grid, UnstructuredGrid):
+        # Flat cell-index mesh: [n_cells, members]. Cell count comes from the
+        # member array, so this never touches the (lazy) KDTree.
         n_grid = next(iter(tf.members.values())).shape[0]
         arr = np.full((n_grid, n_members), np.nan, dtype=np.float32)
         for i, m in enumerate(sorted_members):
             arr[:, i] = tf.members[m]
         chunks = [min(128, n_grid), n_members]
+    else:
+        # Regular grid (lat/lon or LAEA): [nj, ni, members].
+        arr = np.full((grid.nj, grid.ni, n_members), np.nan, dtype=np.float32)
+        for i, m in enumerate(sorted_members):
+            arr[:, :, i] = tf.members[m].reshape(grid.nj, grid.ni)
+        chunks = [8, 8, n_members]
 
     om_path = out_dir / f"{tf.param}_{tf.step:03d}_{tf.target_mt}.om"
     om_tmp = om_path.with_suffix(f".{threading.get_ident()}.tmp")
@@ -540,7 +594,7 @@ def _identify_grid(msgid) -> str:
     grid_type = eccodes.codes_get(msgid, "gridType")
     if grid_type == "unstructured_grid":
         uuid = eccodes.codes_get(msgid, "uuidOfHGrid")
-        if uuid in _UNSTRUCTURED_GRIDS:
+        if isinstance(GRID_REGISTRY.get(uuid), UnstructuredGrid):
             return uuid
         raise ValueError(f"Unknown unstructured grid UUID: {uuid}")
 
@@ -551,14 +605,15 @@ def _identify_grid(msgid) -> str:
     dlat = eccodes.codes_get(msgid, "jDirectionIncrementInDegrees")
     dlon = eccodes.codes_get(msgid, "iDirectionIncrementInDegrees")
     # GRIB2 scanningMode bit 0x40 means j scans positively (S→N). In
-    # RegularGrid we encode that as negative dlat (lat0 = south edge,
+    # LatLonGrid we encode that as negative dlat (lat0 = south edge,
     # subtract per row → row 0 is south). Default north-first scan
     # keeps positive dlat.
     scanning_mode = eccodes.codes_get(msgid, "scanningMode")
     if scanning_mode & 0x40:
         dlat = -dlat
     for grid_id, grid in GRID_REGISTRY.items():
-        if (ni == grid.ni and nj == grid.nj
+        if (isinstance(grid, LatLonGrid)
+                and ni == grid.ni and nj == grid.nj
                 and lat0 == grid.lat0 and lon0 == grid.lon0
                 and dlat == grid.dlat and dlon == grid.dlon):
             return grid_id

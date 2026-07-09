@@ -1,21 +1,28 @@
-"""Met Office open-data Source — UM global deterministic + MOGREPS-G.
+"""Met Office open-data Source — the Unified Model (UM) on public S3.
 
-Both products publish NetCDF on public anonymous S3 buckets (eu-west-2),
-one file per (param, step). The ingester reads each file's CF metadata to
-self-identify the param (standard_name + height coord, forecast_period_bnds
-for accumulation windows), so the source only has to enumerate keys and
-stream the bytes — it never tells the reader what's inside a file.
+All four products are UM configurations, split along two axes: domain (global
+lat/lon vs UK 2 km LAEA) and deterministic vs ensemble. Each publishes NetCDF
+on public anonymous S3 buckets (eu-west-2), one file per (param, step). The
+ingester reads each file's CF metadata to self-identify the param
+(standard_name + height coord, forecast_period_bnds for accumulation windows),
+so the source only has to enumerate keys and stream the bytes — it never tells
+the reader what's inside a file.
 
-Two products, one model ``ukmo-global`` (the CMC ``gem`` pattern: a
-deterministic stream and an ensemble stream on different grids under one
-model, det + spread on one chart): UM-det (``fc``, 10 km,
-``met-office-atmospheric-model-data``) and MOGREPS-G (``ef`` → cf/pf split,
-20 km, 18 realizations with member 0 the control,
-``met-office-global-ensemble-model-data``).
+Two model ids, each pairing a deterministic and an ensemble stream (the CMC
+``gem`` pattern: det + spread on one chart):
 
-Layout differs per product: det is a flat ``{init}Z/`` run dir, the ensemble
-is date-hierarchical ``{YYYY}/{MM}/{DD}/T{HH}Z/``. Both name files by the
-*valid* time (init+step): ``{valid}Z-PT{step:04d}H00M-{mo_name}.nc``.
+* ``ukmo-global`` on lat/lon grids — global deterministic (``fc``, 10 km,
+  ``met-office-atmospheric-model-data``) and MOGREPS-G (``ef`` → cf/pf split,
+  20 km, ``met-office-global-ensemble-model-data``).
+* ``ukmo-uk`` on the one 2 km LAEA grid — UKV (``fc``,
+  ``met-office-atmospheric-model-data``, no net shortwave so no full UTCI) and
+  MOGREPS-UK (``ef`` → cf/pf split, a time-lagged 3-member run with member 0 the
+  control on the cycles that carry it, ``met-office-uk-ensemble-model-data``).
+
+Layout differs per product: the deterministic streams are a flat ``{init}Z/``
+run dir, the ensembles are date-hierarchical ``{YYYY}/{MM}/{DD}/T{HH}Z/``. All
+name files by the *valid* time (init+step):
+``{valid}Z-PT{step:04d}H00M-{mo_name}.nc``.
 
 Precip is gap-derived, not separately configured: at each step S≥1 the
 accumulation window equals the gap to the previous step (hourly steps →
@@ -37,8 +44,9 @@ from ecmwf_charts.source import RemoteFile, forecast_outputs, _s3_full_file
 
 
 _MO_REGION = "eu-west-2"
-_DET_BUCKET = "met-office-atmospheric-model-data"
-_ENS_BUCKET = "met-office-global-ensemble-model-data"
+_DET_BUCKET = "met-office-atmospheric-model-data"       # UM global det + UKV
+_ENS_BUCKET = "met-office-global-ensemble-model-data"   # MOGREPS-G
+_UK_ENS_BUCKET = "met-office-uk-ensemble-model-data"    # MOGREPS-UK
 
 # Anonymous S3 client for the public Met Office buckets. Adaptive retry rides
 # out the cold-key 503 SlowDown bursts that show up before S3 auto-scales a
@@ -61,6 +69,16 @@ def _det_prefix(init_time: datetime) -> str:
 
 def _ens_prefix(init_time: datetime) -> str:
     return f"global-ensemble/{init_time:%Y/%m/%d}/T{init_time:%H%M}Z/"
+
+
+# UK regional layouts mirror the global ones: UKV is a flat run dir (in the
+# shared atmospheric bucket), MOGREPS-UK is date-hierarchical.
+def _uk_det_prefix(init_time: datetime) -> str:
+    return f"uk-deterministic-2km/{init_time:%Y%m%dT%H%M}Z/"
+
+
+def _uk_ens_prefix(init_time: datetime) -> str:
+    return f"uk-ensemble/{init_time:%Y/%m/%d}/T{init_time:%H%M}Z/"
 
 
 # Canonical param code → Met Office descriptive filename stem. Only the
@@ -198,6 +216,11 @@ _METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
 _METOFFICE_RADIATION = ["ssrd", "fdir", "ssr", "strd", "skt"]
 _UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
 _MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + ["tp~1h", "tp~3h"]  # no 6 h window
+# UKV mirrors the global deterministic: no net shortwave, so no radiation / no
+# full UTCI. All-hourly steps mean only the 1 h precip window ever occurs.
+_UKV_PARAMS = _METOFFICE_SURFACE + ["tp~1h"]
+# MOGREPS-UK carries net shortwave, so it serves the full radiation recipe.
+_MOGREPS_UK_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + ["tp~1h"]
 
 # UM-det: 00/12Z run to 168 h, 06/18Z to 69 h. Hourly out to 54 h, then
 # 3-hourly, then 6-hourly on the long cycles.
@@ -206,6 +229,24 @@ _UM_DET_STEPS_SHORT = list(range(0, 55)) + list(range(57, 70, 3))
 
 # MOGREPS-G: all four cycles identical, hourly to 132 h then 3-hourly to 246 h.
 _MOGREPS_G_STEPS = list(range(0, 133)) + list(range(135, 247, 3))
+
+# UKV runs every hour in three lengths, all hourly: nowcast (0-12 h), short
+# (0-54 h) at 00/06/09/12/18/21Z, medium (0-120 h) at 03/15Z; every other hour
+# is a nowcast.
+_UKV_NOWCAST_STEPS = list(range(0, 13))
+_UKV_SHORT_STEPS = list(range(0, 55))
+_UKV_MEDIUM_STEPS = list(range(0, 121))
+_UKV_SHORT_HOURS = {0, 6, 9, 12, 18, 21}
+_UKV_MEDIUM_HOURS = {3, 15}
+_UKV_STEPS = {
+    h: _UKV_MEDIUM_STEPS if h in _UKV_MEDIUM_HOURS
+    else _UKV_SHORT_STEPS if h in _UKV_SHORT_HOURS
+    else _UKV_NOWCAST_STEPS
+    for h in range(24)
+}
+
+# MOGREPS-UK: every cycle hourly to 126 h.
+_MOGREPS_UK_STEPS = list(range(0, 127))
 
 
 UM_GLOBAL_DET = ProductConfig(
@@ -240,4 +281,35 @@ MOGREPS_G = ProductConfig(
     ),
 )
 
-MetOfficeOffice.products = [UM_GLOBAL_DET, MOGREPS_G]
+UKV = ProductConfig(
+    name="ukv",
+    model="ukmo-uk",
+    steps=_UKV_STEPS,
+    run_hours=list(range(24)),
+    earliest_release_minutes=196,        # measured first-file floor; a long tail lands later
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=1020,
+    source=MetOfficeSource(
+        office=MetOfficeOffice, bucket=_DET_BUCKET, run_prefix=_uk_det_prefix,
+        member_type="fc", params=_UKV_PARAMS,
+    ),
+    analysis=True,
+)
+
+MOGREPS_UK = ProductConfig(
+    name="mogreps-uk",
+    model="ukmo-uk",
+    steps=_MOGREPS_UK_STEPS,
+    run_hours=list(range(24)),
+    earliest_release_minutes=226,        # measured first-file floor; a long tail lands later
+    initial_detect_interval_seconds=60,
+    detect_interval_seconds=300,
+    chase_file_timeout_seconds=1020,
+    source=MetOfficeSource(
+        office=MetOfficeOffice, bucket=_UK_ENS_BUCKET, run_prefix=_uk_ens_prefix,
+        member_type="ef", params=_MOGREPS_UK_PARAMS,
+    ),
+)
+
+MetOfficeOffice.products = [UM_GLOBAL_DET, MOGREPS_G, UKV, MOGREPS_UK]

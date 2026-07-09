@@ -156,9 +156,9 @@ class TestReaderUnstructuredDispatch:
         assert len(result.traces) == 0
 
 
-# -- RegularGrid --
+# -- LatLonGrid --
 
-class TestRegularGrid:
+class TestLatLonGrid:
     """Verify the hardcoded grid index math matches eccodes find_nearest."""
 
     def test_first_grid_point(self):
@@ -219,6 +219,49 @@ class TestRegularGrid:
         # Same row (latitude), different column (longitude origin differs)
         assert s180[0] == s0[0]  # same lat → same row
         assert s180[1] != s0[1]  # different lon0 → different col
+
+
+# -- LAEAGrid --
+
+class TestLAEAGrid:
+    """The Met Office UK grid: a query is projected into LAEA x/y metres,
+    indexed, and the chosen cell centre inverse-projected back to lat/lon.
+    Expected cells were cross-checked against a real UKV NetCDF file's own
+    projection_x/y coordinates.
+    """
+
+    def _grid(self):
+        from ecmwf_charts.reader import GRID_REGISTRY
+        return GRID_REGISTRY["metoffice_uk_2km"]
+
+    def test_projection_origin_round_trips_exactly(self):
+        # The projection origin (54.9N, 2.5W) sits on a cell centre, so the
+        # forward+inverse round-trip returns it essentially exactly.
+        slices, lat, lon = self._grid().nearest(54.9, -2.5)
+        assert slices == (slice(518, 519), slice(579, 580))  # (row=y, col=x)
+        assert abs(lat - 54.9) < 1e-4
+        assert abs(lon - (-2.5)) < 1e-4
+
+    def test_known_location_london(self):
+        # London lands well inside the domain; the returned cell centre is
+        # within one 2 km cell (~0.02°) of the query.
+        slices, lat, lon = self._grid().nearest(51.507, -0.128)
+        assert slices == (slice(331, 332), slice(661, 662))
+        assert abs(lat - 51.507) < 0.02
+        assert abs(lon - (-0.128)) < 0.02
+
+    def test_slice_dims_are_row_then_col(self):
+        # Data is stored (projection_y, projection_x); the y (row) slice must
+        # come first so it lines up with the [nj, ni, members] OM layout.
+        grid = self._grid()
+        (row_slice, col_slice), _, _ = grid.nearest(55.953, -3.188)  # Edinburgh
+        assert 0 <= row_slice.start < grid.nj
+        assert 0 <= col_slice.start < grid.ni
+
+    def test_out_of_domain_raises(self):
+        from ecmwf_charts.reader import OutOfDomainError
+        with pytest.raises(OutOfDomainError):
+            self._grid().nearest(52.52, 13.405)  # Berlin — far outside the UK
 
 
 # -- OM metadata --

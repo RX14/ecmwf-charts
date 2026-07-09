@@ -10,6 +10,7 @@ mesh) we load the clat/clon description shipped in the repo under
 """
 
 import asyncio
+import functools
 import logging
 import math
 import time
@@ -22,6 +23,7 @@ from pathlib import Path
 import eccodes
 import numpy as np
 from omfiles import OmFileReader
+from pyproj import CRS, Transformer
 from scipy.spatial import cKDTree
 
 from ecmwf_charts.param import Param
@@ -45,14 +47,44 @@ _READ_POOL = ThreadPoolExecutor(
 )
 
 
-# -- Regular lat-lon grid spec --
+# -- Grid specs --
+#
+# Three grid kinds, one ``Grid`` protocol so they're uniformly typed
+# (``dict[str, Grid]``, ``_resolve_grid -> Grid``):
+#
+#   * lat/lon grid  (``LatLonGrid``)      -- regular in lon/lat degrees
+#   * LAEA grid     (``LAEAGrid``)        -- regular in Lambert Azimuthal
+#                                            Equal Area x/y metres
+#   * unstructured grid (``UnstructuredGrid``) -- a flat cell-index mesh
+#
+# The first two are "regular" (a rectangular ni×nj array addressed by
+# row/col); the third is a flat list of cells addressed by one index. That
+# topological split is the only thing consumers dispatch on -- the OM
+# storage layout in the ingester -- and it's an ``isinstance`` there, not a
+# method here, because chunk sizes/compression are storage concerns, not
+# geometry.
 
 class OutOfDomainError(ValueError):
     """A query point lies outside a grid's covered domain."""
 
 
+class Grid(Protocol):
+    """A grid maps a (lat, lon) query to a stored cell.
+
+    ``nearest`` returns ``(point_slices, actual_lat, actual_lon)``: the
+    slices index the OM ``data`` array's spatial axes (2D ``(row, col)`` for
+    regular grids, 1D ``(cell,)`` for unstructured), and the actual lat/lon
+    are the chosen cell's centre. Raises ``OutOfDomainError`` off-domain.
+    """
+
+    def nearest(self, lat: float, lon: float) -> tuple[tuple[slice, ...], float, float]:
+        ...
+
+
 @dataclass(frozen=True)
-class RegularGrid:
+class LatLonGrid:
+    """Regular grid in lon/lat degrees (ECMWF, CMC, Met Office global)."""
+
     ni: int     # points per parallel (longitude)
     nj: int     # points per meridian (latitude)
     lat0: float # latitude of first grid point
@@ -88,113 +120,80 @@ class RegularGrid:
         return (slice(row, row + 1), slice(col, col + 1)), actual_lat, actual_lon
 
 
-GRID_REGISTRY: dict[str, RegularGrid] = {
-    "ecmwf_0.25_180":         RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
-    "ecmwf_0.25_0":           RegularGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0,   dlat=0.25, dlon=0.25),
-    # CMC GDPS 0.15° global lat-lon. South-first scan (lat0=-90, dlat
-    # negative). lon0=180 (anti-meridian), so the grid wraps the date
-    # line -- nearest() handles wrap via mod-360.
-    "cmc_gem_0.15":           RegularGrid(ni=2400, nj=1201, lat0=-90.0, lon0=180.0, dlat=-0.15, dlon=0.15),
-    # CMC GEPS 0.5° global lat-lon ensemble grid. South-first scan;
-    # lon0=0 (prime meridian). Per-message _identify_grid in the
-    # ingester routes each ensemble GRIB to this entry; the model
-    # default points at the 0.15° GDPS grid for both deterministic and
-    # ensemble queries since both are global and the initial bounds
-    # check passes either way.
-    "cmc_geps_0.5":           RegularGrid(ni=720, nj=361, lat0=-90.0, lon0=0.0, dlat=-0.5, dlon=0.5),
-    # Met Office UM global deterministic, 10 km. Equirectangular,
-    # cell-centred (lat0/lon0 are the south-west cell centres, not edges),
-    # lon in -180..180. South-first scan → negative dlat.
-    "metoffice_global_10km":  RegularGrid(ni=2560, nj=1920, lat0=-89.953125, lon0=-179.9296875, dlat=-0.09375, dlon=0.140625),
-    # Met Office MOGREPS-G ensemble, 20 km. Same equirectangular
-    # cell-centred layout as the 10 km grid, half the resolution.
-    "metoffice_global_20km":  RegularGrid(ni=1280, nj=960, lat0=-89.90625, lon0=-179.859375, dlat=-0.1875, dlon=0.28125),
-}
+# -- LAEA grid spec --
 
-# Grid ID for shipped unstructured grids (uuid → model directory name).
-# The grid files live at grids/{model}/clat.grib2 and clon.grib2.
-_UNSTRUCTURED_GRIDS: dict[str, str] = {
-    "c6b12daa91ad64045b26c1b6452a2a20": "icon-d2",
-    "a27b8de618c411e4820ab5b098c6a5c0": "icon",
-    "ae487d14fe2e11e4af85e50a2a56a360": "icon-eps",
-}
-
-# Initial grid for nearest() lookup before any OM file is opened — the
-# stream needs to know which grid each model uses to bounds-check the query
-# point ahead of data arrival.
-_MODEL_DEFAULT_GRID: dict[str, str] = {
-    "ifs":          "ecmwf_0.25_180",
-    "aifs":         "ecmwf_0.25_180",
-    "icon-d2":      "c6b12daa91ad64045b26c1b6452a2a20",
-    "icon-d2-ruc":  "c6b12daa91ad64045b26c1b6452a2a20",
-    "icon":         "a27b8de618c411e4820ab5b098c6a5c0",
-    "icon-eps":     "ae487d14fe2e11e4af85e50a2a56a360",
-    "gem":          "cmc_gem_0.15",
-    # UM-det (10 km) + MOGREPS-G (20 km) share the model; both grids are
-    # global so the 10 km default passes the bounds-check for either, and
-    # each OM's own grid id is read at serve time (the gem pattern).
-    "ukmo-global":  "metoffice_global_10km",
-}
+@functools.lru_cache(maxsize=None)
+def _laea_transformers(
+    lat0: float, lon0: float, semi_major: float, semi_minor: float,
+) -> tuple[Transformer, Transformer]:
+    """(forward, inverse) transformers for a LAEA grid, cached per
+    projection so the ~ms CRS build happens once per distinct grid.
+    Forward maps (lon, lat) → (x, y) metres; inverse the reverse. Both
+    are ``always_xy`` so coordinate order is (x/lon, y/lat) throughout."""
+    crs = CRS.from_proj4(
+        f"+proj=laea +lat_0={lat0} +lon_0={lon0} +x_0=0 +y_0=0 "
+        f"+a={semi_major} +b={semi_minor} +units=m +no_defs"
+    )
+    return (
+        Transformer.from_crs("EPSG:4326", crs, always_xy=True),
+        Transformer.from_crs(crs, "EPSG:4326", always_xy=True),
+    )
 
 
-# -- Unstructured grid lookup --
+@dataclass(frozen=True)
+class LAEAGrid:
+    """Regular grid on a Lambert Azimuthal Equal Area projection — the Met
+    Office UK models (UKV, MOGREPS-UK).
 
-class UnstructuredGrid:
-    """Nearest-cell lookup over an icosahedral / unstructured mesh.
-
-    Construction builds a KDTree on ~500k cells (tens of ms).  Queries
-    are O(log N) — microseconds.  Instances are cached per uuidOfHGrid
-    in the Reader since they're expensive to build and immutable.
+    Regular in (x, y) metre space, so nearest-cell is a forward projection
+    of the query point followed by the same round-to-index math as
+    LatLonGrid; the returned actual lat/lon comes from inverse-projecting
+    the chosen cell centre. ``ni``/``nj`` mirror LatLonGrid (x → ni,
+    y → nj) so the ``[nj, ni, members]`` OM layout in ``_write_om`` applies
+    unchanged, and the data variable's ``(projection_y, projection_x)`` dim
+    order maps straight onto ``(row, col)``. Named for the one projection we
+    carry today; a second projection would get its own class (or motivate a
+    generic one) rather than being pre-generalised here.
     """
 
-    def __init__(self, uuid: str, clat: np.ndarray, clon: np.ndarray):
-        if clat.shape != clon.shape:
-            raise ValueError(
-                f"clat/clon shape mismatch: {clat.shape} vs {clon.shape}",
-            )
-        self.uuid = uuid
-        self._clat = clat
-        self._clon = clon
-        points = _to_unit_sphere(clat, clon)
-        self._tree = cKDTree(points)
-        # Out-of-domain threshold: 1.5× max nearest-neighbour distance over a
-        # sample of cells. Any in-mesh query is at most NN/2 from its cell
-        # centre, so 1.5× NN_max is comfortably above all in-mesh distances
-        # while still rejecting off-mesh points (which observed ≥ 80× higher).
-        # Sphere-chord distance — same metric cKDTree.query returns.
-        rng = np.random.default_rng(0)
-        sample = rng.choice(len(points), min(2000, len(points)), replace=False)
-        sample_dists, _ = self._tree.query(points[sample], k=2)
-        self._max_query_distance = float(sample_dists[:, 1].max() * 1.5)
-
-    @classmethod
-    def from_files(cls, clat_path: Path, clon_path: Path) -> "UnstructuredGrid":
-        clat, clat_uuid = _read_grid_values(clat_path)
-        clon, clon_uuid = _read_grid_values(clon_path)
-        if clat_uuid != clon_uuid:
-            raise ValueError(
-                f"uuidOfHGrid mismatch between {clat_path.name} ({clat_uuid}) "
-                f"and {clon_path.name} ({clon_uuid})",
-            )
-        return cls(uuid=clat_uuid, clat=clat, clon=clon)
+    ni: int          # points along x (projection_x_coordinate)
+    nj: int          # points along y (projection_y_coordinate)
+    x0: float        # first cell centre, x (metres)
+    y0: float        # first cell centre, y (metres)
+    dx: float        # x spacing (metres, positive: x increases with index)
+    dy: float        # y spacing (metres, positive: y increases with index)
+    lat0: float      # projection origin latitude
+    lon0: float      # projection origin longitude
+    semi_major: float
+    semi_minor: float
 
     def nearest(self, lat: float, lon: float) -> tuple[tuple[slice, ...], float, float]:
         """Return (point_slices, actual_lat, actual_lon).
 
-        Raises OutOfDomainError if the kdtree's nearest cell is farther than
-        the mesh's max cell-to-cell spacing — i.e. the query lies outside
-        the mesh and we'd otherwise project onto a meaningless edge cell.
+        Raises OutOfDomainError if the point projects outside the grid's
+        x/y extent — i.e. outside the UK domain, so a continental-European
+        query is correctly rejected. The reader handles that per-run the
+        same way it handles the unstructured mesh's off-mesh rejection.
         """
-        query = _to_unit_sphere(np.array([lat]), np.array([lon]))
-        dist, idx = self._tree.query(query)
-        if dist[0] > self._max_query_distance:
+        fwd, inv = _laea_transformers(
+            self.lat0, self.lon0, self.semi_major, self.semi_minor,
+        )
+        x, y = fwd.transform(lon, lat)
+        if not (math.isfinite(x) and math.isfinite(y)):
+            raise OutOfDomainError(f"({lat}, {lon}) does not project onto the grid")
+        col = round((x - self.x0) / self.dx)
+        row = round((y - self.y0) / self.dy)
+        if not (0 <= row < self.nj and 0 <= col < self.ni):
             raise OutOfDomainError(
-                f"({lat}, {lon}) is outside mesh "
-                f"(distance {dist[0]:.4f} > {self._max_query_distance:.4f})"
+                f"({lat}, {lon}) is outside grid (ni={self.ni}, nj={self.nj})"
             )
-        i = int(idx[0])
-        return (slice(i, i + 1),), float(self._clat[i]), float(self._clon[i])
+        actual_lon, actual_lat = inv.transform(
+            self.x0 + col * self.dx, self.y0 + row * self.dy,
+        )
+        return (slice(row, row + 1), slice(col, col + 1)), actual_lat, actual_lon
 
+
+# -- Unstructured (cell-index mesh) grid spec --
 
 def _to_unit_sphere(lat_deg: np.ndarray, lon_deg: np.ndarray) -> np.ndarray:
     """(lat, lon) in degrees → 3D unit-sphere Cartesian. Monotonic proxy for
@@ -220,6 +219,148 @@ def _read_grid_values(grib_path: Path) -> tuple[np.ndarray, str]:
             return np.asarray(values, dtype=np.float64), uuid
         finally:
             eccodes.codes_release(msgid)
+
+
+class UnstructuredGrid:
+    """Nearest-cell lookup over an icosahedral / unstructured mesh (DWD ICON).
+
+    Lazy: construction is cheap (it just records the shipped grid directory),
+    and the ~500k-cell KDTree is built on the first ``nearest`` call and
+    cached (tens of ms). That laziness is what lets an unstructured grid sit
+    in GRID_REGISTRY alongside the regular grids without paying the mesh load
+    at import; registry instances are process-singletons, so the tree builds
+    once. ``from_files`` is the eager path (used by tests), preloading the
+    clat/clon arrays directly.
+    """
+
+    def __init__(
+        self, uuid: str, grid_dir: Path | None = None,
+        *, clat: np.ndarray | None = None, clon: np.ndarray | None = None,
+    ):
+        self.uuid = uuid
+        self._grid_dir = grid_dir     # lazy source: {dir}/clat.grib2, clon.grib2
+        self._clat = clat             # preloaded (from_files) or filled lazily
+        self._clon = clon
+        self._tree: cKDTree | None = None
+        self._max_query_distance = 0.0
+
+    @classmethod
+    def from_files(cls, clat_path: Path, clon_path: Path) -> "UnstructuredGrid":
+        clat, clat_uuid = _read_grid_values(clat_path)
+        clon, clon_uuid = _read_grid_values(clon_path)
+        if clat_uuid != clon_uuid:
+            raise ValueError(
+                f"uuidOfHGrid mismatch between {clat_path.name} ({clat_uuid}) "
+                f"and {clon_path.name} ({clon_uuid})",
+            )
+        return cls(clat_uuid, clat=clat, clon=clon)
+
+    def _ensure_tree(self) -> None:
+        """Build (once) the KDTree and out-of-domain threshold, loading the
+        clat/clon meshes from ``grid_dir`` if they weren't preloaded."""
+        if self._tree is not None:
+            return
+        if self._clat is None or self._clon is None:
+            clat, clat_uuid = _read_grid_values(self._grid_dir / "clat.grib2")
+            clon, clon_uuid = _read_grid_values(self._grid_dir / "clon.grib2")
+            if clat_uuid != clon_uuid:
+                raise ValueError(
+                    f"uuidOfHGrid mismatch in {self._grid_dir} "
+                    f"({clat_uuid} vs {clon_uuid})",
+                )
+            self._clat, self._clon = clat, clon
+        if self._clat.shape != self._clon.shape:
+            raise ValueError(
+                f"clat/clon shape mismatch: {self._clat.shape} vs {self._clon.shape}",
+            )
+        points = _to_unit_sphere(self._clat, self._clon)
+        tree = cKDTree(points)
+        # Out-of-domain threshold: 1.5× max nearest-neighbour distance over a
+        # sample of cells. Any in-mesh query is at most NN/2 from its cell
+        # centre, so 1.5× NN_max is comfortably above all in-mesh distances
+        # while still rejecting off-mesh points (which observed ≥ 80× higher).
+        # Sphere-chord distance — same metric cKDTree.query returns.
+        rng = np.random.default_rng(0)
+        sample = rng.choice(len(points), min(2000, len(points)), replace=False)
+        sample_dists, _ = tree.query(points[sample], k=2)
+        self._max_query_distance = float(sample_dists[:, 1].max() * 1.5)
+        self._tree = tree
+
+    def nearest(self, lat: float, lon: float) -> tuple[tuple[slice, ...], float, float]:
+        """Return (point_slices, actual_lat, actual_lon).
+
+        Raises OutOfDomainError if the kdtree's nearest cell is farther than
+        the mesh's max cell-to-cell spacing — i.e. the query lies outside
+        the mesh and we'd otherwise project onto a meaningless edge cell.
+        """
+        self._ensure_tree()
+        query = _to_unit_sphere(np.array([lat]), np.array([lon]))
+        dist, idx = self._tree.query(query)
+        if dist[0] > self._max_query_distance:
+            raise OutOfDomainError(
+                f"({lat}, {lon}) is outside mesh "
+                f"(distance {dist[0]:.4f} > {self._max_query_distance:.4f})"
+            )
+        i = int(idx[0])
+        return (slice(i, i + 1),), float(self._clat[i]), float(self._clon[i])
+
+
+# Every grid the app can serve, keyed by grid id, uniformly ``Grid``-typed.
+# Three kinds live side by side: lat/lon (LatLonGrid), LAEA (LAEAGrid), and
+# unstructured meshes (UnstructuredGrid, keyed by uuidOfHGrid). The meshes are
+# lazy, so listing them here costs nothing until their KDTree is first needed.
+GRID_REGISTRY: dict[str, Grid] = {
+    "ecmwf_0.25_180":         LatLonGrid(ni=1440, nj=721, lat0=90.0, lon0=180.0, dlat=0.25, dlon=0.25),
+    "ecmwf_0.25_0":           LatLonGrid(ni=1440, nj=721, lat0=90.0, lon0=0.0,   dlat=0.25, dlon=0.25),
+    # CMC GDPS 0.15° global lat-lon. South-first scan (lat0=-90, dlat
+    # negative). lon0=180 (anti-meridian), so the grid wraps the date
+    # line -- nearest() handles wrap via mod-360.
+    "cmc_gem_0.15":           LatLonGrid(ni=2400, nj=1201, lat0=-90.0, lon0=180.0, dlat=-0.15, dlon=0.15),
+    # CMC GEPS 0.5° global lat-lon ensemble grid. South-first scan;
+    # lon0=0 (prime meridian). Per-message _identify_grid in the
+    # ingester routes each ensemble GRIB to this entry; the model
+    # default points at the 0.15° GDPS grid for both deterministic and
+    # ensemble queries since both are global and the initial bounds
+    # check passes either way.
+    "cmc_geps_0.5":           LatLonGrid(ni=720, nj=361, lat0=-90.0, lon0=0.0, dlat=-0.5, dlon=0.5),
+    # Met Office UM global deterministic, 10 km. Equirectangular,
+    # cell-centred (lat0/lon0 are the south-west cell centres, not edges),
+    # lon in -180..180. South-first scan → negative dlat.
+    "metoffice_global_10km":  LatLonGrid(ni=2560, nj=1920, lat0=-89.953125, lon0=-179.9296875, dlat=-0.09375, dlon=0.140625),
+    # Met Office MOGREPS-G ensemble, 20 km. Same equirectangular
+    # cell-centred layout as the 10 km grid, half the resolution.
+    "metoffice_global_20km":  LatLonGrid(ni=1280, nj=960, lat0=-89.90625, lon0=-179.859375, dlat=-0.1875, dlon=0.28125),
+    # Met Office UK models (UKV deterministic + MOGREPS-UK ensemble) share
+    # one Lambert Azimuthal Equal Area grid: 2 km cells over the UK,
+    # projection origin 54.9°N 2.5°W on the GRS80 ellipsoid. x/y are cell
+    # centres.
+    "metoffice_uk_2km":       LAEAGrid(ni=1042, nj=970, x0=-1158000.0, y0=-1036000.0, dx=2000.0, dy=2000.0, lat0=54.9, lon0=-2.5, semi_major=6378137.0, semi_minor=6356752.314140356),
+    # DWD ICON unstructured meshes, keyed by uuidOfHGrid. Lazy: the clat/clon
+    # KDTree loads from grids/{dir}/ on first query, not at import.
+    "c6b12daa91ad64045b26c1b6452a2a20": UnstructuredGrid("c6b12daa91ad64045b26c1b6452a2a20", _GRIDS_DIR / "icon-d2"),
+    "a27b8de618c411e4820ab5b098c6a5c0": UnstructuredGrid("a27b8de618c411e4820ab5b098c6a5c0", _GRIDS_DIR / "icon"),
+    "ae487d14fe2e11e4af85e50a2a56a360": UnstructuredGrid("ae487d14fe2e11e4af85e50a2a56a360", _GRIDS_DIR / "icon-eps"),
+}
+
+# Initial grid for nearest() lookup before any OM file is opened — the
+# stream needs to know which grid each model uses to bounds-check the query
+# point ahead of data arrival.
+_MODEL_DEFAULT_GRID: dict[str, str] = {
+    "ifs":          "ecmwf_0.25_180",
+    "aifs":         "ecmwf_0.25_180",
+    "icon-d2":      "c6b12daa91ad64045b26c1b6452a2a20",
+    "icon-d2-ruc":  "c6b12daa91ad64045b26c1b6452a2a20",
+    "icon":         "a27b8de618c411e4820ab5b098c6a5c0",
+    "icon-eps":     "ae487d14fe2e11e4af85e50a2a56a360",
+    "gem":          "cmc_gem_0.15",
+    # UM-det (10 km) + MOGREPS-G (20 km) share the model; both grids are
+    # global so the 10 km default passes the bounds-check for either, and
+    # each OM's own grid id is read at serve time (the gem pattern).
+    "ukmo-global":  "metoffice_global_10km",
+    # UKV + MOGREPS-UK share the one LAEA grid; regional, so an out-of-UK
+    # query is rejected by nearest() and the reader skips the model.
+    "ukmo-uk":      "metoffice_uk_2km",
+}
 
 
 # -- Data classes --
@@ -350,22 +491,15 @@ def _om_grid_and_data(reader: OmFileReader, param: str) -> tuple[str, OmFileRead
 class Reader:
     def __init__(self, store: Store):
         self._store = store
-        # Unified grid cache: grid_id → grid object (.nearest method).
-        # Regular grids are pre-populated; unstructured grids loaded lazily.
-        self._grids: dict[str, RegularGrid | UnstructuredGrid] = dict(GRID_REGISTRY)
 
-    def _resolve_grid(self, grid_id: str) -> RegularGrid | UnstructuredGrid:
-        """Look up or lazily load a grid by ID."""
-        if grid_id not in self._grids:
-            if grid_id not in _UNSTRUCTURED_GRIDS:
-                raise ValueError(f"Unknown grid: {grid_id}")
-            model_dir = _UNSTRUCTURED_GRIDS[grid_id]
-            grid_dir = _GRIDS_DIR / model_dir
-            self._grids[grid_id] = UnstructuredGrid.from_files(
-                grid_dir / "clat.grib2",
-                grid_dir / "clon.grib2",
-            )
-        return self._grids[grid_id]
+    def _resolve_grid(self, grid_id: str) -> Grid:
+        """Look up a grid by ID. Every grid lives in GRID_REGISTRY as a
+        process-singleton; unstructured meshes build their KDTree lazily on
+        first ``nearest``, so the lookup itself is always cheap."""
+        try:
+            return GRID_REGISTRY[grid_id]
+        except KeyError:
+            raise ValueError(f"Unknown grid: {grid_id}")
 
     async def read(
         self, param: str, lat: float, lon: float, runs: list[Run] | None = None,

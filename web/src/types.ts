@@ -67,7 +67,8 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
   { label: 'GEM', apiModels: ['gem'] },
-  { label: 'UKMO', apiModels: ['ukmo-global'] },
+  { label: 'UKMO-G', apiModels: ['ukmo-global'] },
+  { label: 'UKMO-UK', apiModels: ['ukmo-uk'] },
 ]
 
 export type PrecipMode = 'rate' | 'accumulated'
@@ -86,7 +87,8 @@ export const MODEL_COLORS: Record<string, string> = {
   'ICON-D2': '#059669',
   'ICON-D2-RUC': '#7c3aed',
   GEM: '#b91c1c',           // deep red — maple-leaf nod
-  UKMO: '#c026d3',          // fuchsia — the open gap between RUC violet and the reds
+  'UKMO-G': '#c026d3',      // fuchsia — the open gap between RUC violet and the reds
+  'UKMO-UK': '#db2777',     // rose — a Met Office sibling to UKMO-G fuchsia, one step warmer
 }
 
 export const PARAMS: ParamConfig[] = [
