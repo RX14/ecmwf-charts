@@ -390,6 +390,43 @@ def _cossza(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
     return produced
 
 
+def _mean_cos_zenith(begin: str, end: str, lat: float, lon: float) -> float:
+    """Mean cosine of the solar zenith over [begin, end] (naive-UTC ISO), the
+    interval a deaccumulated step-mean flux covers. pvlib has no integrated form,
+    so sub-sample every 10 minutes and mean the clipped cosines -- the discrete
+    analogue of ERA5-HEAT's time-integral. A zero-length interval collapses to
+    the instantaneous value; a fully-dark interval is 0."""
+    grid = pd.date_range(begin, end, freq="10min", tz="UTC")
+    zenith = pvlib.solarposition.get_solarposition(grid, lat, lon)["zenith"].to_numpy()
+    return float(np.clip(np.cos(np.radians(zenith)), 0.0, None).mean())
+
+
+def _cossza_interval_mean(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
+    """Cosine solar zenith as the mean over each step [prev, vt], for models
+    whose radiation is a step-mean (deaccumulated from an accumulation). A series
+    recipe mirroring the deaccumulator: it reads the previous vt off the grid so
+    it spans the identical interval as the flux -- keeping dsrp = fdir/cossza
+    consistent and taming the sunset over-amplification instantaneous cossza
+    caused. Skips the first vt (no predecessor, and no step-mean flux to pair
+    with there anyway) and borrows a sibling's member width like the
+    instantaneous variant. Gated on ssrd_acc, so it runs only where the flux it
+    pairs with is itself a step-mean."""
+    out = slice["cossza"]
+    produced: dict[str, list[float | None]] = {}
+    prev: str | None = None
+    for vt in out:
+        if prev is not None and out[vt] is None:
+            sibling = next(
+                (slice[p][vt] for p in slice
+                 if p != "cossza" and slice[p][vt] is not None),
+                None,
+            )
+            if sibling is not None:
+                produced[vt] = [_mean_cos_zenith(prev, vt, ctx.lat, ctx.lon)] * len(sibling)
+        prev = vt
+    return produced
+
+
 def pointwise(output: str, deps: list[str], fn) -> Recipe:
     """Build a Recipe from a single-point physics fn (``{dep: [members]} ->
     [members]``). The wrapper reads the whole slice and applies ``fn`` at every
@@ -443,10 +480,17 @@ RECIPES: dict[str, list[Recipe]] = {
     "heatx": [pointwise_async("heatx", ["2t", "2r"], _heat_index_lu)],
     # Shaded UTCI (tr = air temperature) from temperature, humidity, wind.
     "utci_shade": [pointwise("utci_shade", ["2t", "2r", "10si"], _utci("2t"))],
-    # Solar geometry. deps=[]: cossza needs no forecast data, only the request
-    # point (ctx) and each vt, so it is servable everywhere and fires the moment
-    # any sibling lands at a vt (which is also where it borrows its member width).
-    "cossza": [Recipe(deps=[], compute=_cossza)],
+    # Solar geometry. Two variants for the two radiation temporalities: models
+    # whose radiation is a step-mean (deaccumulated -- gated on ssrd_acc) pair it
+    # with the interval-mean cosine over the same step, so dsrp = fdir/cossza
+    # stays consistent through sunset; everyone else (MOGREPS, instantaneous
+    # flux) uses the instantaneous cosine. Ordered so the interval-mean wins
+    # where both are servable. Both are deps-free of forecast data (the gate dep
+    # aside) and size to a sibling's member width.
+    "cossza": [
+        Recipe(deps=["ssrd_acc"], compute=_cossza_interval_mean),
+        Recipe(deps=[], compute=_cossza),
+    ],
     # Surface radiation fluxes (W/m²). Native (instantaneous) for MOGREPS; for
     # ECMWF, deaccumulated from the since-init accumulated energy (*_acc, J/m²)
     # over each step by the shared builder, per_second (J/m² -> W/m²).

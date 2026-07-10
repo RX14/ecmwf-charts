@@ -1269,6 +1269,90 @@ class TestCossza:
         assert len(out[self.VT]) == 2   # sized off skt, not mrt/cossza
 
 
+class TestCosszaIntervalMean:
+    """For step-mean-flux models (IFS/AIFS) cossza must be the mean over the
+    step [prev, vt] -- the same interval the deaccumulator reads for the flux --
+    so ``dsrp = fdir/cossza`` doesn't over-amplify near sunset (where the
+    instantaneous endpoint cosine collapses while the interval still had sun).
+    ``_cossza_interval_mean`` is a series recipe like the deaccumulator: reads
+    the previous vt, skips the first (no predecessor), sizes to a sibling's
+    member width. Gated on ssrd_acc so MOGREPS keeps the instantaneous cosine."""
+
+    LAT, LON = 52.5, 13.4                                    # Berlin
+    V0, V3 = "2026-07-08T15:00:00", "2026-07-08T18:00:00"    # a step running toward sunset
+
+    def test_mean_exceeds_instantaneous_near_sunset(self):
+        # The crux: over [15,18] the sun averaged higher than at the 18:00
+        # endpoint, so the step-mean cosine sits well above the value the old
+        # code divided by -- that gap is the sunset over-amplification.
+        from ecmwf_charts.derivation import _mean_cos_zenith, _solar_cos_zenith
+        mean = _mean_cos_zenith(self.V0, self.V3, self.LAT, self.LON)
+        assert mean > _solar_cos_zenith(self.V3, self.LAT, self.LON) + 0.1
+        assert 0.0 <= mean <= 1.0
+
+    def test_degenerate_interval_equals_instantaneous(self):
+        from ecmwf_charts.derivation import _mean_cos_zenith, _solar_cos_zenith
+        assert _mean_cos_zenith(self.V3, self.V3, self.LAT, self.LON) == pytest.approx(
+            _solar_cos_zenith(self.V3, self.LAT, self.LON), abs=1e-6)
+
+    def test_night_interval_is_zero(self):
+        from ecmwf_charts.derivation import _mean_cos_zenith
+        assert _mean_cos_zenith("2026-07-08T00:00:00", "2026-07-08T02:00:00",
+                                self.LAT, self.LON) == 0.0
+
+    def _slice(self, cossza_by_vt, **siblings):
+        sl = {"cossza": dict(cossza_by_vt)}
+        sl.update(siblings)
+        return sl
+
+    def test_produces_step_mean_and_skips_first_vt(self):
+        from ecmwf_charts.derivation import _cossza_interval_mean, _mean_cos_zenith
+        sl = self._slice(
+            {self.V0: None, self.V3: None},
+            ssrd_acc={self.V0: [1.0, 2.0], self.V3: [3.0, 4.0]},   # 2-member sibling
+        )
+        out = _cossza_interval_mean(sl, PointContext(self.LAT, self.LON))
+        expected = _mean_cos_zenith(self.V0, self.V3, self.LAT, self.LON)
+        assert out == {self.V3: [pytest.approx(expected)] * 2}     # sized to members
+        assert self.V0 not in out                                  # first vt: no predecessor
+
+    def test_self_gates_on_filled_slot(self):
+        from ecmwf_charts.derivation import _cossza_interval_mean
+        sl = self._slice({self.V0: [0.5], self.V3: [0.5]},
+                         ssrd_acc={self.V0: [1.0], self.V3: [2.0]})
+        assert _cossza_interval_mean(sl, PointContext(self.LAT, self.LON)) == {}
+
+    def test_gated_on_accumulated_radiation_and_ordered_first(self):
+        # Interval-mean is servable only where radiation is accumulated
+        # (ssrd_acc), and ordered before the instantaneous fallback so it wins
+        # for IFS/AIFS; MOGREPS (no ssrd_acc) is left with instantaneous only.
+        from ecmwf_charts.derivation import RECIPES, resolve
+        assert RECIPES["cossza"][0].deps == ["ssrd_acc"]
+        assert RECIPES["cossza"][1].deps == []
+        _, ifs = resolve(["cossza"], {"ssrd_acc"}, {"ssrd_acc", "cossza"})
+        assert [v.deps for v in ifs["cossza"]] == [["ssrd_acc"], []]
+        _, mog = resolve(["cossza"], {"ssrd"}, {"ssrd", "cossza"})
+        assert [v.deps for v in mog["cossza"]] == [[]]
+
+    def test_interval_mean_wins_first_vt_falls_back_to_instant(self):
+        # Emulate the emit order (interval-mean variant, then instantaneous):
+        # the step-mean fills vt-with-predecessor, the instantaneous fills only
+        # the first vt (which has no flux to pair with anyway).
+        from ecmwf_charts.derivation import (_cossza, _cossza_interval_mean,
+                                             _mean_cos_zenith, _solar_cos_zenith)
+        ctx = PointContext(self.LAT, self.LON)
+        sl = self._slice({self.V0: None, self.V3: None},
+                         ssrd_acc={self.V0: [1.0], self.V3: [2.0]})
+        for vt, vals in _cossza_interval_mean(sl, ctx).items():
+            sl["cossza"][vt] = vals
+        for vt, vals in _cossza(sl, ctx).items():
+            sl["cossza"][vt] = vals
+        assert sl["cossza"][self.V3][0] == pytest.approx(
+            _mean_cos_zenith(self.V0, self.V3, self.LAT, self.LON))
+        assert sl["cossza"][self.V0][0] == pytest.approx(
+            _solar_cos_zenith(self.V0, self.LAT, self.LON))
+
+
 class TestMrt:
     """Mean radiant temperature (°C) from surface radiation, net longwave (str),
     and cossza, via thermofeel's Di Napoli (2020) MRT. Net LW arrives ready as a
