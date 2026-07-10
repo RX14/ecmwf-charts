@@ -308,7 +308,12 @@ MOGREPS_UK = ProductConfig(
     model="ukmo-uk",
     steps=_MOGREPS_UK_STEPS,
     run_hours=list(range(24)),
-    earliest_release_minutes=226,        # measured first-file floor; a long tail lands later
+    # First file lands ~226m in, but the 126h run keeps publishing for ~60m
+    # (last step ~287m). The deadline is init+60+release, so 230 puts it at
+    # init+290 -- ~3m past the last step, enough for the 30s chase retry to
+    # catch it. Below this the run is cut off before its final steps. ~91% of
+    # runs finish; the rest publish their tail out to ~316m and lose it.
+    earliest_release_minutes=230,
     initial_detect_interval_seconds=60,
     detect_interval_seconds=300,
     chase_file_timeout_seconds=1020,
