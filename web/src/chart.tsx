@@ -750,8 +750,6 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
   }
   if (pairs.length === 0) return
 
-  const pfCount = Math.max(1, pairs.filter(p => p.temp.member_type === 'pf' || p.temp.member_type === 'ef').length)
-
   // Get grid bounds from ECharts
   const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
   if (!coordSys) return
@@ -786,9 +784,27 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
   if (nX <= 0 || nY <= 0) return
   const buf = new Float32Array(nX * nY)
 
-  for (const { temp, dew, weight } of pairs) {
-    const contribution = weight / pfCount
+  // Per-column weight of the members *present* at that column. A member is
+  // present at column x only when x lies within its own time span, i.e. it has
+  // data at the timesteps bracketing x so its value there can be interpolated;
+  // a member whose (time-lagged) cycle has already ended by x is not counted.
+  // Normalising each column by this local total — rather than by a single
+  // global member count — keeps the fill density consistent as the member
+  // count falls off toward the long-lead tail, where the older cycles drop out
+  // at staggered horizons.
+  const colWeight = new Float32Array(nX)
+  for (const { temp, weight } of pairs) {
+    const n = temp.times.length
+    if (n === 0) continue
+    const first = temp.times[0], last = temp.times[n - 1]
+    for (let xi = 0; xi < nX; xi++) {
+      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
+      if (dataTime < first || dataTime > last) continue
+      colWeight[xi] += weight
+    }
+  }
 
+  for (const { temp, dew, weight } of pairs) {
     let si = 0
 
     for (let xi = 0; xi < nX; xi++) {
@@ -797,6 +813,10 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
       while (si < temp.times.length - 1 && temp.times[si + 1] < dataTime) si++
 
       if (dataTime < temp.times[0] || dataTime > temp.times[temp.times.length - 1]) continue
+
+      const cw = colWeight[xi]
+      if (cw === 0) continue
+      const contribution = weight / cw
 
       let tempVal: number, dewVal: number
       if (si >= temp.times.length - 1) {
@@ -818,8 +838,6 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
         buf[yi * nX + xi] += contribution
       }
     }
-    // Reset step index for next member
-    si = 0
   }
 
   // Render directly at canvas resolution — no scaling, no smoothing
@@ -1017,10 +1035,25 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
   const buf = new Float32Array(nX * nY)    // ensemble
   const fcBuf = new Float32Array(nX * nY)  // FC/CF
 
+  // Per-column count of ensemble members present at that column (their span
+  // brackets it), so each column's fill is normalized by its own members
+  // rather than the global count — keeps the precip fill density consistent as
+  // the time-lagged cycles drop out at staggered horizons toward the tail.
+  const colPf = new Float32Array(nX)
+  for (const trace of pfTraces) {
+    const n = trace.times.length
+    if (n === 0) continue
+    const first = trace.times[0], last = trace.times[n - 1]
+    for (let xi = 0; xi < nX; xi++) {
+      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
+      if (dataTime < first || dataTime > last) continue
+      colPf[xi] += 1
+    }
+  }
+
   for (const trace of allTraces) {
     const isFC = trace.member_type === 'fc' || trace.member_type === 'cf'
     const target = isFC ? fcBuf : buf
-    const contribution = isFC ? 1.0 / Math.max(pfCount, 1) : 1.0 / pfCount
 
     const vals = mode === 'rate' ? precipRate(trace.values, trace.times) : trace.values
     let si = 0
@@ -1030,6 +1063,10 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
 
       while (si < trace.times.length - 1 && trace.times[si + 1] < dataTime) si++
       if (dataTime < trace.times[0] || dataTime > trace.times[trace.times.length - 1]) continue
+
+      // Normalize by the members present in this column (fc/cf count as one
+      // member-equivalent relative to the ensemble; guard the pf-less column).
+      const contribution = 1.0 / Math.max(colPf[xi], 1)
 
       let val: number
       if (mode === 'accumulated' && si < trace.times.length - 1 && trace.times[si] < dataTime) {

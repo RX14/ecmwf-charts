@@ -15,7 +15,7 @@ import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData } 
 import type { WindUnit, PrecipMode, ParamConfig } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
 
-const API = location.hostname === 'localhost' ? 'http://lancis.iscute.moe:8000/api' : '/api'
+const API = location.hostname === 'localhost' ? 'https://wx.stephanie.is/api' : '/api'
 const DEFAULT_LAT = 52.515
 const DEFAULT_LON = 13.564
 
