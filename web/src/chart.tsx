@@ -240,6 +240,12 @@ function localMidnights(xMin: number, xMax: number, tz: string): number[] {
   return out
 }
 
+// Epoch ms of the local midnight starting the day that contains t.
+function dayStart(t: number, tz: string): number {
+  const off = tzOffsetMs(t, tz)
+  return Math.floor((t + off) / 86400000) * 86400000 - off
+}
+
 function percentiles(values: number[], ps: number[]): number[] {
   const sorted = [...values].sort((a, b) => a - b)
   return ps.map(p => {
@@ -614,6 +620,134 @@ function renderDensity(canvas: HTMLCanvasElement, chart: ECharts, data: ParamDat
   ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
   const t2 = performance.now()
   console.log(`KDE: compute=${(t1-t0).toFixed(0)}ms render=${(t2-t1).toFixed(0)}ms total=${(t2-t0).toFixed(0)}ms (${nTimes} steps → ${nXPixels}x${nYBins} pixels)`)
+}
+
+// Per pin-local day, the ensemble spread of each member's daily maximum (red)
+// and daily minimum (blue), each KDE'd and filling that day's full x-band.
+function renderDailyExtremes(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData, tz: string) {
+  const t0 = performance.now()
+  const pfTraces = data.traces.filter(t => t.member_type === 'pf' || t.member_type === 'ef')
+  if (pfTraces.length < 2) return
+
+  // Reduce each member to its min and max within each local day, then collect
+  // those across members into per-day distributions.
+  const dayMax = new Map<number, number[]>()
+  const dayMin = new Map<number, number[]>()
+  let xMinData = Infinity, xMaxData = -Infinity
+  for (const tr of pfTraces) {
+    const perDay = new Map<number, { mn: number; mx: number }>()
+    for (let i = 0; i < tr.times.length; i++) {
+      const ms = tr.times[i], v = tr.values[i]
+      if (ms < xMinData) xMinData = ms
+      if (ms > xMaxData) xMaxData = ms
+      const day = dayStart(ms, tz)
+      const cur = perDay.get(day)
+      if (!cur) perDay.set(day, { mn: v, mx: v })
+      else { if (v < cur.mn) cur.mn = v; if (v > cur.mx) cur.mx = v }
+    }
+    for (const [day, { mn, mx }] of perDay) {
+      if (!dayMax.has(day)) { dayMax.set(day, []); dayMin.set(day, []) }
+      dayMax.get(day)!.push(mx)
+      dayMin.get(day)!.push(mn)
+    }
+  }
+  const days = [...dayMax.keys()].sort((a, b) => a - b)
+  if (!days.length) return
+
+  const coordSys = (chart as unknown as { getModel(): { getComponent(t: string, i: number): { coordinateSystem: { getRect(): { x: number; y: number; width: number; height: number } } } } }).getModel().getComponent('grid', 0)?.coordinateSystem
+  if (!coordSys) return
+  const rect = coordSys.getRect()
+  const gridX = Math.round(rect.x), gridY = Math.round(rect.y)
+  const gridW = Math.round(rect.width), gridH = Math.round(rect.height)
+  if (gridW <= 0 || gridH <= 0) return
+
+  const [, yMax] = chart.convertFromPixel('grid', [gridX, gridY])
+  const [, yMin] = chart.convertFromPixel('grid', [gridX + gridW, gridY + gridH])
+
+  const dataLeft = Math.round(chart.convertToPixel('grid', [xMinData, 0])[0])
+  const dataRight = Math.round(chart.convertToPixel('grid', [xMaxData, 0])[0])
+  const dataW = dataRight - dataLeft
+  if (dataW <= 0) return
+
+  canvas.width = canvas.offsetWidth
+  canvas.height = canvas.offsetHeight
+  const ctx = canvas.getContext('2d')!
+  ctx.clearRect(0, 0, canvas.width, canvas.height)
+
+  const nYBins = 300
+  const yScale = nYBins / (yMax - yMin)
+
+  // Silverman-bandwidth gaussian KDE of one distribution into a y-column.
+  const kdeColumn = (vals: number[]): Float32Array => {
+    const col = new Float32Array(nYBins)
+    const n = vals.length
+    if (n < 2) return col
+    const sorted = [...vals].sort((a, b) => a - b)
+    const mean = sorted.reduce((a, b) => a + b, 0) / n
+    const sigma = Math.sqrt(sorted.reduce((a, v) => a + (v - mean) ** 2, 0) / n)
+    const iqr = sorted[Math.floor(0.75 * (n - 1))] - sorted[Math.floor(0.25 * (n - 1))]
+    const h = Math.max(0.9 * Math.min(sigma, iqr / 1.34) * Math.pow(n, -0.2), 0.1)
+    const invH = 1 / h
+    const reach = 4 * h * yScale
+    for (const v of vals) {
+      const center = (yMax - v) * yScale
+      const lo = Math.max(Math.floor(center - reach), 0)
+      const hi = Math.min(Math.ceil(center + reach), nYBins - 1)
+      for (let py = lo; py <= hi; py++) {
+        const y = yMax - (py / nYBins) * (yMax - yMin)
+        const z = (y - v) * invH
+        col[py] += EXP_LUT[Math.round(Math.abs(z) * EXP_RES)] ?? 0
+      }
+    }
+    // Normalise each distribution to its own peak so every day reads at full
+    // intensity regardless of how tight or broad its spread is.
+    let peak = 0
+    for (let py = 0; py < nYBins; py++) if (col[py] > peak) peak = col[py]
+    if (peak > 0) for (let py = 0; py < nYBins; py++) col[py] /= peak
+    return col
+  }
+
+  const maxCols = new Map<number, Float32Array>()
+  const minCols = new Map<number, Float32Array>()
+  for (const day of days) {
+    maxCols.set(day, kdeColumn(dayMax.get(day)!))
+    minCols.set(day, kdeColumn(dayMin.get(day)!))
+  }
+
+  const small = ctx.createImageData(dataW, nYBins)
+  const buf = small.data
+  const PEAK_ALPHA = 0.5
+
+  // Pure red = max distribution, pure blue = min distribution: orthogonal
+  // channels combined by an order-independent premultiplied union, so neither
+  // masks the other and overlap reads as magenta.
+  for (const day of days) {
+    const loT = Math.max(day, xMinData)
+    const hiT = Math.min(day + 86400000, xMaxData)
+    if (hiT <= loT) continue
+    const loPx = Math.max(Math.round(chart.convertToPixel('grid', [loT, 0])[0]) - dataLeft, 0)
+    const hiPx = Math.min(Math.round(chart.convertToPixel('grid', [hiT, 0])[0]) - dataLeft, dataW)
+    const mc = maxCols.get(day)!, nc = minCols.get(day)!
+    for (let px = loPx; px < hiPx; px++) {
+      for (let py = 0; py < nYBins; py++) {
+        const am = mc[py] * PEAK_ALPHA
+        const an = nc[py] * PEAK_ALPHA
+        const a = am + an - am * an
+        if (a <= 0) continue
+        const idx = (py * dataW + px) * 4
+        buf[idx] = 255 * am / a
+        buf[idx + 2] = 255 * an / a
+        buf[idx + 3] = 255 * a
+      }
+    }
+  }
+
+  const offscreen = new OffscreenCanvas(dataW, nYBins)
+  offscreen.getContext('2d')!.putImageData(small, 0, 0)
+  ctx.imageSmoothingEnabled = true
+  ctx.imageSmoothingQuality = 'high'
+  ctx.drawImage(offscreen, dataLeft, gridY, dataW, gridH)
+  console.log(`Daily min/max: ${(performance.now() - t0).toFixed(0)}ms (${days.length} days)`)
 }
 
 function renderContour(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData) {
@@ -1264,7 +1398,7 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Rec
 
 export function Chart({ data, allData, config, shading, windUnit, precipMode, compareData, compareAllData }: {
   data: ParamData; allData: Record<string, ParamData>; config: ParamConfig
-  shading: 'off' | 'contour' | 'kde' | 'adaptive'; windUnit: WindUnit; precipMode: PrecipMode
+  shading: 'off' | 'contour' | 'kde' | 'adaptive' | 'daily'; windUnit: WindUnit; precipMode: PrecipMode
   compareData: ParamData | null; compareAllData: Record<string, ParamData> | null
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -1501,6 +1635,8 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       renderContour(densityRef.current, chartRef.current, chartData)
     } else if (isPlume && densityRef.current && shading === 'adaptive') {
       renderAdaptiveContour(densityRef.current, chartRef.current, chartData)
+    } else if (isPlume && densityRef.current && shading === 'daily') {
+      renderDailyExtremes(densityRef.current, chartRef.current, chartData, pinTz)
     } else if (config.centerpiece.kind === 'filled-plume' && densityRef.current) {
       renderFilledPlume(densityRef.current, chartRef.current, allData, config.centerpiece.top, config.centerpiece.bot)
     } else if (isPrecip && densityRef.current) {

@@ -67,7 +67,7 @@ function analysisRunId(runs: RunInfo[], label: string): string | null {
 
 // --- State: pure user intent, no data ---
 
-type Shading = 'off' | 'contour' | 'kde' | 'adaptive'
+type Shading = 'off' | 'contour' | 'kde' | 'adaptive' | 'daily'
 
 interface State {
   runs: RunInfo[]
@@ -174,7 +174,7 @@ function readURL(): { model?: string; param?: string; initTime?: string; shading
     model: p.get('model') ?? undefined,
     param,
     initTime: p.get('init_time') ?? undefined,
-    shading: (s === 'off' || s === 'contour' || s === 'kde' || s === 'adaptive') ? s : undefined,
+    shading: (s === 'off' || s === 'contour' || s === 'kde' || s === 'adaptive' || s === 'daily') ? s : undefined,
     windUnit: p.get('wind_unit') ?? undefined,
     precipMode: (p.get('precip_mode') ?? undefined) as PrecipMode | undefined,
     variant,
@@ -666,6 +666,7 @@ function App() {
           <option value="kde">Gaussian KDE</option>
           <option value="contour">Contour (bins)</option>
           <option value="adaptive">Contour (adaptive KDE)</option>
+          <option value="daily">Daily min/max</option>
         </select>
       </footer>
     </div>
