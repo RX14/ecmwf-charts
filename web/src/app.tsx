@@ -118,8 +118,13 @@ function reducer(state: State, action: Action): State {
         : closestTime(times, state.initTime)
       return { ...state, model: action.model, initTime }
     }
-    case 'SELECT_INIT_TIME':
+    case 'SELECT_INIT_TIME': {
+      // Selecting the pinned run is a swap with it, not a collapse onto it.
+      if (state.prev && state.prev.model === state.model && state.prev.initTime === action.initTime) {
+        return { ...state, initTime: action.initTime, prev: { model: state.model, initTime: state.initTime } }
+      }
       return { ...state, initTime: action.initTime }
+    }
     case 'SELECT_PARAM':
       return { ...state, param: action.param, prev: null }
     case 'SELECT_LOCATION':
@@ -529,6 +534,35 @@ function App() {
   useEffect(() => {
     if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon)
   }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon])
+
+  // Keyboard: left/right step through the current model's runs (older/newer),
+  // space swaps with the pinned run.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight' && e.key !== ' ') return
+      const el = document.activeElement as HTMLElement | null
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return
+      if (document.querySelector('[aria-expanded="true"]')) return  // an open dropdown owns the keys
+      if (e.key === ' ') {
+        if (!state.prev) return
+        e.preventDefault()
+        dispatch({ type: 'TOGGLE_PREV' })
+        return
+      }
+      const times = initTimesForGroup(state.runs, state.model)  // newest first
+      const i = times.indexOf(state.initTime)
+      if (i === -1) return
+      const ni = e.key === 'ArrowRight' ? i - 1 : i + 1  // right = newer, left = older
+      if (ni < 0 || ni >= times.length) return
+      e.preventDefault()
+      // First step pins the current run as a baseline to scan against; further
+      // steps just move, keeping that baseline. Space then swaps the two.
+      if (!state.prev) dispatch({ type: 'PIN' })
+      dispatch({ type: 'SELECT_INIT_TIME', initTime: times[ni] })
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [state.runs, state.model, state.initTime, state.prev])
 
   // Derived values
   const currentKey = state.model && state.initTime ? cacheKey(state.model, state.initTime) : ''
