@@ -409,13 +409,17 @@ function App() {
       const data: Record<string, ParamData> = {}
       for (const [param, traces] of accum) {
         const traceList: Trace[] = [...traces.entries()].filter(([k]) => {
-          // Time-lagged pooling: keep the ensemble (pf/ef) from every cycle,
-          // but the deterministic/control line (fc/cf) only from the selected
-          // cycle — so lagged cycles add plume members without stacking N det
-          // lines. A single-cycle selection keeps everything (its only run is
-          // the selected one).
+          // Time-lagged pooling: keep the ensemble (pf/ef) from every cycle.
+          // The deterministic line (fc) is kept only from the selected cycle —
+          // one det line, not N stacked lagged ones. The control (cf) is kept
+          // from any cycle in the window: a sparse-control ensemble (MOGREPS-UK
+          // runs the control every 6 h, and the lag window is 6 cycles) carries
+          // exactly one control per window, up to 6 h old — the time-lagged
+          // control we want to draw. Gating cf to the selected cycle hid it on
+          // the ~5/6 cycles that aren't control cycles. For non-lagged models
+          // the window is the selected cycle alone, so cf is unchanged.
           const [run_id, member_type] = k.split(':')
-          if (member_type === 'fc' || member_type === 'cf') {
+          if (member_type === 'fc') {
             return runMeta.get(run_id)?.init_time === initTime
           }
           return true
