@@ -77,7 +77,7 @@ interface State {
   lat: number
   lon: number
   prev: { model: string; initTime: string } | null
-  shading: Shading
+  shading: Shading | null   // null = follow the per-view default; concrete = user's explicit pick
   windUnit: WindUnit
   precipMode: PrecipMode
   variant: Record<string, string>   // variant-picker key -> chosen param
@@ -183,12 +183,13 @@ function readURL(): { model?: string; param?: string; initTime?: string; shading
   }
 }
 
-function writeURL(model: string, param: string, initTime: string, shading: Shading, windUnit: WindUnit, precipMode: PrecipMode, variant: Record<string, string>, lat: number, lon: number) {
+function writeURL(model: string, param: string, initTime: string, shading: Shading | null, windUnit: WindUnit, precipMode: PrecipMode, variant: Record<string, string>, lat: number, lon: number) {
   const p = new URLSearchParams()
   if (model) p.set('model', model)
   if (param) p.set('param', param)
   if (initTime) p.set('init_time', initTime)
-  if (shading !== 'off') p.set('shading', shading)
+  // Only persist an explicit pick (incl. 'off'); null follows the per-view default.
+  if (shading !== null) p.set('shading', shading)
   if (windUnit !== 'km/h') p.set('wind_unit', windUnit)
   if (precipMode !== 'rate') p.set('precip_mode', precipMode)
   // Emit each variant selection under its declared key, only when non-default.
@@ -318,12 +319,23 @@ function LocationPicker({ lat, lon, onSelect }: {
   )
 }
 
+// Extended-range ensembles default their temperature plumes to daily min/max
+// shading: over a 15-day run the instantaneous plume is too sparse to read.
+const DAILY_SHADE_MODELS = new Set(['AIFS', 'IFS', 'GEM'])
+const TEMP_PLUME_TABS = new Set(['2t', 'feels-like'])
+
+// The default shading for a view when the user hasn't made an explicit choice.
+function defaultShading(model: string, param: string): Shading {
+  return TEMP_PLUME_TABS.has(param) && DAILY_SHADE_MODELS.has(model) ? 'daily' : 'off'
+}
+
 function App() {
   const url = readURL()
   const lastLocation = loadRecents()[0]
   const [state, dispatch] = useReducer(reducer, {
     runs: [], model: url.model ?? '', initTime: url.initTime ?? '', param: url.param ?? 'meteogram',
-    shading: url.shading ?? 'off', windUnit: (url.windUnit as WindUnit) ?? 'km/h',
+    shading: url.shading ?? null,
+    windUnit: (url.windUnit as WindUnit) ?? 'km/h',
     precipMode: (url.precipMode as PrecipMode) ?? 'rate',
     variant: url.variant,
     lat: url.lat ?? lastLocation?.lat ?? DEFAULT_LAT,
@@ -526,6 +538,8 @@ function App() {
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
   const paramConfig = resolveConfig(PARAMS.find(p => p.key === state.param)!, state.variant)
+  // null shading follows the per-view default; an explicit pick overrides it.
+  const shading = state.shading ?? defaultShading(state.model, state.param)
   const showToggle = state.prev &&
     (state.prev.model !== state.model || state.prev.initTime !== state.initTime)
 
@@ -607,7 +621,7 @@ function App() {
             data={primaryData}
             allData={allData}
             config={paramConfig}
-            shading={state.shading}
+            shading={shading}
             windUnit={state.windUnit}
             precipMode={state.precipMode}
             compareData={compareData}
@@ -620,7 +634,7 @@ function App() {
 
       <footer className="chart-footer">
         {(paramConfig.centerpiece.kind === 'filled-plume' || paramConfig.centerpiece.kind === 'precip' ||
-          (paramConfig.centerpiece.kind === 'plume' && state.shading !== 'off')) ? (
+          (paramConfig.centerpiece.kind === 'plume' && shading !== 'off')) ? (
           <DensityScale />
         ) : <span />}
         <div className="footer-center">
@@ -658,7 +672,7 @@ function App() {
         </div>
         <select
           className="label-select"
-          value={state.shading}
+          value={shading}
           disabled={paramConfig.centerpiece.kind === 'precip' || paramConfig.centerpiece.kind === 'filled-plume'}
           onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
         >
