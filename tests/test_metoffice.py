@@ -211,6 +211,37 @@ class TestUKRadiationAsymmetry:
         assert any("precipitation_accumulation-PT01H" in u for u in urls)
 
 
+class TestControlCycleMembership:
+    """MOGREPS-UK is time-lagged: only the 05/11/17/23 UTC cycles carry a
+    control member (realization 0 → cf); every other cycle is three perturbed
+    members (pf only). The source must expect cf only on the control cycles, so
+    the 20/24 non-control runs don't perpetually chase a cf file that never
+    publishes. UKV (fc) has no control cycle and is unaffected."""
+
+    def test_control_cycle_expects_cf_and_pf(self):
+        for hour in (5, 11, 17, 23):
+            assert MOGREPS_UK.source.member_types_for(datetime(2026, 7, 7, hour)) == ["cf", "pf"]
+
+    def test_non_control_cycle_expects_pf_only(self):
+        for hour in (0, 6, 12, 18):
+            assert MOGREPS_UK.source.member_types_for(datetime(2026, 7, 7, hour)) == ["pf"]
+
+    def test_fc_source_is_cycle_independent(self):
+        # UKV has no control_hours, so every cycle expects the same fc bucket.
+        assert UKV.source.member_types_for(datetime(2026, 7, 7, 5)) == ["fc"]
+        assert UKV.source.member_types_for(datetime(2026, 7, 7, 0)) == ["fc"]
+
+    def test_expected_outputs_include_cf_on_control_cycle(self):
+        f = MOGREPS_UK.source.files_for_run(datetime(2026, 7, 7, 5), [1])[0]
+        assert ("cf", "2t", 1) in f.expected_outputs
+        assert ("pf", "2t", 1) in f.expected_outputs
+
+    def test_expected_outputs_omit_cf_on_non_control_cycle(self):
+        f = MOGREPS_UK.source.files_for_run(datetime(2026, 7, 7, 0), [1])[0]
+        assert ("cf", "2t", 1) not in f.expected_outputs
+        assert ("pf", "2t", 1) in f.expected_outputs
+
+
 class TestUKCycleHorizons:
     """UKV runs three lengths of cycle (nowcast/short/medium); steps_for must
     dispatch on the run hour so a nowcast cycle forecasts a shorter horizon

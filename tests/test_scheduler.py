@@ -488,6 +488,22 @@ class TestExpectedForModel:
         assert "2026-05-30T12:00:00" not in vts
         assert mts == ["an"]
 
+    def test_mogreps_uk_control_cycle_expects_cf(self):
+        """ukmo-uk on a control cycle (05/11/17/23z) expects the control
+        member: cf from MOGREPS-UK plus fc from UKV and pf from the perturbed
+        members."""
+        init = datetime(2026, 7, 7, 5)
+        _, mts = expected_for_run(Run("ukmo-uk", init), since=init, until=None)
+        assert sorted(mts) == ["cf", "fc", "pf"]
+
+    def test_mogreps_uk_non_control_cycle_omits_cf(self):
+        """ukmo-uk on a non-control cycle has no control member, so cf is
+        dropped from the expected set — otherwise the run never reaches
+        sent==expected and polls forever. fc (UKV) and pf still expected."""
+        init = datetime(2026, 7, 7, 0)
+        _, mts = expected_for_run(Run("ukmo-uk", init), since=init, until=None)
+        assert sorted(mts) == ["fc", "pf"]
+
     def test_each_known_model_has_expected_product_count(self):
         """Structural invariant: shared model identifiers map to the expected
         number of products within their owning office."""

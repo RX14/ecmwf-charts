@@ -114,6 +114,7 @@ class MetOfficeSource:
     def __init__(
         self, office, bucket: str, run_prefix, member_type: str,
         params: list[str], no_step0_params: frozenset[str] = frozenset(),
+        control_hours: frozenset[int] = frozenset(),
     ):
         self._office = office
         self._bucket = bucket
@@ -124,6 +125,11 @@ class MetOfficeSource:
         # snapshot (fluxes + skin temp start at step 1), unlike MOGREPS-G which
         # carries them from step 0; enumerating them at step 0 would 404.
         self._no_step0_params = no_step0_params
+        # Init hours whose cycle carries a control member. MOGREPS-UK is
+        # time-lagged: only 05/11/17/23z carry realization 0 (→ cf); every
+        # other cycle is three perturbed members (pf only). Empty means every
+        # cycle has the full member set (fc streams, MOGREPS-G).
+        self._control_hours = control_hours
         self.http: httpx.Client | None = None  # set by Office.run; unused (S3)
 
     @property
@@ -135,6 +141,16 @@ class MetOfficeSource:
         for mt in self.member_types:
             out.extend(["cf", "pf"] if mt == "ef" else [mt])
         return out
+
+    def member_types_for(self, init_time: datetime) -> list[str]:
+        """The member types this cycle actually publishes. Same as
+        ``stored_member_types`` except a control-cycle stream drops cf on the
+        cycles that carry no control member -- so neither the download
+        expected-set nor the reader expect a cf file that never arrives."""
+        mts = self.stored_member_types
+        if self._control_hours and init_time.hour not in self._control_hours:
+            return [mt for mt in mts if mt != "cf"]
+        return mts
 
     def files_for_run(
         self, init_time: datetime, steps: list[int],
@@ -186,7 +202,7 @@ class MetOfficeSource:
             member_type=mt,
             dedup_key=url,
             expected_params=ep,
-            expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
+            expected_outputs=forecast_outputs(self.member_types_for(init_time), ep, step),
         )
 
     def download(self, file: RemoteFile, target: Path) -> None:
@@ -208,6 +224,20 @@ class _MetOfficeOffice(Office):
 
     name = "metoffice"
     ingester_workers = 8
+
+    def expected_for_run(self, run, since, until):
+        """As the default, but drop member types a time-lagged cycle doesn't
+        carry. MOGREPS-UK only has a control member on 05/11/17/23z; on the
+        other cycles the default set would expect a cf that never publishes, so
+        the run never reaches sent==expected and polls forever."""
+        valid_times, member_types = super().expected_for_run(run, since, until)
+        if run.init_time is not None:
+            allowed = {
+                mt for p in self.products if p.model == run.model
+                for mt in p.source.member_types_for(run.init_time)
+            }
+            member_types = [mt for mt in member_types if mt in allowed]
+        return valid_times, member_types
 
 
 MetOfficeOffice = _MetOfficeOffice()
@@ -253,6 +283,11 @@ _UKV_STEPS = {
 
 # MOGREPS-UK: every cycle hourly to 126 h.
 _MOGREPS_UK_STEPS = list(range(0, 127))
+
+# MOGREPS-UK cycles carrying a control member (realization 0 → cf), per the Met
+# Office user guide: 1 control + 2 perturbed at 05/11/17/23z, 3 perturbed
+# elsewhere. On the other 20 cycles cf is never published.
+_MOGREPS_UK_CONTROL_HOURS = frozenset({5, 11, 17, 23})
 
 
 UM_GLOBAL_DET = ProductConfig(
@@ -321,6 +356,7 @@ MOGREPS_UK = ProductConfig(
         office=MetOfficeOffice, bucket=_UK_ENS_BUCKET, run_prefix=_uk_ens_prefix,
         member_type="ef", params=_MOGREPS_UK_PARAMS,
         no_step0_params=frozenset(_METOFFICE_RADIATION),
+        control_hours=_MOGREPS_UK_CONTROL_HOURS,
     ),
 )
 
