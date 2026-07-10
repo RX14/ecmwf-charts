@@ -45,9 +45,15 @@ function initTimesForGroup(runs: RunInfo[], label: string): string[] {
 }
 
 function runIdsForSelection(runs: RunInfo[], label: string, initTime: string): string[] {
-  const models = new Set(groupForLabel(label).apiModels)
+  const group = groupForLabel(label)
+  const models = new Set(group.apiModels)
+  // Time-lagged ensembles pool the last `lagWindow` cycles up to and including
+  // the selected one; every other model is just the one selected cycle.
+  const window = new Set(
+    initTimesForGroup(runs, label).filter(t => t <= initTime).slice(0, group.lagWindow ?? 1),
+  )
   return runs
-    .filter(r => models.has(r.model) && r.init_time === initTime)
+    .filter(r => models.has(r.model) && r.init_time !== null && window.has(r.init_time))
     .map(r => r.run_id)
 }
 
@@ -377,9 +383,13 @@ function App() {
 
     const streamUrl = new URL(`${API}/stream`, location.origin)
     for (const rid of rids) streamUrl.searchParams.append('run', rid)
+    // Clip every run to valid times >= the selected cycle. For a single-cycle
+    // selection this is a no-op (the run starts there anyway); for a
+    // time-lagged window it drops the older cycles' pre-T portion so the plume
+    // pools all cycles from the selected time forward.
+    streamUrl.searchParams.set('since', initTime)
     if (analysisRid) {
       streamUrl.searchParams.append('run', analysisRid)
-      streamUrl.searchParams.set('since', initTime)
     }
     for (const p of params) streamUrl.searchParams.append('param', p)
     streamUrl.searchParams.set('lat', String(state.lat))
@@ -398,7 +408,18 @@ function App() {
     function flush(done: boolean) {
       const data: Record<string, ParamData> = {}
       for (const [param, traces] of accum) {
-        const traceList: Trace[] = [...traces.entries()].map(([k, tv]) => {
+        const traceList: Trace[] = [...traces.entries()].filter(([k]) => {
+          // Time-lagged pooling: keep the ensemble (pf/ef) from every cycle,
+          // but the deterministic/control line (fc/cf) only from the selected
+          // cycle — so lagged cycles add plume members without stacking N det
+          // lines. A single-cycle selection keeps everything (its only run is
+          // the selected one).
+          const [run_id, member_type] = k.split(':')
+          if (member_type === 'fc' || member_type === 'cf') {
+            return runMeta.get(run_id)?.init_time === initTime
+          }
+          return true
+        }).map(([k, tv]) => {
           const [run_id, member_type, member] = k.split(':')
           const meta = runMeta.get(run_id)
           if (!meta) console.warn(`Stream step for unknown run_id: ${run_id}`)

@@ -58,6 +58,10 @@ export interface ParamConfig {
 export interface ModelGroup {
   label: string
   apiModels: string[]
+  // Consecutive cycles to pool into one plume for a time-lagged ensemble
+  // (MOGREPS-UK runs 3 members hourly, lagged over 6 h → 18 members).
+  // Omitted/1 means a selection is just the one chosen cycle.
+  lagWindow?: number
 }
 
 export const MODELS: ModelGroup[] = [
@@ -68,7 +72,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
   { label: 'GEM', apiModels: ['gem'] },
   { label: 'UKMO-G', apiModels: ['ukmo-global'] },
-  { label: 'UKMO-UK', apiModels: ['ukmo-uk'] },
+  { label: 'UKMO-UK', apiModels: ['ukmo-uk'], lagWindow: 6 },
 ]
 
 export type PrecipMode = 'rate' | 'accumulated'
