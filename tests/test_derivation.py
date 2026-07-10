@@ -347,6 +347,16 @@ class TestServableParams:
         assert {"ssrd_acc", "ssr_acc", "strd_acc", "str_acc"}.issubset(ps)
         assert {"cossza", "mrt", "utci"}.issubset(ps)
 
+    def test_aifs_serves_full_utci_via_albedo_and_skin_reconstruction(self):
+        # AIFS publishes accumulated ssrd/strd + skin temp, but no net shortwave,
+        # no net longwave, no direct beam. The chain fills every gap: deaccumulate
+        # ssrd/strd, reconstruct net LW (str) from the skin, decompose fdir (Erbs),
+        # and get net SW from the albedo climatology (ssr) -> mrt -> full utci.
+        ps = servable_params("aifs", "cf")
+        assert {"ssrd_acc", "strd_acc", "skt"}.issubset(ps)             # natives
+        assert {"ssrd", "strd", "str", "fdir", "albedo", "ssr"}.issubset(ps)
+        assert {"cossza", "mrt", "utci"}.issubset(ps)
+
 
 # -- derived_stream wrapper --
 
@@ -659,6 +669,45 @@ class TestDerivedStreamEmission:
         assert [(p.param, p.valid_time) for p in points] == [("utci", v1)]
         assert points[0].values[0] is not None
         assert points[0].values[0] > 28.0   # solar load lifts it above the air temp
+
+    @pytest.mark.asyncio
+    async def test_emits_full_utci_for_aifs_via_albedo_and_skin(self):
+        """End-to-end for AIFS, the hardest path: it publishes accumulated
+        ssrd/strd + skin temp but NO net shortwave, net longwave, or direct beam.
+        The wrapper deaccumulates the fluxes, reconstructs net LW (str) from the
+        skin, decomposes fdir (Erbs), and gets net SW from the albedo climatology
+        (ssr = ssrd*(1-albedo)) -- then mrt and full utci. Sunny point => above
+        air temp. Only the accumulated + skin + temp/wind natives are fetched."""
+        run = Run(model="aifs", init_time=datetime(2026, 7, 8, 6))
+        v0, v1 = "2026-07-08T09:00:00", "2026-07-08T12:00:00"     # 3 h, high sun at 30E
+        acc = {
+            "ssrd_acc": (4_000_000.0, 4_000_000.0 + 650 * 10800),   # ssrd ~650
+            "strd_acc": (12_000_000.0, 12_000_000.0 + 400 * 10800),  # strd ~400
+        }
+        inst = {"skt": 35.0, "2t": 30.0, "2d": 15.0, "10u": 1.4, "10v": 1.4}
+        arrivals = []
+        for vt, idx in ((v0, 0), (v1, 1)):
+            for p, pair in acc.items():
+                arrivals.append(StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                                           member_type="cf", param=p, values=[pair[idx]]))
+            for p, val in inst.items():
+                arrivals.append(StepResult(run_id=run.id, model="aifs", valid_time=vt,
+                                           member_type="cf", param=p, values=[val]))
+        inner = _fake_inner(
+            inner_points=arrivals,
+            expected_per_run={run.id: RunExpected(
+                model="aifs", init_time="2026-07-08T06:00:00",
+                valid_times=[v0, v1], member_types=["cf"],
+                params=list(acc) + list(inst),
+            )},
+        )
+        result = await derived_stream(inner, ["utci"], 30.0, 30.0, [run])
+        points = await _collect(result.points)
+        # ssr/str/fdir/albedo/cossza/mrt are all derived and never fetched.
+        assert set(inner.captured["params"]) == set(acc) | set(inst)
+        assert [(p.param, p.valid_time) for p in points] == [("utci", v1)]
+        assert points[0].values[0] is not None
+        assert points[0].values[0] > 30.0   # solar load lifts it above the air temp
 
 
 def _gem_run():
@@ -1493,6 +1542,75 @@ class TestFdirErbs:
         waiting = {"ssrd": {self.VT: [800.0]}, "cossza": {self.VT: None},
                    "fdir": {self.VT: None}}
         assert _fdir_erbs(waiting, _CTX) == {}          # cossza not yet placed
+
+
+class TestAlbedoRecipe:
+    """`_albedo` mirrors `_cossza`: reads the request point (ctx) + the vt's
+    calendar month, looks up the vendored climatology (surface_albedo), and
+    borrows a sibling's member width. deps=[]; feeds net shortwave where a model
+    publishes global-horizontal shortwave but no net (AIFS)."""
+
+    VT = "2026-07-08T12:00:00"    # month 7
+
+    def _slice(self, albedo_slot, **siblings):
+        sl = {"albedo": albedo_slot}
+        sl.update(siblings)
+        return sl
+
+    def test_broadcasts_to_sibling_member_width(self):
+        from ecmwf_charts.derivation import _albedo
+        from ecmwf_charts.albedo import surface_albedo
+        sl = self._slice({self.VT: None}, ssrd={self.VT: [1.0, 2.0, 3.0]})
+        out = _albedo(sl, PointContext(23.0, 13.0))            # Sahara, July
+        assert out == {self.VT: [pytest.approx(surface_albedo(23.0, 13.0, 7))] * 3}
+
+    def test_uses_ctx_point(self):
+        from ecmwf_charts.derivation import _albedo
+        sahara = _albedo(self._slice({self.VT: None}, ssrd={self.VT: [1.0]}), PointContext(23.0, 13.0))
+        amazon = _albedo(self._slice({self.VT: None}, ssrd={self.VT: [1.0]}), PointContext(-3.0, -60.0))
+        assert sahara[self.VT][0] > amazon[self.VT][0] + 0.15   # bright desert vs dark forest
+
+    def test_no_sibling_waits(self):
+        from ecmwf_charts.derivation import _albedo
+        assert _albedo(self._slice({self.VT: None}, ssrd={self.VT: None}), PointContext(0.0, 0.0)) == {}
+
+    def test_self_gates_on_filled_slot(self):
+        from ecmwf_charts.derivation import _albedo
+        assert _albedo(self._slice({self.VT: [0.2]}, ssrd={self.VT: [1.0]}), PointContext(0.0, 0.0)) == {}
+
+
+class TestSsrFromAlbedo:
+    """`ssr = ssrd*(1 - albedo)` -- net surface shortwave for models publishing
+    global-horizontal shortwave but no net (AIFS), the reflected fraction being
+    the climatological surface albedo. Ordered after the ssr_acc deaccumulation,
+    so IFS keeps its native net shortwave and only AIFS falls to the estimate."""
+
+    def test_net_is_ssrd_minus_reflected(self):
+        from ecmwf_charts.derivation import _ssr_from_albedo
+        assert _ssr_from_albedo({"ssrd": [800.0], "albedo": [0.2]})[0] == pytest.approx(640.0)
+
+    def test_propagates_none_per_member(self):
+        from ecmwf_charts.derivation import _ssr_from_albedo
+        assert _ssr_from_albedo({"ssrd": [None, 800.0], "albedo": [0.2, None]}) == [None, None]
+
+    def test_per_member_array(self):
+        from ecmwf_charts.derivation import _ssr_from_albedo
+        got = _ssr_from_albedo({"ssrd": [800.0, 400.0], "albedo": [0.2, 0.3]})
+        assert got == [pytest.approx(640.0), pytest.approx(280.0)]
+
+    def test_variant_selection_is_exclusive_deaccum_ifs_albedo_aifs(self):
+        # Exactly one ssr variant is servable per model, so the albedo estimate
+        # can never race IFS's native net shortwave. The albedo path is gated on
+        # skt (the skin-reconstruction signal AIFS carries, IFS doesn't) just as
+        # str's variants are, keeping the two disjoint. IFS (ssr_acc, no skt) ->
+        # deaccum only; AIFS (skt, no ssr_acc) -> albedo only.
+        from ecmwf_charts.derivation import RECIPES, resolve
+        assert RECIPES["ssr"][0].deps == ["ssr_acc"]                        # native net
+        assert set(RECIPES["ssr"][1].deps) == {"ssrd", "albedo", "skt"}     # albedo estimate
+        _, ifs = resolve(["ssr"], {"ssr_acc"}, {"ssr_acc", "ssrd", "albedo", "ssr"})
+        assert [v.deps for v in ifs["ssr"]] == [["ssr_acc"]]                # albedo excluded
+        _, aifs = resolve(["ssr"], {"ssrd_acc", "skt"}, {"ssrd", "albedo", "skt", "ssr"})
+        assert [set(v.deps) for v in aifs["ssr"]] == [{"ssrd", "albedo", "skt"}]
 
 
 class TestUtciRadiantBound:

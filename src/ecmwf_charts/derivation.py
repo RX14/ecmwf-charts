@@ -30,6 +30,7 @@ import pvlib
 import thermofeel
 
 from ecmwf_charts._heatx_worker import heat_index_lu_one
+from ecmwf_charts.albedo import surface_albedo
 from ecmwf_charts.offices import expected_for_run, stored_params
 from ecmwf_charts.reader import RunExpected, StepResult, StreamFn, StreamResult
 from ecmwf_charts.store import Run
@@ -427,6 +428,39 @@ def _cossza_interval_mean(slice: "Slice", ctx: PointContext) -> dict[str, list[f
     return produced
 
 
+def _albedo(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
+    """Climatological surface albedo at each still-empty vt, from the request
+    point (ctx) and the vt's calendar month -- like cossza, a point+time lookup
+    (the vendored ERA5 climatology via ``surface_albedo``) that borrows a
+    sibling's member width. deps=[]: needs no forecast data, fires as soon as any
+    sibling lands. Feeds net shortwave (ssr = ssrd*(1-albedo)) where a model
+    publishes global-horizontal shortwave but no net (AIFS)."""
+    out = slice["albedo"]
+    produced: dict[str, list[float | None]] = {}
+    for vt in out:
+        if out[vt] is not None:
+            continue
+        sibling = next(
+            (slice[p][vt] for p in slice
+             if p != "albedo" and slice[p][vt] is not None),
+            None,
+        )
+        if sibling is None:
+            continue
+        a = surface_albedo(ctx.lat, ctx.lon, datetime.fromisoformat(vt).month)
+        produced[vt] = [a] * len(sibling)
+    return produced
+
+
+def _ssr_from_albedo(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Net surface shortwave (W/m²) as ssrd*(1 - albedo), for models that publish
+    global-horizontal shortwave but no net (AIFS): the reflected-away fraction is
+    the climatological surface albedo. Per member; None propagates."""
+    ssrd = values["ssrd"]
+    alb = values["albedo"]
+    return [None if (g is None or a is None) else g * (1 - a) for g, a in zip(ssrd, alb)]
+
+
 def pointwise(output: str, deps: list[str], fn) -> Recipe:
     """Build a Recipe from a single-point physics fn (``{dep: [members]} ->
     [members]``). The wrapper reads the whole slice and applies ``fn`` at every
@@ -495,8 +529,21 @@ RECIPES: dict[str, list[Recipe]] = {
     # ECMWF, deaccumulated from the since-init accumulated energy (*_acc, J/m²)
     # over each step by the shared builder, per_second (J/m² -> W/m²).
     "ssrd": [Recipe(deps=["ssrd_acc"], compute=_deaccumulate("ssrd", "ssrd_acc", per_second=True))],
-    "ssr":  [Recipe(deps=["ssr_acc"],  compute=_deaccumulate("ssr",  "ssr_acc",  per_second=True))],
+    # Net shortwave: deaccumulated from native accumulated net SW (ECMWF), else
+    # ssrd*(1-albedo) from the surface-albedo climatology (AIFS, which publishes
+    # no net SW). The two are made per-bucket exclusive the same way str's are --
+    # the albedo path is gated on skt, the skin-reconstruction signal AIFS
+    # carries and the net-SW-native models (IFS) don't -- so exactly one variant
+    # is ever servable per model, and the estimate can't race the native value.
+    # (The estimate itself needs only ssrd + albedo; skt is the gate.)
+    "ssr":  [
+        Recipe(deps=["ssr_acc"], compute=_deaccumulate("ssr", "ssr_acc", per_second=True)),
+        pointwise("ssr", ["ssrd", "albedo", "skt"], _ssr_from_albedo),
+    ],
     "strd": [Recipe(deps=["strd_acc"], compute=_deaccumulate("strd", "strd_acc", per_second=True))],
+    # Climatological surface albedo -- deps=[], sizes off a sibling like cossza;
+    # only reached (and computed) where the ssr albedo-variant needs it (AIFS).
+    "albedo": [Recipe(deps=[], compute=_albedo)],
     # Net longwave (W/m²): reconstructed from the skin where a model doesn't
     # publish it (MOGREPS/AIFS), else deaccumulated from native accumulated net
     # LW (ECMWF). Disjoint deps per model, so only one variant is ever servable.

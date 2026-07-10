@@ -72,6 +72,9 @@ _FLAT_PARAMS = {
     # so its unit is nominal; mrt and utci sit at body height with the other
     # thermal indices.
     "cossza":    ("surface",            0, ""),
+    # Climatological surface albedo (dimensionless), a derivation intermediate --
+    # feeds net shortwave (ssr = ssrd*(1-albedo)) where a model publishes no ssr.
+    "albedo":    ("surface",            0, ""),
     "mrt":       ("heightAboveGround",  2, "°C"),
     "utci":      ("heightAboveGround",  2, "°C"),
 }
