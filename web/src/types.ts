@@ -108,13 +108,13 @@ export const PARAMS: ParamConfig[] = [
   { key: '2t',  label: '2m Temperature', centerpiece: { kind: 'plume', param: '2t' },  strips: [] },
   {
     key: 'feels-like', label: 'Feels Like',
-    centerpiece: { kind: 'plume', param: 'utci_shade' },   // = default (options[0])
+    centerpiece: { kind: 'plume', param: 'utci' },   // = default (options[0])
     strips: [],
     variants: {
       key: 'feels_like',
       options: [
-        { value: 'utci_shade', label: 'UTCI (shade)' },
         { value: 'utci',       label: 'UTCI (sun)' },
+        { value: 'utci_shade', label: 'UTCI (shade)' },
         { value: 'heatx',      label: 'Heat index' },
       ],
     },
