@@ -109,8 +109,12 @@ function reducer(state: State, action: Action): State {
       return { ...state, runs: action.runs, model, initTime }
     }
     case 'SELECT_MODEL': {
+      // If tracking the current model's latest run, follow "latest" into the
+      // new model rather than matching wall-clock time.
+      const onLatest = state.initTime === initTimesForGroup(state.runs, state.model)[0]
       const times = initTimesForGroup(state.runs, action.model)
-      const initTime = times.includes(state.initTime) ? state.initTime
+      const initTime = onLatest ? (times[0] ?? '')
+        : times.includes(state.initTime) ? state.initTime
         : closestTime(times, state.initTime)
       return { ...state, model: action.model, initTime }
     }
