@@ -116,7 +116,7 @@ class Scheduler:
             r = await self._http.head(url, follow_redirects=True)
             return r.status_code
         except httpx.HTTPError as e:
-            log.warning("[%s] HEAD failed: %s", self.config.name, e)
+            log.warning("[%s] HEAD failed: %r", self.config.name, e)
             return 0
 
     # -- Detect --
