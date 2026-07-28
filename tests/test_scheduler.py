@@ -512,7 +512,6 @@ class TestExpectedForModel:
         aifs = [p for p in ECMWFOffice.products if p.model == "aifs"]
         assert len(ifs) == 2
         assert len(aifs) == 2
-        assert ECMWFOffice.source_for_model("nonexistent") is None
 
     def test_unknown_model_raises(self):
         """No office claims the model → ValueError. The previous

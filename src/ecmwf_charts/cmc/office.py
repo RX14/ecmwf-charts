@@ -57,11 +57,6 @@ class CMCProduct:
         # so the analysis release gate is just init <= now (zero lag).
         return 0
 
-    def files_for_run(self, init_time: datetime, steps: list[int]):
-        return augment_with_analysis(
-            self.source.files_for_run(init_time, steps), self.analysis,
-        )
-
 
 class _CMCOffice(Office):
     """CMC runtime entrypoint -- AMQP-event-driven, no Scheduler.

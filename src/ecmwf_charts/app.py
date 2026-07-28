@@ -101,18 +101,5 @@ def _data_dir() -> Path:
     return Path(os.environ.get("ECMWF_DATA_DIR", "data"))
 
 
-def _run_cli(fn):
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(name)s %(levelname)s %(message)s",
-    )
-    data_dir = _data_dir()
-    store = Store(data_dir / "index.db", data_dir)
-    try:
-        fn(store)
-    finally:
-        store.close()
-
-
 if __name__ == "__main__":
     asyncio.run(main())

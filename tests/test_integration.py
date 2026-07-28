@@ -385,8 +385,13 @@ async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office
     source = DWDSource(
         office=office, endpoint="icon-d2", member_type="fc", params=["2t"],
     )
+    # The alda.log paths for step 0 and step 6 of this run.
+    stem = "icon-d2_germany_icosahedral_single-level_2026041300"
+    already_registered_path = f"nwp/icon-d2/grib/00/t_2m/{stem}_000_2d_t_2m.grib2.bz2"
+    new_path = f"nwp/icon-d2/grib/00/t_2m/{stem}_006_2d_t_2m.grib2.bz2"
+
     # Pre-populate: pretend "step 0" was already ingested earlier today.
-    expected = source.files_for_run(init_time, [0])[0]
+    expected = source.path_to_remote_file(already_registered_path).file
     run = store.create_run("icon-d2", init_time)
     store.register_forecasts(
         run, init_time.isoformat(), MemberType.FC,
@@ -408,12 +413,6 @@ async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office
     # Stub event_source.events() to yield two LogEvents:
     #   - one whose path resolves to the already-registered URL (skip)
     #   - one whose path resolves to a NEW URL (submit)
-    already_registered_path = expected.url.removeprefix(
-        "https://opendata.dwd.de/weather/",
-    )
-    new_file = source.files_for_run(init_time, [6])[0]
-    new_path = new_file.url.removeprefix("https://opendata.dwd.de/weather/")
-
     async def fake_events():
         yield LogEvent(epoch=1, size=1, path=already_registered_path)
         yield LogEvent(epoch=2, size=1, path=new_path)
@@ -425,7 +424,7 @@ async def test_dispatch_loop_skips_already_registered_urls(tmp_path, mock_office
     # Exactly one submission: the new step-6 file. The pre-registered
     # step-0 must be silently skipped.
     assert len(submitted) == 1
-    assert submitted[0].file.relative_path == new_file.relative_path
+    assert submitted[0].file.relative_path == "fc_2t_006.grib2"
 
     store.close()
 
@@ -458,8 +457,10 @@ async def test_dwd_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock
     submitted: list = []
     fake_ingester = SimpleNamespace(submit=submitted.append)
 
-    file = source.files_for_run(init_time, [0])[0]
-    path = file.url.removeprefix("https://opendata.dwd.de/weather/")
+    path = (
+        "nwp/icon-d2/grib/00/t_2m/"
+        "icon-d2_germany_icosahedral_single-level_2026041300_000_2d_t_2m.grib2.bz2"
+    )
 
     async def fake_events():
         yield LogEvent(epoch=1, size=1, path=path)

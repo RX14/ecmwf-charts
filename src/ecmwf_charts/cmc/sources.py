@@ -60,21 +60,13 @@ _CMC_PL_PREFIX = {
     "TMP_ISBL":  "t",
 }
 
-# Reverse lookups used by ``files_for_run`` to build URLs from our
-# canonical param codes. Built once at import; kept colocated with the
-# forward tables so adding a CMC param updates both directions.
-_CMC_SHORT_TO_FIXED = {v: k for k, v in _CMC_FIXED_PARAM.items()}
-_CMC_SHORT_TO_PL_PREFIX = {v: k for k, v in _CMC_PL_PREFIX.items()}
-
-
 def _compile_path_re(endpoint: str, filename_prefix: str, grid_string: str,
                      filename_suffix: str) -> re.Pattern:
     """Build the path regex from the per-product knobs. The endpoint
     (slash-separated path segment), filename prefix, grid string and
     optional ``_allmbrs``-style suffix come from the CMCSource ctor;
     the cycle directory, step folder, filename param token, init
-    timestamp and trailing step number are extracted as named groups
-    shared with the inverse URL builder.
+    timestamp and trailing step number are extracted as named groups.
     """
     return re.compile(
         r"^(?P<date>\d{8})/WXO-DD/" + re.escape(endpoint) + r"/"
@@ -84,25 +76,6 @@ def _compile_path_re(endpoint: str, filename_prefix: str, grid_string: str,
         + r"_(?P<ts>\d{10})_P(?P<step2>\d{3})"
         + re.escape(filename_suffix) + r"\.grib2$"
     )
-
-
-def _param_to_file_token(param_code: str) -> str | None:
-    """Build the CMC filename token for a canonical Param code, or None
-    if we don't know how to encode this param in a URL. Inverse of the
-    parse in ``path_to_remote_file``. The canonical code is parsed via
-    ``Param.from_code`` -- we never split on ``@`` here."""
-    if param_code in _CMC_SHORT_TO_FIXED:
-        return _CMC_SHORT_TO_FIXED[param_code]
-    try:
-        p = Param.from_code(param_code)
-    except ValueError:
-        return None
-    if p.leveltype != "isobaricInhPa":
-        return None
-    prefix = _CMC_SHORT_TO_PL_PREFIX.get(p.wmo_short)
-    if prefix is None:
-        return None
-    return f"{prefix}_{p.level}"
 
 
 class CMCSource:
@@ -168,46 +141,6 @@ class CMCSource:
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
-
-    def files_for_run(
-        self, init_time: datetime, steps: list[int],
-    ) -> list[RemoteFile]:
-        """Enumerate every (param, step) file we'd ingest for a run.
-
-        Event-driven dispatch doesn't need this -- AMQP brings each file
-        to us. But the CLI's rebuild path calls
-        ``source_for_model(model).files_for_run(...)`` to reconstruct
-        URLs from the on-disk OM filenames, so we satisfy the protocol.
-        The URLs returned here must round-trip through
-        ``path_to_remote_file`` to keep dedup consistent across the
-        reactive and rebuild flows.
-        """
-        files: list[RemoteFile] = []
-        mt = self.member_types[0]
-        date_str = init_time.strftime("%Y%m%d")
-        ts = init_time.strftime("%Y%m%d%H")
-        cycle = init_time.hour
-        for step in steps:
-            for param in self.params:
-                token = _param_to_file_token(param)
-                if token is None:
-                    continue
-                url = (
-                    f"{CMC_BASE}/{date_str}/WXO-DD/{self._endpoint}/"
-                    f"{cycle:02d}/{step:03d}/"
-                    f"{self._filename_prefix}_{token}_{self._grid_string}"
-                    f"_{ts}_P{step:03d}{self._filename_suffix}.grib2"
-                )
-                ep = frozenset({param})
-                files.append(RemoteFile(
-                    url=url,
-                    relative_path=f"{mt}_{param}_{step:03d}.grib2",
-                    member_type=mt,
-                    dedup_key=url,
-                    expected_params=ep,
-                    expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
-                ))
-        return files
 
     def routing_key_patterns(self) -> list[str]:
         """AMQP topic patterns this source binds to. Each pattern matches

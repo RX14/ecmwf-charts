@@ -123,15 +123,6 @@ class Office:
         """True if any product in this office serves the given model."""
         return any(p.model == model for p in self.products)
 
-    def source_for_model(self, model: str) -> Source | None:
-        """Return the Source for the first product matching ``model``,
-        or ``None`` if no product in this office serves it. Used by CLI
-        rebuild for URL reconstruction."""
-        for product in self.products:
-            if product.model == model:
-                return product.source
-        return None
-
     def expected_for_run(
         self, run: Run, since: datetime, until: datetime | None,
     ) -> tuple[list[str], list[str]]:

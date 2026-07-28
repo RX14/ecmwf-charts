@@ -57,11 +57,6 @@ class DWDProduct:
         # so the analysis release gate is just init <= now (zero lag).
         return 0
 
-    def files_for_run(self, init_time: datetime, steps: list[int]):
-        return augment_with_analysis(
-            self.source.files_for_run(init_time, steps), self.analysis,
-        )
-
 
 class _DWDOffice(Office):
     """DWD runtime entrypoint -- alda.log-driven, no Scheduler.

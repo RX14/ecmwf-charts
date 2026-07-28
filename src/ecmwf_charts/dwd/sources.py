@@ -138,25 +138,6 @@ class _DWDSourceBase:
     def stored_member_types(self) -> list[str]:
         return self.member_types
 
-    def files_for_run(
-        self, init_time: datetime, steps: list[int],
-    ) -> list[RemoteFile]:
-        """All files for a run, ordered step-first then param-within-step."""
-        files = []
-        for step in steps:
-            for param in self.params:
-                url = self._forecast_url(init_time, step, param)
-                ep = frozenset({param})
-                files.append(RemoteFile(
-                    url=url,
-                    relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
-                    member_type=self.member_types[0],
-                    dedup_key=url,
-                    expected_params=ep,
-                    expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
-                ))
-        return files
-
     def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
         raise NotImplementedError
 
@@ -186,10 +167,9 @@ class DWDSource(_DWDSourceBase):
         )
 
     def path_to_remote_file(self, path: str) -> LogMatch | None:
-        """Inverse of files_for_run: parse an alda.log path and return a
-        LogMatch if it belongs to this source. Returns None for paths
-        from other endpoints, params not in our config, or unrelated
-        schemes (radar, satellite, v1)."""
+        """Parse an alda.log path and return a LogMatch if it belongs to
+        this source. Returns None for paths from other endpoints, params
+        not in our config, or unrelated schemes (radar, satellite, v1)."""
         m = _DWD_PATH_RE.match(path)
         if m is None or m["endpoint"] != self._endpoint:
             return None
@@ -222,10 +202,10 @@ class DWDV1Source(_DWDSourceBase):
     """DWD v1 URL scheme — uncompressed GRIB2, ISO timestamps.
 
     Used by ICON-D2-RUC (deterministic) and ICON-D2-RUC-EPS (ensemble).
-    For ensemble products, ``n_members`` > 0 and files_for_run returns
-    one RemoteFile per member. Each member is downloaded independently;
-    the ingester accumulates members on disk and reconverts the OM file
-    after each arrival.
+    For ensemble products, ``n_members`` > 0 and each member arrives as
+    its own path. Each member is downloaded independently; the ingester
+    accumulates members on disk and reconverts the OM file after each
+    arrival.
     """
 
     def __init__(
@@ -238,46 +218,6 @@ class DWDV1Source(_DWDSourceBase):
     ):
         super().__init__(office, endpoint, member_type, params)
         self._n_members = n_members
-
-    def files_for_run(
-        self, init_time: datetime, steps: list[int],
-    ) -> list[RemoteFile]:
-        """All files for a run, ordered step-first then param-within-step.
-
-        For ensemble products, each member is a separate RemoteFile.
-        """
-        files = []
-        for step in steps:
-            for param in self.params:
-                param_expected = frozenset({param})
-                eo = forecast_outputs(self.stored_member_types, param_expected, step)
-                if self._n_members == 0:
-                    url = self._forecast_url(init_time, step, param)
-                    files.append(RemoteFile(
-                        url=url,
-                        relative_path=f"{self.member_types[0]}_{param}_{step:03d}.grib2",
-                        member_type=self.member_types[0],
-                        dedup_key=url,
-                        expected_params=param_expected,
-                        expected_outputs=eo,
-                    ))
-                else:
-                    bucket_key = re.sub(
-                        r"/e/\d+/", "/e/*/",
-                        self._forecast_url(init_time, step, param, member=1),
-                    )
-                    for m in range(1, self._n_members + 1):
-                        files.append(RemoteFile(
-                            url=self._forecast_url(init_time, step, param, member=m),
-                            relative_path=f"{self.member_types[0]}_{param}_{step:03d}_m{m:02d}.grib2",
-                            member_type=self.member_types[0],
-                            dedup_key=bucket_key,
-                            member=m,
-                            n_members=self._n_members,
-                            expected_params=param_expected,
-                            expected_outputs=eo,
-                        ))
-        return files
 
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
@@ -298,9 +238,9 @@ class DWDV1Source(_DWDSourceBase):
         )
 
     def path_to_remote_file(self, path: str) -> LogMatch | None:
-        """Inverse of files_for_run for the v1 scheme. A deterministic
-        source (n_members=0) only claims paths without /e/<mm>/; an
-        ensemble source only claims paths with it.
+        """Parse a v1-scheme path. A deterministic source (n_members=0)
+        only claims paths without /e/<mm>/; an ensemble source only
+        claims paths with it.
         """
         m = _DWD_V1_PATH_RE.match(path)
         if m is None or m["endpoint"] != self._endpoint:

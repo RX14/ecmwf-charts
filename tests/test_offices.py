@@ -76,24 +76,3 @@ def test_office_handles_returns_false_for_other_models():
     assert not DWDOffice.handles("ifs")
     assert not DWDOffice.handles("aifs")
     assert not ECMWFOffice.handles("nonexistent-model")
-
-
-def test_office_source_for_model_returns_matching_source():
-    """source_for_model(model) returns the first product's Source for the
-    given model. Used by CLI rebuild for URL reconstruction."""
-    from ecmwf_charts.dwd import DWDOffice
-    from ecmwf_charts.ecmwf import ECMWFOffice
-    aifs_source = ECMWFOffice.source_for_model("aifs")
-    assert aifs_source is not None
-    assert aifs_source in {p.source for p in ECMWFOffice.products if p.model == "aifs"}
-    icon_source = DWDOffice.source_for_model("icon-d2")
-    assert icon_source is not None
-    assert icon_source in {p.source for p in DWDOffice.products if p.model == "icon-d2"}
-
-
-def test_office_source_for_model_returns_none_for_unknown():
-    """source_for_model returns None when no product in this office serves
-    the model."""
-    from ecmwf_charts.ecmwf import ECMWFOffice
-    assert ECMWFOffice.source_for_model("icon-d2") is None
-    assert ECMWFOffice.source_for_model("nonexistent") is None
