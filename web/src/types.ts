@@ -10,8 +10,8 @@ export interface Trace {
   init_time: string | null
   member_type: string
   member: number
-  times: number[]   // epoch ms, parsed from valid_time ISO strings
-  values: number[]
+  times: number[]   // epoch ms — the run's whole declared grid, from SSE init
+  values: (number | null)[]   // dense over `times`; null where no value landed
 }
 
 export interface ParamData {

@@ -216,6 +216,39 @@ function formatTime(iso: string): string {
 
 // --- Cache: owns streams + data ---
 
+// A run's shape as declared by the stream's `init` event. `times` is the run's
+// whole grid; `gridIndex` maps a valid_time back to its column, so step events
+// are written at their grid position rather than appended in arrival order.
+//
+// Known limitation: `init` publishes one grid per run, but a run's member types
+// can be on different cadences — ICON's ensemble is 6-hourly where its
+// deterministic run is hourly — and the declared grid is their union. A coarser
+// member type therefore lands on a fraction of the columns, and nothing here
+// distinguishes "this member doesn't sample that often" from "this step hasn't
+// arrived", so it renders as a band around each of its own readings rather than
+// as a continuous plume. Drawing it continuously would need per-member-type
+// valid times on the wire: the stream computes them per (member_type, param,
+// valid time) and flattens them into a single union before sending.
+interface RunMeta {
+  model: string
+  init_time: string | null
+  times: number[]
+  gridIndex: Map<number, number>
+  params: Set<string>
+}
+
+// One member's values, dense over its run's grid. `times` is shared by
+// reference with the run's grid, so the same index means the same instant
+// across every param of that run — which is what the renderers that pair two
+// params by index rely on.
+interface MemberValues {
+  times: number[]
+  values: (number | null)[]
+}
+
+// param -> `${run_id}:${member_type}:${member}` -> that member's values.
+type Accum = Map<string, Map<string, MemberValues>>
+
 interface CacheEntry {
   data: Record<string, ParamData>
   status: 'loading' | 'complete'
@@ -416,9 +449,9 @@ function App() {
     streamUrl.searchParams.set('lat', String(state.lat))
     streamUrl.searchParams.set('lon', String(state.lon))
 
-    const accum = new Map<string, Map<string, { times: number[]; values: number[] }>>()
+    const accum: Accum = new Map()
     const units = new Map<string, string>()
-    const runMeta = new Map<string, { model: string; init_time: string | null; times: number[]; params: Set<string> }>()
+    const runMeta = new Map<string, RunMeta>()
     let lat = state.lat, lon = state.lon
     let lastFlush = 0
 
@@ -447,12 +480,13 @@ function App() {
         }).map(([k, tv]) => {
           const [run_id, member_type, member] = k.split(':')
           const meta = runMeta.get(run_id)
-          if (!meta) console.warn(`Stream step for unknown run_id: ${run_id}`)
-          const idx = tv.times.map((_, i) => i).sort((a, b) => tv.times[a] - tv.times[b])
+          // Values are written at their grid column, so arrival order is
+          // already irrelevant — no re-sort, and the arrays pass straight
+          // through rather than being copied on every flush.
           return {
             run_id, model: meta?.model ?? '', init_time: meta?.init_time ?? null,
             member_type, member: parseInt(member),
-            times: idx.map(i => tv.times[i]), values: idx.map(i => tv.values[i]),
+            times: tv.times, values: tv.values,
           }
         })
         for (const [run_id, meta] of runMeta) {
@@ -484,9 +518,11 @@ function App() {
         if (!accum.has(p)) accum.set(p, new Map())
       }
       for (const [run_id, info] of Object.entries(payload.runs as Record<string, { model: string; init_time: string | null; valid_times: string[]; params: string[] }>)) {
+        const times = info.valid_times.map(vt => new Date(vt + 'Z').getTime())
         runMeta.set(run_id, {
           model: info.model, init_time: info.init_time,
-          times: info.valid_times.map(vt => new Date(vt + 'Z').getTime()),
+          times,
+          gridIndex: new Map(times.map((t, i) => [t, i])),
           params: new Set(info.params),
         })
       }
@@ -497,16 +533,30 @@ function App() {
       const { run_id, valid_time, member_type, param, values: vals } = JSON.parse(e.data) as {
         run_id: string; valid_time: string; member_type: string; param: string; values: (number | null)[]
       }
-      const timeMs = new Date(valid_time + 'Z').getTime()
+      const meta = runMeta.get(run_id)
+      if (!meta) {
+        console.warn(`Stream step for unknown run_id: ${run_id}`)
+        return
+      }
+      // The stream only reads steps it declared in `init`, so an unrecognised
+      // valid_time means that contract broke. Dropping it quietly would shift
+      // every later column, which is the failure this grid exists to prevent.
+      const col = meta.gridIndex.get(new Date(valid_time + 'Z').getTime())
+      if (col === undefined) {
+        console.warn(`Stream step off ${run_id}'s declared grid: ${valid_time}`)
+        return
+      }
       if (!accum.has(param)) accum.set(param, new Map())
       const traces = accum.get(param)!
+      // Nulls are written, not skipped: a null carries a real grid position,
+      // and for a rate param the slot before a value is the left edge of the
+      // interval that value describes.
       for (let i = 0; i < vals.length; i++) {
-        if (vals[i] === null) continue
         const traceKey = `${run_id}:${member_type}:${i}`
-        if (!traces.has(traceKey)) traces.set(traceKey, { times: [], values: [] })
-        const tv = traces.get(traceKey)!
-        tv.times.push(timeMs)
-        tv.values.push(vals[i]!)
+        if (!traces.has(traceKey)) {
+          traces.set(traceKey, { times: meta.times, values: new Array<number | null>(meta.times.length).fill(null) })
+        }
+        traces.get(traceKey)!.values[col] = vals[i]
       }
 
       const now = performance.now()

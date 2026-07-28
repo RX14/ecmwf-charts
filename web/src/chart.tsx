@@ -162,23 +162,29 @@ function scaleColor(value: number, scale: [number, number, number, number][]): [
   return [last[1], last[2], last[3], 255]
 }
 
-function deaccumulate(values: number[]): number[] {
+function deaccumulate(values: (number | null)[]): (number | null)[] {
   // vals[i] = precip during the interval starting at times[i], stamped at
   // the left edge. Pixel at dataTime in (times[si], times[si+1]] naturally
   // maps to vals[si] in the renderers without any offset logic.
-  return values.map((v, i) =>
-    i < values.length - 1 ? Math.max(0, values[i + 1] - v) : 0)
+  // An interval needs both of its endpoints, so a gap at either end of it
+  // yields no total rather than a difference against a missing reading.
+  return values.map((v, i) => {
+    if (i === values.length - 1) return 0
+    const next = values[i + 1]
+    return v === null || next === null ? null : Math.max(0, next - v)
+  })
 }
 
-function precipRate(values: number[], times: number[]): number[] {
+function precipRate(values: (number | null)[], times: number[]): (number | null)[] {
   const deacc = deaccumulate(values)
   return deacc.map((v, i) => {
+    if (v === null) return null
     const dt = i < times.length - 1 ? (times[i + 1] - times[i]) / 3600_000 : 0
     return dt > 0 ? v / dt : 0
   })
 }
 
-function invisibleSeries(data: ParamData, transform?: (t: Trace) => number[]): LineSeriesOption[] {
+function invisibleSeries(data: ParamData, transform?: (t: Trace) => (number | null)[]): LineSeriesOption[] {
   return data.traces.filter(t => t.member_type !== 'an').map(t => {
     const vals = transform ? transform(t) : t.values
     return {
@@ -260,15 +266,82 @@ function ensembleStats(traces: Trace[], axisTime: number): { p10: number; p50: n
   if (pfTraces.length < 2) return null
   const values: number[] = []
   for (const t of pfTraces) {
+    // A trace that doesn't span this instant contributes nothing. Without this
+    // the nearest-slot search clamps to whichever end is closer and quotes that
+    // reading under a timestamp it has nothing to say about — a lagged cycle
+    // that finished hours ago would still sit in the spread being hovered.
+    if (!t.times.length || axisTime < t.times[0] || axisTime > t.times[t.times.length - 1]) continue
     let best = 0, bestDiff = Math.abs(t.times[0] - axisTime)
     for (let i = 1; i < t.times.length; i++) {
       const diff = Math.abs(t.times[i] - axisTime)
       if (diff < bestDiff) { best = i; bestDiff = diff }
     }
-    values.push(t.values[best])
+    const v = t.values[best]
+    if (v !== null) values.push(v)
   }
+  // Members absent at this time drop out, so re-check the count: percentiles
+  // over fewer than two readings aren't a spread.
+  if (values.length < 2) return null
   const [p10, p50, p90] = percentiles(values, [10, 50, 90])
   return { p10, p50, p90 }
+}
+
+// Value to paint at `time`, given a cursor `si` with times[si] <= time <=
+// times[si+1]. Two readings either side interpolate as usual. A reading with no
+// reading next to it on the relevant side instead holds for half the local grid
+// step in that direction — so a member sampled more coarsely than the run's grid
+// draws a band around each of its readings rather than nothing at all, and the
+// reading at either end of a trace covers its own half-step too.
+function sampleAt(times: number[], values: (number | null)[], si: number, time: number): number | null {
+  const a = values[si]
+  const b = si + 1 < times.length ? values[si + 1] : null
+
+  if (a !== null && b !== null) {
+    const span = times[si + 1] - times[si]
+    const f = span > 0 ? Math.min(Math.max((time - times[si]) / span, 0), 1) : 0
+    return a * (1 - f) + b * f
+  }
+  if (a !== null) {
+    const step = si + 1 < times.length ? times[si + 1] - times[si]
+              : si > 0                 ? times[si] - times[si - 1]
+              :                          0
+    return time <= times[si] + step / 2 ? a : null
+  }
+  if (b !== null) {
+    const step = times[si + 1] - times[si]
+    return time >= times[si + 1] - step / 2 ? b : null
+  }
+  return null
+}
+
+// Readings with no adjacent reading either side. A line series draws a segment
+// between neighbours, so these produce nothing at all — a member sampled more
+// coarsely than the run's grid is made up entirely of them.
+function orphanReadings(t: Trace): [number, number][] {
+  const out: [number, number][] = []
+  for (let i = 0; i < t.values.length; i++) {
+    const v = t.values[i]
+    if (v === null) continue
+    const hasPrev = i > 0 && t.values[i - 1] !== null
+    const hasNext = i < t.values.length - 1 && t.values[i + 1] !== null
+    if (!hasPrev && !hasNext) out.push([t.times[i], v])
+  }
+  return out
+}
+
+// Companion series drawing those readings as points. Kept separate so the line
+// series keeps `symbol: 'none'`, which is what suppresses the axis-triggered
+// hover circles.
+function orphanSeries(t: Trace, color: string, z: number): LineSeriesOption[] {
+  const data = orphanReadings(t)
+  if (!data.length) return []
+  return [{
+    type: 'line',
+    data,
+    lineStyle: { width: 0 },
+    itemStyle: { color },
+    showSymbol: true, symbol: 'circle', symbolSize: 2, silent: true, z,
+  }]
 }
 
 function buildPlumeSeries(data: ParamData): LineSeriesOption[] {
@@ -278,16 +351,6 @@ function buildPlumeSeries(data: ParamData): LineSeriesOption[] {
   const analysisTraces = data.traces.filter(t => t.member_type === 'an')
 
   if (pfTraces.length > 1) {
-    const byTime = new Map<number, number[]>()
-    for (const t of pfTraces) {
-      for (let i = 0; i < t.times.length; i++) {
-        const ms = t.times[i]
-        if (!byTime.has(ms)) byTime.set(ms, [])
-        byTime.get(ms)!.push(t.values[i])
-      }
-    }
-    const times = [...byTime.keys()].sort((a, b) => a - b)
-
     // Faint spaghetti
     for (const trace of pfTraces) {
       series.push({
@@ -297,6 +360,7 @@ function buildPlumeSeries(data: ParamData): LineSeriesOption[] {
         itemStyle: { color: 'rgba(70, 120, 220, 0)' },
         showSymbol: false, symbol: 'none', silent: true, z: 3,
       })
+      series.push(...orphanSeries(trace, 'rgba(70, 120, 220, 0.31)', 3))
     }
   }
 
@@ -309,6 +373,7 @@ function buildPlumeSeries(data: ParamData): LineSeriesOption[] {
       itemStyle: { color: 'transparent' },
       showSymbol: false, silent: true, z: 4,
     })
+    series.push(...orphanSeries(trace, 'rgba(0, 0, 0, 0.7)', 4))
   }
 
   // CF / FC lines
@@ -323,6 +388,7 @@ function buildPlumeSeries(data: ParamData): LineSeriesOption[] {
       itemStyle: { color: 'transparent' },
       showSymbol: false, silent: true, z: 3,
     })
+    series.push(...orphanSeries(trace, color, 3))
   }
 
   return series
@@ -400,9 +466,14 @@ function renderAdaptiveContour(canvas: HTMLCanvasElement, chart: ECharts, data: 
   const byTime = new Map<number, number[]>()
   for (const t of pfTraces) {
     for (let i = 0; i < t.times.length; i++) {
+      // A member with no value here doesn't count toward this time's spread.
+      // Guarding before the entry is created also keeps times where nothing
+      // has arrived out of `times`, rather than leaving an empty one behind.
+      const v = t.values[i]
+      if (v === null) continue
       const ms = t.times[i]
       if (!byTime.has(ms)) byTime.set(ms, [])
-      byTime.get(ms)!.push(t.values[i])
+      byTime.get(ms)!.push(v)
     }
   }
   const times = [...byTime.keys()].sort((a, b) => a - b)
@@ -494,9 +565,14 @@ function renderDensity(canvas: HTMLCanvasElement, chart: ECharts, data: ParamDat
   const byTime = new Map<number, number[]>()
   for (const t of pfTraces) {
     for (let i = 0; i < t.times.length; i++) {
+      // A member with no value here doesn't count toward this time's spread.
+      // Guarding before the entry is created also keeps times where nothing
+      // has arrived out of `times`, rather than leaving an empty one behind.
+      const v = t.values[i]
+      if (v === null) continue
       const ms = t.times[i]
       if (!byTime.has(ms)) byTime.set(ms, [])
-      byTime.get(ms)!.push(t.values[i])
+      byTime.get(ms)!.push(v)
     }
   }
   const times = [...byTime.keys()].sort((a, b) => a - b)
@@ -633,14 +709,23 @@ function renderDailyExtremes(canvas: HTMLCanvasElement, chart: ECharts, data: Pa
   // those across members into per-day distributions.
   const dayMax = new Map<number, number[]>()
   const dayMin = new Map<number, number[]>()
+  // The span each run declares, taken from its grid endpoints. Steps can be
+  // missing anywhere inside it, so there is no contiguous "range of data" to
+  // find by scanning — only the span the chart covers, within which any
+  // individual day may turn out to have nothing.
   let xMinData = Infinity, xMaxData = -Infinity
+  for (const tr of pfTraces) {
+    if (!tr.times.length) continue
+    if (tr.times[0] < xMinData) xMinData = tr.times[0]
+    if (tr.times[tr.times.length - 1] > xMaxData) xMaxData = tr.times[tr.times.length - 1]
+  }
+
   for (const tr of pfTraces) {
     const perDay = new Map<number, { mn: number; mx: number }>()
     for (let i = 0; i < tr.times.length; i++) {
-      const ms = tr.times[i], v = tr.values[i]
-      if (ms < xMinData) xMinData = ms
-      if (ms > xMaxData) xMaxData = ms
-      const day = dayStart(ms, tz)
+      const v = tr.values[i]
+      if (v === null) continue
+      const day = dayStart(tr.times[i], tz)
       const cur = perDay.get(day)
       if (!cur) perDay.set(day, { mn: v, mx: v })
       else { if (v < cur.mn) cur.mn = v; if (v > cur.mx) cur.mx = v }
@@ -758,9 +843,14 @@ function renderContour(canvas: HTMLCanvasElement, chart: ECharts, data: ParamDat
   const byTime = new Map<number, number[]>()
   for (const t of pfTraces) {
     for (let i = 0; i < t.times.length; i++) {
+      // A member with no value here doesn't count toward this time's spread.
+      // Guarding before the entry is created also keeps times where nothing
+      // has arrived out of `times`, rather than leaving an empty one behind.
+      const v = t.values[i]
+      if (v === null) continue
       const ms = t.times[i]
       if (!byTime.has(ms)) byTime.set(ms, [])
-      byTime.get(ms)!.push(t.values[i])
+      byTime.get(ms)!.push(v)
     }
   }
   const times = [...byTime.keys()].sort((a, b) => a - b)
@@ -918,25 +1008,17 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
   if (nX <= 0 || nY <= 0) return
   const buf = new Float32Array(nX * nY)
 
-  // Per-column weight of the members *present* at that column. A member is
-  // present at column x only when x lies within its own time span, i.e. it has
-  // data at the timesteps bracketing x so its value there can be interpolated;
-  // a member whose (time-lagged) cycle has already ended by x is not counted.
-  // Normalising each column by this local total — rather than by a single
-  // global member count — keeps the fill density consistent as the member
-  // count falls off toward the long-lead tail, where the older cycles drop out
-  // at staggered horizons.
+  // Per-column weight of the members that actually contribute to that column,
+  // tallied as they are drawn. Normalising each column by its own local total —
+  // rather than by a single global member count — keeps the fill density
+  // consistent as the member count falls off toward the long-lead tail, where
+  // the older cycles drop out at staggered horizons.
+  //
+  // The tally has to come from the members that really painted, not from their
+  // declared time spans: a span covers the run's whole grid, including steps
+  // that haven't arrived yet, so counting spans would leave a partly-loaded
+  // column permanently short of full density.
   const colWeight = new Float32Array(nX)
-  for (const { temp, weight } of pairs) {
-    const n = temp.times.length
-    if (n === 0) continue
-    const first = temp.times[0], last = temp.times[n - 1]
-    for (let xi = 0; xi < nX; xi++) {
-      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
-      if (dataTime < first || dataTime > last) continue
-      colWeight[xi] += weight
-    }
-  }
 
   for (const { temp, dew, weight } of pairs) {
     let si = 0
@@ -948,30 +1030,31 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
 
       if (dataTime < temp.times[0] || dataTime > temp.times[temp.times.length - 1]) continue
 
-      const cw = colWeight[xi]
-      if (cw === 0) continue
-      const contribution = weight / cw
+      // temp and dew share their run's grid, so one cursor indexes both.
+      const tempVal = sampleAt(temp.times, temp.values, si, dataTime)
+      const dewVal = sampleAt(temp.times, dew.values, si, dataTime)
+      // The band needs both of its edges, so a gap in either leaves this column
+      // unpainted rather than bridged from across the gap.
+      if (tempVal === null || dewVal === null) continue
 
-      let tempVal: number, dewVal: number
-      if (si >= temp.times.length - 1) {
-        tempVal = temp.values[temp.values.length - 1]
-        dewVal = dew.values[dew.values.length - 1]
-      } else if (temp.times[si] >= dataTime) {
-        tempVal = temp.values[si]
-        dewVal = dew.values[si]
-      } else {
-        const f = (dataTime - temp.times[si]) / (temp.times[si + 1] - temp.times[si])
-        tempVal = temp.values[si] * (1 - f) + temp.values[si + 1] * f
-        dewVal = dew.values[si] * (1 - f) + dew.values[si + 1] * f
-      }
+      colWeight[xi] += weight
 
       // Map to y-bins and fill
       const yTop = Math.max(Math.floor((yMax - tempVal) / (yMax - yMin) * nY), 0)
       const yBot = Math.min(Math.ceil((yMax - dewVal) / (yMax - yMin) * nY), nY - 1)
       for (let yi = yTop; yi <= yBot; yi++) {
-        buf[yi * nX + xi] += contribution
+        buf[yi * nX + xi] += weight
       }
     }
+  }
+
+  // Now that each column's contributors are known, scale it to them, so a
+  // column reaches full density wherever every member that reported there
+  // overlaps — however many of them there happen to be.
+  for (let xi = 0; xi < nX; xi++) {
+    const cw = colWeight[xi]
+    if (cw === 0) continue
+    for (let yi = 0; yi < nY; yi++) buf[yi * nX + xi] /= cw
   }
 
   // Render directly at canvas resolution — no scaling, no smoothing
@@ -1001,8 +1084,12 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
       ctx.lineWidth = 0.5
       let started = false
       for (let i = 0; i < trace.times.length; i++) {
+        // A gap breaks the line: the next reading begins a fresh segment
+        // rather than being joined straight across the missing steps.
+        const v = trace.values[i]
+        if (v === null) { started = false; continue }
         const x = chart.convertToPixel('grid', [trace.times[i], 0])[0]
-        const y = toY(trace.values[i])
+        const y = toY(v)
         if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
       }
       ctx.stroke()
@@ -1018,8 +1105,12 @@ function renderFilledPlume(canvas: HTMLCanvasElement, chart: ECharts, allData: R
       ctx.lineWidth = 2
       let started = false
       for (let i = 0; i < trace.times.length; i++) {
+        // A gap breaks the line: the next reading begins a fresh segment
+        // rather than being joined straight across the missing steps.
+        const v = trace.values[i]
+        if (v === null) { started = false; continue }
         const x = chart.convertToPixel('grid', [trace.times[i], 0])[0]
-        const y = toY(trace.values[i])
+        const y = toY(v)
         if (!started) { ctx.moveTo(x, y); started = true } else ctx.lineTo(x, y)
       }
       ctx.stroke()
@@ -1070,12 +1161,17 @@ function renderMemberStrip(
     const t0 = t.times[0]
     let wSum = 0, vSum = 0
     for (let i = 0; i < t.values.length; i++) {
+      // Times this member has no reading for don't pull its average around.
+      const v = t.values[i]
+      if (v === null) continue
       const hoursFromStart = (t.times[i] - t0) / 3600_000
       const w = Math.exp(-lambda * hoursFromStart)
       wSum += w
-      vSum += t.values[i] * w
+      vSum += v * w
     }
-    return { trace: t, sortKey: vSum / wSum }
+    // A member with no readings at all has no position to sort by; pin it to a
+    // fixed key so the row order stays stable rather than going arbitrary on NaN.
+    return { trace: t, sortKey: wSum > 0 ? vSum / wSum : 0 }
   }).sort((a, b) => a.sortKey - b.sortKey)
 
   // Insert FC into sorted position based on same weighted average
@@ -1085,12 +1181,15 @@ function renderMemberStrip(
     const t0 = t.times[0]
     let wSum = 0, vSum = 0
     for (let i = 0; i < t.values.length; i++) {
+      // Times this member has no reading for don't pull its average around.
+      const v = t.values[i]
+      if (v === null) continue
       const hoursFromStart = (t.times[i] - t0) / 3600_000
       const w = Math.exp(-lambda * hoursFromStart)
       wSum += w
-      vSum += t.values[i] * w
+      vSum += v * w
     }
-    allSorted.push({ trace: t, rows: fcRows, sortKey: vSum / wSum })
+    allSorted.push({ trace: t, rows: fcRows, sortKey: wSum > 0 ? vSum / wSum : 0 })
   }
   allSorted.sort((a, b) => a.sortKey - b.sortKey)
 
@@ -1110,13 +1209,12 @@ function renderMemberStrip(
       while (si < t.times.length - 1 && t.times[si + 1] < dataTime) si++
       if (dataTime < t.times[0] || dataTime > t.times[t.times.length - 1]) continue
 
-      let val: number
-      if (stepwise || si >= t.times.length - 1 || t.times[si] >= dataTime) {
-        val = t.values[si]
-      } else {
-        const f = (dataTime - t.times[si]) / (t.times[si + 1] - t.times[si])
-        val = t.values[si] * (1 - f) + t.values[si + 1] * f
-      }
+      // Stepwise data already holds its reading across the interval it stamps,
+      // so it needs no half-step treatment.
+      const val = stepwise ? t.values[si] : sampleAt(t.times, t.values, si, dataTime)
+      // No reading, no colour: leave the cell transparent rather than borrowing
+      // whatever the step on the far side of the gap happens to say.
+      if (val === null) continue
 
       const [cr, cg, cb, ca] = scaleColor(val, scale)
       for (let r = 0; r < rows && yStart + r < nY; r++) {
@@ -1169,21 +1267,16 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
   const buf = new Float32Array(nX * nY)    // ensemble
   const fcBuf = new Float32Array(nX * nY)  // FC/CF
 
-  // Per-column count of ensemble members present at that column (their span
-  // brackets it), so each column's fill is normalized by its own members
-  // rather than the global count — keeps the precip fill density consistent as
-  // the time-lagged cycles drop out at staggered horizons toward the tail.
+  // Per-column count of the ensemble members that reported at that column, so
+  // each column's fill is normalized by its own members rather than the global
+  // count — keeps the precip fill density consistent as the time-lagged cycles
+  // drop out at staggered horizons toward the tail.
+  //
+  // Counted from readings that exist, tallied as the members are walked. Not
+  // from their declared spans, which cover the run's whole grid including steps
+  // that haven't arrived; and not from what actually painted either, since a
+  // member reporting no rain still has to count toward the total.
   const colPf = new Float32Array(nX)
-  for (const trace of pfTraces) {
-    const n = trace.times.length
-    if (n === 0) continue
-    const first = trace.times[0], last = trace.times[n - 1]
-    for (let xi = 0; xi < nX; xi++) {
-      const dataTime = xMinData + (xi / (nX - 1)) * (xMaxData - xMinData)
-      if (dataTime < first || dataTime > last) continue
-      colPf[xi] += 1
-    }
-  }
 
   for (const trace of allTraces) {
     const isFC = trace.member_type === 'fc' || trace.member_type === 'cf'
@@ -1198,28 +1291,38 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
       while (si < trace.times.length - 1 && trace.times[si + 1] < dataTime) si++
       if (dataTime < trace.times[0] || dataTime > trace.times[trace.times.length - 1]) continue
 
-      // Normalize by the members present in this column (fc/cf count as one
-      // member-equivalent relative to the ensemble; guard the pf-less column).
-      const contribution = 1.0 / Math.max(colPf[xi], 1)
+      // Accumulated totals are point values and interpolate; a rate stamps the
+      // interval it covers, so it holds at its own reading.
+      const val = mode === 'accumulated'
+        ? sampleAt(trace.times, vals, si, dataTime)
+        : vals[si]
 
-      let val: number
-      if (mode === 'accumulated' && si < trace.times.length - 1 && trace.times[si] < dataTime) {
-        const f = (dataTime - trace.times[si]) / (trace.times[si + 1] - trace.times[si])
-        val = vals[si] * (1 - f) + vals[si + 1] * f
-      } else {
-        val = vals[si]
-      }
-
+      // A missing reading is not the same as no rain: it counts toward nothing,
+      // where a reported zero counts toward the column's total but draws no bar.
+      if (val === null) continue
+      if (!isFC) colPf[xi] += 1
       if (val <= 0) continue
 
       // Fill from 0 up to val
       const yTop = Math.max(Math.floor((yMax - val) / (yMax - yMin) * nY), 0)
       const yBot = Math.min(Math.ceil((yMax - 0) / (yMax - yMin) * nY), nY - 1)
       for (let yi = yTop; yi <= yBot; yi++) {
-        target[yi * nX + xi] += contribution
+        target[yi * nX + xi] += 1
       }
     }
     si = 0
+  }
+
+  // Scale each column to the members that reported there. fc/cf count as one
+  // member-equivalent against the ensemble, so both buffers take the same
+  // divisor; the guard covers a column with no ensemble member at all.
+  for (let xi = 0; xi < nX; xi++) {
+    const n = Math.max(colPf[xi], 1)
+    for (let yi = 0; yi < nY; yi++) {
+      const i = yi * nX + xi
+      buf[i] /= n
+      fcBuf[i] /= n
+    }
   }
 
   canvas.width = canvas.offsetWidth
@@ -1249,7 +1352,9 @@ function applyWindUnit(data: ParamData, windUnit: WindUnit): ParamData {
   if (factor === 1 && data.unit === windUnit) return data
   return {
     ...data, unit: windUnit,
-    traces: data.traces.map(t => ({ ...t, values: t.values.map(v => v * factor) })),
+    // Scaling has to preserve absence: `null * factor` is 0, which would turn a
+    // missing reading into a real calm.
+    traces: data.traces.map(t => ({ ...t, values: t.values.map(v => v === null ? null : v * factor) })),
   }
 }
 
@@ -1279,7 +1384,7 @@ function renderStripCanvas(
   const transform = strip.ramp === 'precip'
     ? (t: Trace) => precipRate(t.values, t.times)
     : (strip.ramp === 'wind' || strip.ramp === 'wind-pl')
-    ? (t: Trace) => t.values.map(v => v * KMH_FACTOR)
+    ? (t: Trace) => t.values.map(v => v === null ? null : v * KMH_FACTOR)
     : (t: Trace) => t.values
   const realTraces = pd.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
                               .map(t => ({ ...t, values: transform(t) }))
@@ -1308,11 +1413,15 @@ function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Rec
   for (const ut of wantedU) {
     const vt = vMap.get(`${ut.run_id}:${ut.member_type}:${ut.member}`)
     if (!vt) continue
-    const len = Math.min(ut.times.length, vt.times.length)
-    for (let i = 0; i < len; i++) {
+    // Matched on run, so u and v share one grid by reference: index i is the
+    // same instant in both. A rose needs both components, so a gap in either
+    // drops that instant rather than pairing it with the wrong one.
+    for (let i = 0; i < ut.times.length; i++) {
+      const u = ut.values[i], v = vt.values[i]
+      if (u === null || v === null) continue
       const ms = ut.times[i]
       if (!byTime.has(ms)) byTime.set(ms, [])
-      byTime.get(ms)!.push({ u: ut.values[i], v: vt.values[i] })
+      byTime.get(ms)!.push({ u, v })
     }
   }
 
