@@ -65,6 +65,7 @@ def write_netcdf(path, var_name, units, value, grid, *, forecast_period,
             h = ds.createVariable("height", "f4", ())
             h.units = "m"
             h.standard_name = "height"
+            h.positive = "up"
             h[...] = height
         if realizations is None:
             v = ds.createVariable(var_name, "f4", ("latitude", "longitude"), zlib=True)
@@ -77,6 +78,60 @@ def write_netcdf(path, var_name, units, value, grid, *, forecast_period,
                 v[i] = np.full((nj, ni), value + r, dtype=np.float32)
         v.units = units
         v.standard_name = var_name
+    finally:
+        ds.close()
+
+
+def write_netcdf_cloud_cover(
+    path, grid, *, forecast_period, realizations,
+    dimension_order=("realization", "height", "latitude", "longitude"),
+    period=None,
+):
+    """Write a small MOGREPS-shaped multi-height cloud fraction file."""
+    nj, ni = grid["nj"], grid["ni"]
+    lat = grid["lat0"] + np.arange(nj) * grid["dlat"]
+    lon = grid["lon0"] + np.arange(ni) * grid["dlon"]
+    heights = np.array([100, 500], dtype=np.float32)
+    ds = netCDF4.Dataset(path, "w")
+    try:
+        ds.createDimension("latitude", nj)
+        ds.createDimension("longitude", ni)
+        ds.createDimension("height", len(heights))
+        ds.createDimension("realization", len(realizations))
+        if period is not None:
+            ds.createDimension("bnds", 2)
+        ds.createVariable("latitude", "f4", ("latitude",))[:] = lat
+        ds.createVariable("longitude", "f4", ("longitude",))[:] = lon
+        height = ds.createVariable("height", "f4", ("height",))
+        height[:] = heights
+        height.units = "m"
+        height.positive = "up"
+        ds.createVariable("realization", "i4", ("realization",))[:] = realizations
+        fp = ds.createVariable("forecast_period", "i4", ())
+        fp.units = "seconds"
+        fp[...] = forecast_period
+        if period is not None:
+            fpb = ds.createVariable("forecast_period_bnds", "i4", ("bnds",))
+            fpb[:] = [forecast_period - period * 3600, forecast_period]
+            fp.bounds = "forecast_period_bnds"
+        v = ds.createVariable(
+            "cloud_volume_fraction_in_atmosphere_layer", "f4",
+            dimension_order, zlib=True,
+        )
+        v.units = "1"
+        v.long_name = "cloud_volume_fraction_in_atmosphere_layer"
+        canonical = np.empty(
+            (len(realizations), len(heights), nj, ni), dtype=np.float32,
+        )
+        for i, member in enumerate(realizations):
+            offset = 0.05 * member
+            canonical[i, 0] = 0.25 + offset
+            canonical[i, 1] = 0.75 + offset
+        axes = [
+            ("realization", "height", "latitude", "longitude").index(dim)
+            for dim in dimension_order
+        ]
+        v[:] = np.transpose(canonical, axes)
     finally:
         ds.close()
 
@@ -123,6 +178,7 @@ def write_netcdf_laea(path, var_name, units, value, grid, *, forecast_period,
             h = ds.createVariable("height", "f4", ())
             h.units = "m"
             h.standard_name = "height"
+            h.positive = "up"
             h[...] = height
         dims = ("projection_y_coordinate", "projection_x_coordinate")
         if realizations is None:
@@ -437,6 +493,23 @@ def main_netcdf():
     p = FIXTURE_DIR / "mo_ens_2t.nc"
     write_netcdf(p, "air_temperature", "K", 283.15, _MO_20KM,
                  forecast_period=3600, realizations=[0, 1, 2], height=1.5)
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    # MOGREPS-G-shaped multi-height cloud fraction, step 1.
+    p = FIXTURE_DIR / "mo_ens_cloud_cover.nc"
+    write_netcdf_cloud_cover(
+        p, _MO_20KM, forecast_period=3600, realizations=[0, 1],
+    )
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    p = FIXTURE_DIR / "mo_ens_cloud_cover_reordered.nc"
+    write_netcdf_cloud_cover(
+        p, _MO_20KM, forecast_period=3600, realizations=[0, 1],
+        dimension_order=("height", "realization", "latitude", "longitude"),
+    )
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    p = FIXTURE_DIR / "mo_ens_cloud_cover_accum.nc"
+    write_netcdf_cloud_cover(
+        p, _MO_20KM, forecast_period=3600, realizations=[0, 1], period=1,
+    )
     print(f"wrote {p} ({p.stat().st_size} bytes)")
     # Deterministic UM precip accumulation, 10 km, PT01H window (step 1):
     # 0.0005 m lwe = 0.5 mm. period=1 writes forecast_period_bnds=[0,3600]

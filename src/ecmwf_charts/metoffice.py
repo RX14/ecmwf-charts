@@ -2,8 +2,9 @@
 
 All four products are UM configurations, split along two axes: domain (global
 lat/lon vs UK 2 km LAEA) and deterministic vs ensemble. Each publishes NetCDF
-on public anonymous S3 buckets (eu-west-2), one file per (param, step). The
-ingester reads each file's CF metadata to self-identify the param
+on public anonymous S3 buckets (eu-west-2), generally one file per
+(param, step), with some files containing multiple level-qualified parameters.
+The ingester reads each file's CF metadata to self-identify the params
 (standard_name + height coord, forecast_period_bnds for accumulation windows),
 so the source only has to enumerate keys and stream the bytes — it never tells
 the reader what's inside a file.
@@ -100,10 +101,22 @@ _METOFFICE_NAMES = {
     "skt":    "temperature_at_surface",
 }
 
+_METOFFICE_LEVEL_NAMES = {
+    ("cc", "heightAboveGround"): "cloud_amount_on_height_levels",
+}
+_METOFFICE_CLOUD_HEIGHTS = [
+    5, 10, 20, 30, 50, 75, 100, 150, 200, 250, 300,
+    400, 500, 600, 700, 800, 1000, 1250, 1500, 1750,
+    2000, 2250, 2500, 2750, 3000, 3250, 3500, 3750,
+    4000, 4500, 5000, 5500, 6000,
+]
+_METOFFICE_CLOUD_PARAMS = [f"cc@{height}m" for height in _METOFFICE_CLOUD_HEIGHTS]
+
 
 class MetOfficeSource:
-    """Met Office NetCDF on public S3. One file per (param, step); download
-    streams the whole object via the shared anonymous-S3 helper. The scheduler
+    """Met Office NetCDF on public S3. Files may contain one or more logical
+    parameters per step; downloads stream the whole object via the shared
+    anonymous-S3 helper. The scheduler
     detects/chases via httpx HEAD on the same HTTPS URL.
 
     ``run_prefix`` is a callable mapping init_time to the bucket key prefix —
@@ -160,12 +173,29 @@ class MetOfficeSource:
         mt = self.member_types[0]
         files: list[RemoteFile] = []
 
-        instant = [p for p in self.params if p in _METOFFICE_NAMES]
+        instant: dict[str, set[str]] = {}
+        for code in self.params:
+            if code in _METOFFICE_NAMES:
+                name = _METOFFICE_NAMES[code]
+            else:
+                param = Param.from_code(code)
+                name = _METOFFICE_LEVEL_NAMES.get((param.wmo_short, param.leveltype))
+            if name is not None:
+                instant.setdefault(name, set()).add(code)
+
         for step in steps:
-            for code in instant:
-                if step == 0 and code in self._no_step0_params:
+            for name, codes in instant.items():
+                step_codes = frozenset(
+                    code for code in codes
+                    if step != 0 or code not in self._no_step0_params
+                )
+                if not step_codes:
                     continue
-                files.append(self._file(init_time, step, code, _METOFFICE_NAMES[code], mt))
+                files.append(self._file(
+                    init_time, step, name, mt, step_codes,
+                ))
+
+        # Precip windows are handled separately below.
 
         # Precip windows we ingest, as hours (tp~1h → 1). A step gap produces
         # an accumulation file only for windows in this set, so a grid gap we
@@ -179,15 +209,18 @@ class MetOfficeSource:
                 if prev is not None:
                     window = step - prev
                     if window in precip_windows:
+                        code = f"tp~{window}h"
                         files.append(self._file(
-                            init_time, step, f"tp~{window}h",
-                            f"precipitation_accumulation-PT{window:02d}H", mt,
+                            init_time, step,
+                            f"precipitation_accumulation-PT{window:02d}H",
+                            mt, frozenset({code}),
                         ))
                 prev = step
         return files
 
     def _file(
-        self, init_time: datetime, step: int, code: str, mo_name: str, mt: str,
+        self, init_time: datetime, step: int, mo_name: str, mt: str,
+        codes: frozenset[str],
     ) -> RemoteFile:
         valid = init_time + timedelta(hours=step)
         filename = f"{valid:%Y%m%dT%H%M}Z-PT{step:04d}H00M-{mo_name}.nc"
@@ -195,14 +228,15 @@ class MetOfficeSource:
             f"https://{self._bucket}.s3.{_MO_REGION}.amazonaws.com/"
             f"{self._run_prefix(init_time)}{filename}"
         )
-        ep = frozenset({code})
         return RemoteFile(
             url=url,
-            relative_path=f"{mt}_{code}_{step:03d}.nc",
+            relative_path=f"{mt}_{mo_name}_{step:03d}.nc",
             member_type=mt,
             dedup_key=url,
-            expected_params=ep,
-            expected_outputs=forecast_outputs(self.member_types_for(init_time), ep, step),
+            expected_params=codes,
+            expected_outputs=forecast_outputs(
+                self.member_types_for(init_time), codes, step,
+            ),
         )
 
     def download(self, file: RemoteFile, target: Path) -> None:
@@ -250,8 +284,8 @@ _METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
 # the deterministic product omits net shortwave, so it can't serve MRT and
 # would 404 chasing a file that doesn't exist.
 _METOFFICE_RADIATION = ["ssrd", "fdir", "ssr", "strd", "skt"]
-_UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
-_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + ["tp~1h", "tp~3h"]  # no 6 h window
+_UM_DET_PARAMS = _METOFFICE_SURFACE + _METOFFICE_CLOUD_PARAMS + ["tp~1h", "tp~3h", "tp~6h"]
+_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + _METOFFICE_CLOUD_PARAMS + ["tp~1h", "tp~3h"]  # no 6 h window
 # UKV mirrors the global deterministic: no net shortwave, so no radiation / no
 # full UTCI. All-hourly steps mean only the 1 h precip window ever occurs.
 _UKV_PARAMS = _METOFFICE_SURFACE + ["tp~1h"]

@@ -24,7 +24,10 @@ from dataclasses import dataclass
 
 _UNIT_TO_LEVELTYPE = {
     "hPa": "isobaricInhPa",
+    "m": "heightAboveGround",
 }
+
+_LEVELTYPE_TO_UNIT = {value: key for key, value in _UNIT_TO_LEVELTYPE.items()}
 
 # Generic WMO shortNames we ingest at pressure levels. Value is the
 # display unit; the leveltype is always ``isobaricInhPa`` for these and
@@ -32,6 +35,15 @@ _UNIT_TO_LEVELTYPE = {
 _PRESSURE_PARAMS = {
     "t": "°C",
 }
+
+# Generic WMO shortNames that may be qualified by a geometric height.
+# The source advertises the levels it actually publishes; Param only validates
+# the qualifier syntax, just as it does for arbitrary pressure levels.
+_HEIGHT_PARAMS = {
+    "cc": "%",
+}
+
+_LEVEL_PARAMS = {**_PRESSURE_PARAMS, **_HEIGHT_PARAMS}
 
 # Flat WMO param IDs (no ``@``): each is its own atomic identity with
 # leveltype + level baked into the definition. Some decompose as
@@ -94,7 +106,7 @@ _FLAT_PARAMS = {
 # Office PL self-skips without a dedicated guard (the all-levels PL files
 # are hundreds of MB; we don't ingest them). Adding PL later is a new
 # branch keyed on the ``pressure`` coordinate, not an entry here.
-_NETCDF_CF_TO_SHORT: dict[tuple[str, float | None], str] = {
+_NETCDF_SURFACE_TO_SHORT: dict[tuple[str, float | None], str] = {
     ("air_temperature", 1.5):                        "2t",
     ("dew_point_temperature", 1.5):                  "2d",
     ("wind_speed", 10.0):                            "10si",
@@ -109,6 +121,10 @@ _NETCDF_CF_TO_SHORT: dict[tuple[str, float | None], str] = {
     ("net_downward_shortwave_flux_in_air", None):               "ssr",
     ("surface_downwelling_longwave_flux_in_air", None):         "strd",
     ("surface_temperature", None):                              "skt",
+}
+
+_NETCDF_LEVEL_TO_SHORT: dict[str, str] = {
+    "cloud_volume_fraction_in_atmosphere_layer": "cc",
 }
 
 
@@ -179,6 +195,8 @@ class Param:
         s = self.wmo_short
         if self.leveltype == "isobaricInhPa":
             s += f"@{self.level}hPa"
+        elif self.leveltype == "heightAboveGround" and self.wmo_short in _HEIGHT_PARAMS:
+            s += f"@{self.level}m"
         if self.period is not None:
             s += f"~{self.period}h"
         return s
@@ -210,10 +228,14 @@ class Param:
         if short in _FLAT_PARAMS:
             lt, lvl, unit = _FLAT_PARAMS[short]
             return cls(wmo_short=short, leveltype=lt, level=lvl, display_unit=unit)
-        if short in _PRESSURE_PARAMS and leveltype == "isobaricInhPa":
+        if (
+            short in _PRESSURE_PARAMS and leveltype == "isobaricInhPa"
+        ) or (
+            short in _HEIGHT_PARAMS and leveltype == "heightAboveGround"
+        ):
             return cls(
                 wmo_short=short, leveltype=leveltype, level=level,
-                display_unit=_PRESSURE_PARAMS[short],
+                display_unit=_LEVEL_PARAMS[short],
             )
         raise ValueError(
             f"unrecognized param: short={short!r} leveltype={leveltype!r} level={level}"
@@ -228,21 +250,33 @@ class Param:
         ``standard_name``, the value of its ``height`` coordinate (metres,
         or None for column quantities), and -- for accumulations -- the
         window in hours. The (standard_name, height) pair resolves to a
-        flat WMO short via ``_NETCDF_CF_TO_SHORT``; the short then carries
-        the canonical leveltype/level/unit from ``_FLAT_PARAMS``. ``period``
-        attaches the accumulation window (``tp`` -> ``tp~Nh``). Raises
-        ValueError for any (name, height) we don't ingest -- the reader
+        flat WMO short via ``_NETCDF_SURFACE_TO_SHORT``; level-bearing
+        variables resolve through ``_NETCDF_LEVEL_TO_SHORT`` and their
+        supplied height. ``period`` attaches the accumulation window
+        (``tp`` -> ``tp~Nh``). Raises ValueError for fields we don't ingest;
+        the reader
         treats that as "skip this file", which is how pressure-level files
         (no height coordinate) and unwanted diagnostics fall away."""
-        short = _NETCDF_CF_TO_SHORT.get((standard_name, height))
-        if short is None:
-            raise ValueError(
-                f"unrecognized NetCDF field: standard_name={standard_name!r} "
-                f"height={height!r}"
+        short = _NETCDF_SURFACE_TO_SHORT.get((standard_name, height))
+        if short is not None:
+            leveltype, level, unit = _FLAT_PARAMS[short]
+            return cls(wmo_short=short, leveltype=leveltype, level=level,
+                       display_unit=unit, period=period)
+
+        level_short = _NETCDF_LEVEL_TO_SHORT.get(standard_name)
+        if level_short is not None and height is not None:
+            return cls(
+                wmo_short=level_short,
+                leveltype="heightAboveGround",
+                level=int(height),
+                display_unit=_LEVEL_PARAMS[level_short],
+                period=period,
             )
-        leveltype, level, unit = _FLAT_PARAMS[short]
-        return cls(wmo_short=short, leveltype=leveltype, level=level,
-                   display_unit=unit, period=period)
+
+        raise ValueError(
+            f"unrecognized NetCDF field: standard_name={standard_name!r} "
+            f"height={height!r}"
+        )
 
     @classmethod
     def from_code(cls, code: str) -> "Param":
@@ -264,8 +298,8 @@ class Param:
 
         if "@" in code:
             short, levelpart = code.split("@", 1)
-            if short not in _PRESSURE_PARAMS:
-                raise ValueError(f"unknown pressure-level short: {short!r}")
+            if short not in _LEVEL_PARAMS:
+                raise ValueError(f"unknown level-qualified short: {short!r}")
             m = _LEVELPART_RE.match(levelpart)
             if m is None or m.group(2) not in _UNIT_TO_LEVELTYPE:
                 raise ValueError(f"malformed level suffix: {levelpart!r}")
@@ -273,7 +307,7 @@ class Param:
                 wmo_short=short,
                 leveltype=_UNIT_TO_LEVELTYPE[m.group(2)],
                 level=int(m.group(1)),
-                display_unit=_PRESSURE_PARAMS[short],
+                display_unit=_LEVEL_PARAMS[short],
                 period=period,
             )
         if code not in _FLAT_PARAMS:

@@ -33,6 +33,29 @@ class TestFromCode:
         # @-suffix — verifies the table is consulted.
         assert Param.from_code("t@850hPa").display_unit == "°C"
 
+    @pytest.mark.parametrize("height", [5, 10, 100, 500, 1500, 6000])
+    def test_cloud_volume_fraction_height_level_code(self, height):
+        p = Param.from_code(f"cc@{height}m")
+        assert p.wmo_short == "cc"
+        assert p.leveltype == "heightAboveGround"
+        assert p.level == height
+        assert p.display_unit == "%"
+        assert p.code == f"cc@{height}m"
+
+    def test_cloud_volume_fraction_rejects_missing_or_malformed_unit(self):
+        with pytest.raises(ValueError):
+            Param.from_code("cc")
+        with pytest.raises(ValueError):
+            Param.from_code("cc@500")
+
+    def test_cloud_volume_fraction_accepts_pressure_qualifier(self):
+        assert Param.from_code("cc@500hPa").code == "cc@500hPa"
+
+    def test_cloud_volume_fraction_accepts_arbitrary_height(self):
+        # Like pressure-level params, the identifier parser represents the
+        # level axis; source availability determines which levels are native.
+        assert Param.from_code("cc@15m").level == 15
+
     def test_flat_wmo_id_pulls_full_metadata_from_table(self):
         # No @, so the whole code is the lookup key. Verifies the
         # leveltype/level/unit triple gets unpacked into the Param.
@@ -181,12 +204,34 @@ class TestFromNetcdf:
         p = Param.from_netcdf("cloud_area_fraction")
         assert p.wmo_short == "tcc"
 
+    def test_vertical_cloud_fraction_maps_to_height_qualified_cc(self):
+        p = Param.from_netcdf(
+            "cloud_volume_fraction_in_atmosphere_layer", height=500.0,
+        )
+        assert p == Param("cc", "heightAboveGround", 500, "%")
+        assert p.code == "cc@500m"
+
     def test_typed_cloud_standard_name_is_unrecognised(self):
         # Low cloud is a distinct standard_name we don't ingest -- it must
         # not collide with total cloud. Proves disambiguation is by name,
         # not a substring match.
         with pytest.raises(ValueError):
             Param.from_netcdf("low_type_cloud_area_fraction")
+
+    def test_generic_height_qualified_cc_accepts_arbitrary_level(self):
+        # Source availability, not Param syntax, constrains MOGREPS-G levels.
+        assert Param.from_code("cc@15m").code == "cc@15m"
+
+    def test_pressure_qualified_cc_is_a_valid_generic_param(self):
+        # Pressure-coordinate NetCDF support is future work, but the canonical
+        # Param syntax is shared with existing pressure-level parameters.
+        assert Param.from_code("cc@500hPa").code == "cc@500hPa"
+
+    def test_generic_height_qualified_cc_requires_height_units(self):
+        with pytest.raises(ValueError):
+            Param.from_code("cc")
+        with pytest.raises(ValueError):
+            Param.from_code("cc@500")
 
     def test_precip_accumulation_window_becomes_period_code(self):
         # The accumulation window (hours, from forecast_period_bnds) is the

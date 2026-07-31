@@ -393,12 +393,14 @@ def read_netcdf_fields(
     unit + conversion come from the variable's ``units`` via the shared
     ``_UNIT_CONVERSIONS`` table.
 
-    A Met Office file holds one diagnostic at one step: a single data
-    variable over the grid's spatial dims -- ``(latitude, longitude)`` for the
-    global (lat/lon) products or ``(projection_y_coordinate,
-    projection_x_coordinate)`` for the UK (LAEA) products -- optionally with a
-    leading ``realization``. Deterministic files yield a single Field at
-    member 0; ensemble files yield one per realization. ``member_type`` is the
+    A Met Office file holds one diagnostic or a multi-level diagnostic at one
+    step. The data variable uses the grid's spatial dims -- ``(latitude,
+    longitude)`` for global (lat/lon) products or
+    ``(projection_y_coordinate, projection_x_coordinate)`` for UK (LAEA)
+    products -- optionally with ``realization`` and ``height`` dimensions.
+    Each emitted Field is still one 2D spatial slice; deterministic files use
+    member 0 and ensemble files yield one per realization and level.
+    ``member_type`` is the
     file-declared mt the caller passes; the router rewrites it (the ef ->
     cf/pf split) downstream.
 
@@ -416,50 +418,63 @@ def read_netcdf_fields(
                 or ("projection_x_coordinate" in v.dimensions
                     and "projection_y_coordinate" in v.dimensions)
             )
-            height = float(ds["height"][...]) if "height" in ds.variables else None
-            # An accumulation carries forecast_period_bnds = [start, end]; the
-            # window (end - start) is the ~Nh qualifier, read from the file
-            # rather than the filename's PT0Nh.
+            standard_name = getattr(
+                data_var, "standard_name",
+                getattr(data_var, "long_name", data_var.name),
+            )
+            units = data_var.units
+            if units not in _UNIT_CONVERSIONS:
+                raise ValueError(f"Unknown NetCDF unit {units!r} in {nc_path}")
+            display_unit, add, mul = _UNIT_CONVERSIONS[units]
+            grid_id = _identify_grid_netcdf(ds)
+            step = int(ds["forecast_period"][:]) // 3600
             period = None
             if "forecast_period_bnds" in ds.variables:
                 lo, hi = (int(x) for x in ds["forecast_period_bnds"][:])
                 period = (hi - lo) // 3600
-            try:
-                param = Param.from_netcdf(
-                    data_var.standard_name, height=height, period=period,
-                ).code
-            except ValueError:
-                param = None  # not a field we ingest -- skip the file
 
-            if param is not None and param in expected_params:
-                units = data_var.units
-                if units not in _UNIT_CONVERSIONS:
-                    raise ValueError(
-                        f"Unknown NetCDF unit {units!r} for {param} in {nc_path}"
+            height_var = ds.variables.get("height")
+            if height_var is not None:
+                if getattr(height_var, "units", None) != "m":
+                    raise ValueError(f"height coordinate must use metres in {nc_path}")
+                if getattr(height_var, "positive", None) != "up":
+                    raise ValueError(f"height coordinate must be positive up in {nc_path}")
+
+            if "height" in data_var.dimensions:
+                if height_var is None or height_var.dimensions != ("height",):
+                    raise ValueError(f"height level coordinate is malformed in {nc_path}")
+                levels = list(enumerate(np.asarray(height_var[:], dtype=np.float64)))
+            else:
+                scalar_height = (
+                    float(height_var[...])
+                    if height_var is not None and not height_var.dimensions
+                    else None
+                )
+                levels = [(None, scalar_height)]
+
+            member_axis = data_var.dimensions.index("realization") if "realization" in data_var.dimensions else None
+            members = [int(r) for r in ds["realization"][:]] if member_axis is not None else [0]
+
+            for level_index, level in levels:
+                try:
+                    param = Param.from_netcdf(
+                        standard_name, height=level, period=period,
                     )
-                display_unit, add, mul = _UNIT_CONVERSIONS[units]
-                grid_id = _identify_grid_netcdf(ds)
-                # forecast_period is the lead time in seconds at the step's end
-                # (the accumulation window's closing edge for *_accumulation files).
-                step = int(ds["forecast_period"][:]) // 3600
-
-                if "realization" in data_var.dimensions:
-                    members = [int(r) for r in ds["realization"][:]]
-                    arrays = data_var[:]
-                else:
-                    members = [0]
-                    arrays = [data_var[:]]
-
-                for member, raw in zip(members, arrays):
-                    vals = np.ma.filled(raw, np.nan).astype(np.float32)
-                    vals = (vals + add) * mul
+                except ValueError:
+                    continue
+                if param.code not in expected_params:
+                    continue
+                for member_index, member in enumerate(members):
+                    selectors = [slice(None)] * len(data_var.dimensions)
+                    if level_index is not None:
+                        selectors[data_var.dimensions.index("height")] = level_index
+                    if member_axis is not None:
+                        selectors[member_axis] = member_index
+                    raw = np.ma.filled(data_var[tuple(selectors)], np.nan).astype(np.float32)
+                    vals = (raw + add) * mul
                     fields.append(Field(
-                        param=param,
-                        step=step,
-                        member=member,
-                        member_type=member_type,
-                        vals=vals,
-                        grid_id=grid_id,
+                        param=param.code, step=step, member=member,
+                        member_type=member_type, vals=vals, grid_id=grid_id,
                         display_unit=display_unit,
                         scale_factor=_OM_SCALE_FACTOR[display_unit],
                     ))

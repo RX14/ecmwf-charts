@@ -506,6 +506,26 @@ class TestConvertNetcdfToOm:
         reader.close()
         assert val == pytest.approx(10.0, abs=0.1)
 
+    def test_nc_cloud_cover_splits_levels_and_members(self, tmp_path):
+        from ecmwf_charts.ingester import _convert_to_om
+        from omfiles import OmFileReader
+
+        result = _convert_to_om(
+            FIXTURES / "mo_ens_cloud_cover.nc", tmp_path, "ef",
+            expected_outputs=_outputs(
+                ["cf", "pf"], {"cc@100m", "cc@500m"}, [1],
+            ),
+        )
+        assert sorted(p for p, _, _ in result["cf"]) == ["cc@100m", "cc@500m"]
+        assert sorted(p for p, _, _ in result["pf"]) == ["cc@100m", "cc@500m"]
+        for member_type in ("cf", "pf"):
+            for _, _, path in result[member_type]:
+                reader = OmFileReader(str(path))
+                assert reader.get_child_by_name("data").shape == (
+                    960, 1280, 1 if member_type == "cf" else 1,
+                )
+                reader.close()
+
     def test_nc_ensemble_splits_to_cf_and_pf(self, tmp_path):
         """The MOGREPS-G file carries realizations 0,1,2 in one .nc; member 0
         (control) routes to cf, 1+2 to pf -- the same split as a GRIB ef
@@ -561,6 +581,43 @@ class TestReadNetcdfFields:
         assert len(fields) == 1
         assert fields[0].member == 0
 
+    @pytest.mark.parametrize(("attribute", "value"), [
+        ("units", "ft"),
+        ("positive", "down"),
+    ])
+    def test_height_metadata_must_describe_upward_metres(self, tmp_path, attribute, value):
+        import netCDF4
+        from ecmwf_charts.ingester import read_netcdf_fields
+
+        path = tmp_path / "bad_height.nc"
+        shutil.copy(FIXTURES / "mo_det_2t.nc", path)
+        with netCDF4.Dataset(path, "a") as ds:
+            ds["height"].setncattr(attribute, value)
+        with pytest.raises(ValueError, match="height"):
+            list(read_netcdf_fields(path, "fc", {"2t"}))
+
+    def test_height_coordinate_requires_upward_metre_metadata(self, tmp_path):
+        import netCDF4
+        from ecmwf_charts.ingester import read_netcdf_fields
+
+        path = tmp_path / "missing_height_metadata.nc"
+        shutil.copy(FIXTURES / "mo_det_2t.nc", path)
+        with netCDF4.Dataset(path, "a") as ds:
+            ds["height"].delncattr("positive")
+        with pytest.raises(ValueError, match="positive"):
+            list(read_netcdf_fields(path, "fc", {"2t"}))
+
+    def test_height_coordinate_requires_units_metadata(self, tmp_path):
+        import netCDF4
+        from ecmwf_charts.ingester import read_netcdf_fields
+
+        path = tmp_path / "missing_height_units.nc"
+        shutil.copy(FIXTURES / "mo_det_2t.nc", path)
+        with netCDF4.Dataset(path, "a") as ds:
+            ds["height"].delncattr("units")
+        with pytest.raises(ValueError, match="metres"):
+            list(read_netcdf_fields(path, "fc", {"2t"}))
+
     def test_param_resolved_from_file_metadata(self):
         """air_temperature + height=1.5 self-resolves to 2t -- the caller
         passes only the expected_params filter, never the param identity."""
@@ -574,6 +631,43 @@ class TestReadNetcdfFields:
         from ecmwf_charts.ingester import read_netcdf_fields
         fields = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
         assert {f.member for f in fields} == {0, 1, 2}
+
+    def test_multilevel_cloud_file_supports_dimension_ordering(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(
+            FIXTURES / "mo_ens_cloud_cover_reordered.nc", "ef",
+            {"cc@500m"},
+        ))
+        assert {(f.member, f.param) for f in fields} == {
+            (0, "cc@500m"), (1, "cc@500m"),
+        }
+        assert all(f.vals[0, 0] == pytest.approx((0.75 + 0.05 * f.member) * 100)
+                   for f in fields)
+
+    def test_multilevel_cloud_file_propagates_period_to_each_height(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        fields = list(read_netcdf_fields(
+            FIXTURES / "mo_ens_cloud_cover_accum.nc", "ef", {"cc@100m~1h"},
+        ))
+        assert {(f.member, f.param) for f in fields} == {
+            (0, "cc@100m~1h"), (1, "cc@100m~1h"),
+        }
+
+    def test_multilevel_cloud_file_yields_one_2d_field_per_height(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+
+        fields = list(read_netcdf_fields(
+            FIXTURES / "mo_ens_cloud_cover.nc", "ef",
+            {"cc@100m", "cc@500m"},
+        ))
+        assert {(f.member, f.param) for f in fields} == {
+            (0, "cc@100m"), (0, "cc@500m"),
+            (1, "cc@100m"), (1, "cc@500m"),
+        }
+        assert all(f.vals.shape == (960, 1280) for f in fields)
+        assert all(f.vals[0, 0] == pytest.approx(
+            ((0.25 if f.param == "cc@100m" else 0.75) + 0.05 * f.member) * 100,
+        ) for f in fields)
 
     def test_projected_laea_file_identifies_uk_grid(self):
         """UKV/MOGREPS-UK files store the diagnostic over

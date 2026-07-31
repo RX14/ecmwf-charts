@@ -23,6 +23,7 @@ from ecmwf_charts.metoffice import (
     _uk_ens_prefix,
     _UM_DET_PARAMS,
     _MOGREPS_G_PARAMS,
+    _METOFFICE_CLOUD_PARAMS,
     UKV,
     MOGREPS_UK,
 )
@@ -99,7 +100,7 @@ class TestInstantaneousFiles:
     def test_relative_path_and_suffix(self, mock_office):
         src = det_source(mock_office, params=["2t"])
         files = src.files_for_run(datetime(2026, 5, 28, 0), [24])
-        assert files[0].relative_path == "fc_2t_024.nc"
+        assert files[0].relative_path == "fc_temperature_at_screen_level_024.nc"
         assert files[0].relative_path.endswith(".nc")  # drives the netcdf reader
 
     def test_fc_expected_outputs(self, mock_office):
@@ -112,6 +113,23 @@ class TestInstantaneousFiles:
         src = ens_source(mock_office, params=["2t"])
         f = src.files_for_run(datetime(2026, 5, 28, 0), [24])[0]
         assert f.expected_outputs == frozenset({("cf", "2t", 24), ("pf", "2t", 24)})
+
+    def test_height_cloud_params_share_one_physical_file(self, mock_office):
+        params = ["2t", "cc@100m", "cc@500m"]
+        src = det_source(mock_office, params=params)
+        files = src.files_for_run(datetime(2026, 5, 28, 0), [24])
+        cloud = [f for f in files if "cloud_amount_on_height_levels" in f.url]
+        assert len(cloud) == 1
+        assert cloud[0].expected_params == frozenset({"cc@100m", "cc@500m"})
+        assert cloud[0].expected_outputs == frozenset({
+            ("fc", "cc@100m", 24), ("fc", "cc@500m", 24),
+        })
+
+    def test_cloud_params_are_advertised_by_both_global_products(self):
+        assert set(_METOFFICE_CLOUD_PARAMS) <= set(_UM_DET_PARAMS)
+        assert set(_METOFFICE_CLOUD_PARAMS) <= set(_MOGREPS_G_PARAMS)
+
+
 
 
 class TestPrecipWindows:
@@ -127,29 +145,32 @@ class TestPrecipWindows:
     def test_hourly_gap_gives_1h_window(self, mock_office):
         src = det_source(mock_office, params=["tp~1h", "tp~3h", "tp~6h"])
         files = files_by_relpath(src.files_for_run(datetime(2026, 5, 28, 0), [0, 1, 2]))
-        assert set(files) == {"fc_tp~1h_001.nc", "fc_tp~1h_002.nc"}
-        f = files["fc_tp~1h_001.nc"]
+        assert set(files) == {
+            "fc_precipitation_accumulation-PT01H_001.nc",
+            "fc_precipitation_accumulation-PT01H_002.nc",
+        }
+        f = files["fc_precipitation_accumulation-PT01H_001.nc"]
         assert f.url.endswith("20260528T0100Z-PT0001H00M-precipitation_accumulation-PT01H.nc")
         assert f.expected_outputs == frozenset({("fc", "tp~1h", 1)})
 
     def test_three_hour_gap_gives_3h_window(self, mock_office):
         src = det_source(mock_office, params=["tp~1h", "tp~3h", "tp~6h"])
         files = files_by_relpath(src.files_for_run(datetime(2026, 5, 28, 0), [54, 57]))
-        assert "fc_tp~3h_057.nc" in files
-        f = files["fc_tp~3h_057.nc"]
+        assert "fc_precipitation_accumulation-PT03H_057.nc" in files
+        f = files["fc_precipitation_accumulation-PT03H_057.nc"]
         assert f.url.endswith("-PT0057H00M-precipitation_accumulation-PT03H.nc")
         assert f.expected_outputs == frozenset({("fc", "tp~3h", 57)})
 
     def test_six_hour_gap_gives_6h_window(self, mock_office):
         src = det_source(mock_office, params=["tp~1h", "tp~3h", "tp~6h"])
         files = files_by_relpath(src.files_for_run(datetime(2026, 5, 28, 0), [144, 150]))
-        assert "fc_tp~6h_150.nc" in files
-        f = files["fc_tp~6h_150.nc"]
+        assert "fc_precipitation_accumulation-PT06H_150.nc" in files
+        f = files["fc_precipitation_accumulation-PT06H_150.nc"]
         assert f.url.endswith("-PT0150H00M-precipitation_accumulation-PT06H.nc")
 
     def test_ensemble_precip_splits_cf_pf(self, mock_office):
         src = ens_source(mock_office, params=["tp~1h"])
-        f = files_by_relpath(src.files_for_run(datetime(2026, 5, 28, 0), [0, 1]))["ef_tp~1h_001.nc"]
+        f = files_by_relpath(src.files_for_run(datetime(2026, 5, 28, 0), [0, 1]))["ef_precipitation_accumulation-PT01H_001.nc"]
         assert f.expected_outputs == frozenset({("cf", "tp~1h", 1), ("pf", "tp~1h", 1)})
 
 
