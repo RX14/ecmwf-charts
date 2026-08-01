@@ -36,10 +36,11 @@ def det_source(mock_office, params=None):
     )
 
 
-def ens_source(mock_office, params=None):
+def ens_source(mock_office, params=None, param_steps=None):
     return MetOfficeSource(
         mock_office(), _ENS_BUCKET, _ens_prefix, "ef",
         params if params is not None else _MOGREPS_G_PARAMS,
+        param_steps=param_steps,
     )
 
 
@@ -114,6 +115,18 @@ class TestInstantaneousFiles:
         f = src.files_for_run(datetime(2026, 5, 28, 0), [24])[0]
         assert f.expected_outputs == frozenset({("cf", "2t", 24), ("pf", "2t", 24)})
 
+    def test_pressure_params_skip_unpublished_steps(self, mock_office):
+        src = ens_source(
+            mock_office,
+            params=["cc@500hPa"],
+            param_steps={"cc@500hPa": frozenset({54, 57})},
+        )
+        files = src.files_for_run(datetime(2026, 5, 28, 0), [54, 55, 56, 57])
+        assert [f.relative_path for f in files] == [
+            "ef_cloud_amount_on_pressure_levels_054.nc",
+            "ef_cloud_amount_on_pressure_levels_057.nc",
+        ]
+
     def test_pressure_params_share_two_physical_files(self, mock_office):
         params = ["cc@500hPa", "z@500hPa", "cc@850hPa", "z@850hPa"]
         src = ens_source(mock_office, params=params)
@@ -129,6 +142,7 @@ class TestInstantaneousFiles:
         assert by_name["geopotential_height_on_pressure_levels.nc"].expected_params == frozenset({
             "z@500hPa", "z@850hPa",
         })
+
 
     def test_pressure_params_are_advertised_by_mogreps_g(self):
         assert set(_METOFFICE_PRESSURE_PARAMS) <= set(_MOGREPS_G_PARAMS)

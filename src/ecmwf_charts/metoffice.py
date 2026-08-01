@@ -132,6 +132,7 @@ class MetOfficeSource:
     def __init__(
         self, office, bucket: str, run_prefix, member_type: str,
         params: list[str], no_step0_params: frozenset[str] = frozenset(),
+        param_steps: dict[str, frozenset[int]] | None = None,
         control_hours: frozenset[int] = frozenset(),
     ):
         self._office = office
@@ -143,6 +144,7 @@ class MetOfficeSource:
         # snapshot (fluxes + skin temp start at step 1), unlike MOGREPS-G which
         # carries them from step 0; enumerating them at step 0 would 404.
         self._no_step0_params = no_step0_params
+        self._param_steps = param_steps or {}
         # Init hours whose cycle carries a control member. MOGREPS-UK is
         # time-lagged: only 05/11/17/23z carry realization 0 (→ cf); every
         # other cycle is three perturbed members (pf only). Empty means every
@@ -192,7 +194,9 @@ class MetOfficeSource:
             for name, codes in instant.items():
                 step_codes = frozenset(
                     code for code in codes
-                    if step != 0 or code not in self._no_step0_params
+                    if (code not in self._param_steps or
+                        step in self._param_steps[code])
+                    and (step != 0 or code not in self._no_step0_params)
                 )
                 if not step_codes:
                     continue
@@ -304,6 +308,9 @@ _UM_DET_STEPS_SHORT = list(range(0, 55)) + list(range(57, 70, 3))
 
 # MOGREPS-G: all four cycles identical, hourly to 132 h then 3-hourly to 246 h.
 _MOGREPS_G_STEPS = list(range(0, 133)) + list(range(135, 247, 3))
+_MOGREPS_G_PRESSURE_STEPS = frozenset(
+    list(range(0, 55)) + list(range(57, 247, 3))
+)
 
 # UKV runs every hour in three lengths, all hourly: nowcast (0-12 h), short
 # (0-54 h) at 00/06/09/12/18/21Z, medium (0-120 h) at 03/15Z; every other hour
@@ -358,6 +365,7 @@ MOGREPS_G = ProductConfig(
     source=MetOfficeSource(
         office=MetOfficeOffice, bucket=_ENS_BUCKET, run_prefix=_ens_prefix,
         member_type="ef", params=_MOGREPS_G_PARAMS,
+        param_steps={param: _MOGREPS_G_PRESSURE_STEPS for param in _METOFFICE_PRESSURE_PARAMS},
     ),
 )
 
