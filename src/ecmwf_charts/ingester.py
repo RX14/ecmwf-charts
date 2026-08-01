@@ -78,6 +78,7 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     "%":     1.0,     # 1%
     "m/s":   10.0,    # 0.1 m/s
     "hPa":   10.0,    # 0.1 hPa
+    "m":     1.0,      # 1 m (geopotential height)
     "J/kg":  1.0,     # 1 J/kg
     "g/kg":  100.0,   # 0.01 g/kg
     "degrees": 1.0,   # 1° (wind direction)
@@ -88,6 +89,15 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     # vs ~72% at scale 1).
     "J/m²":  1e-4,
 }
+
+
+def _netcdf_unit_conversion(param: Param, units: str, nc_path: Path) -> tuple[str, float, float]:
+    if param.wmo_short == "z" and units == "m":
+        return "m", 0.0, 1.0
+    try:
+        return _UNIT_CONVERSIONS[units]
+    except KeyError:
+        raise ValueError(f"Unknown NetCDF unit {units!r} in {nc_path}") from None
 
 
 @dataclass(frozen=True)
@@ -384,14 +394,15 @@ def read_netcdf_fields(
 
     Self-describing like ``read_grib_fields``: the param identity is derived
     from the file's CF metadata, not supplied by the caller. The data
-    variable's ``standard_name`` plus its ``height`` coordinate (1.5 m
-    screen, 10 m) and -- for accumulations -- the ``forecast_period_bnds``
-    window resolve to a canonical code via ``Param.from_netcdf``. A field we
-    don't ingest (a pressure-level diagnostic with no height coordinate, an
-    unwanted variable) resolves to no known param and is skipped silently,
-    exactly as ``read_grib_fields`` skips unrecognised messages. The display
-    unit + conversion come from the variable's ``units`` via the shared
-    ``_UNIT_CONVERSIONS`` table.
+    variable's ``standard_name`` plus its scalar or dimensioned ``height`` or
+    ``pressure`` coordinate and -- for accumulations -- the
+    ``forecast_period_bnds`` window resolve to a canonical code via
+    ``Param.from_netcdf``. A field we don't ingest (an unwanted variable)
+    resolves to no known param and is skipped silently, exactly as
+    ``read_grib_fields`` skips unrecognised messages. The display unit +
+    conversion come from the variable's ``units`` via the shared
+    ``_UNIT_CONVERSIONS`` table, with semantic overrides for ambiguous units
+    such as geopotential height.
 
     A Met Office file holds one diagnostic or a multi-level diagnostic at one
     step. The data variable uses the grid's spatial dims -- ``(latitude,
@@ -423,9 +434,6 @@ def read_netcdf_fields(
                 getattr(data_var, "long_name", data_var.name),
             )
             units = data_var.units
-            if units not in _UNIT_CONVERSIONS:
-                raise ValueError(f"Unknown NetCDF unit {units!r} in {nc_path}")
-            display_unit, add, mul = _UNIT_CONVERSIONS[units]
             grid_id = _identify_grid_netcdf(ds)
             step = int(ds["forecast_period"][:]) // 3600
             period = None
@@ -434,40 +442,69 @@ def read_netcdf_fields(
                 period = (hi - lo) // 3600
 
             height_var = ds.variables.get("height")
+            pressure_var = ds.variables.get("pressure")
             if height_var is not None:
                 if getattr(height_var, "units", None) != "m":
                     raise ValueError(f"height coordinate must use metres in {nc_path}")
                 if getattr(height_var, "positive", None) != "up":
                     raise ValueError(f"height coordinate must be positive up in {nc_path}")
-
-            if "height" in data_var.dimensions:
+            uses_height = "height" in data_var.dimensions
+            uses_pressure = "pressure" in data_var.dimensions
+            if uses_height and uses_pressure:
+                raise ValueError(f"multiple vertical dimensions in {nc_path}")
+            if uses_height:
                 if height_var is None or height_var.dimensions != ("height",):
                     raise ValueError(f"height level coordinate is malformed in {nc_path}")
-                levels = list(enumerate(np.asarray(height_var[:], dtype=np.float64)))
+                levels = [
+                    (index, value, None)
+                    for index, value in enumerate(
+                        np.asarray(height_var[:], dtype=np.float64)
+                    )
+                ]
+            elif uses_pressure:
+                if pressure_var is None or pressure_var.dimensions != ("pressure",):
+                    raise ValueError(f"pressure level coordinate is malformed in {nc_path}")
+                if getattr(pressure_var, "units", None) != "Pa":
+                    raise ValueError(f"pressure coordinate must use pascals in {nc_path}")
+                levels = [
+                    (index, None, value)
+                    for index, value in enumerate(
+                        np.asarray(pressure_var[:], dtype=np.float64)
+                    )
+                ]
             else:
                 scalar_height = (
                     float(height_var[...])
                     if height_var is not None and not height_var.dimensions
                     else None
                 )
-                levels = [(None, scalar_height)]
+                levels = [(None, scalar_height, None)]
 
             member_axis = data_var.dimensions.index("realization") if "realization" in data_var.dimensions else None
             members = [int(r) for r in ds["realization"][:]] if member_axis is not None else [0]
 
-            for level_index, level in levels:
+            for level_index, height_level, pressure_level in levels:
                 try:
                     param = Param.from_netcdf(
-                        standard_name, height=level, period=period,
+                        standard_name,
+                        height=height_level,
+                        pressure=pressure_level,
+                        period=period,
                     )
                 except ValueError:
                     continue
                 if param.code not in expected_params:
                     continue
+                display_unit, add, mul = _netcdf_unit_conversion(
+                    param, units, nc_path,
+                )
                 for member_index, member in enumerate(members):
                     selectors = [slice(None)] * len(data_var.dimensions)
                     if level_index is not None:
-                        selectors[data_var.dimensions.index("height")] = level_index
+                        if uses_height:
+                            selectors[data_var.dimensions.index("height")] = level_index
+                        elif uses_pressure:
+                            selectors[data_var.dimensions.index("pressure")] = level_index
                     if member_axis is not None:
                         selectors[member_axis] = member_index
                     raw = np.ma.filled(data_var[tuple(selectors)], np.nan).astype(np.float32)
@@ -478,6 +515,7 @@ def read_netcdf_fields(
                         display_unit=display_unit,
                         scale_factor=_OM_SCALE_FACTOR[display_unit],
                     ))
+
         finally:
             ds.close()
     yield from fields

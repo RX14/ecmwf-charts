@@ -34,6 +34,8 @@ _LEVELTYPE_TO_UNIT = {value: key for key, value in _UNIT_TO_LEVELTYPE.items()}
 # the level varies per message.
 _PRESSURE_PARAMS = {
     "t": "°C",
+    "cc": "%",
+    "z": "m",
 }
 
 # Generic WMO shortNames that may be qualified by a geometric height.
@@ -125,6 +127,11 @@ _NETCDF_SURFACE_TO_SHORT: dict[tuple[str, float | None], str] = {
 
 _NETCDF_LEVEL_TO_SHORT: dict[str, str] = {
     "cloud_volume_fraction_in_atmosphere_layer": "cc",
+}
+
+_NETCDF_PRESSURE_TO_SHORT: dict[str, str] = {
+    "cloud_volume_fraction_in_atmosphere_layer": "cc",
+    "geopotential_height": "z",
 }
 
 
@@ -244,19 +251,18 @@ class Param:
     @classmethod
     def from_netcdf(
         cls, standard_name: str, *,
-        height: float | None = None, period: int | None = None,
+        height: float | None = None, pressure: float | None = None,
+        period: int | None = None,
     ) -> "Param":
         """Construct from a Met Office NetCDF variable's CF metadata: its
-        ``standard_name``, the value of its ``height`` coordinate (metres,
-        or None for column quantities), and -- for accumulations -- the
-        window in hours. The (standard_name, height) pair resolves to a
-        flat WMO short via ``_NETCDF_SURFACE_TO_SHORT``; level-bearing
-        variables resolve through ``_NETCDF_LEVEL_TO_SHORT`` and their
-        supplied height. ``period`` attaches the accumulation window
-        (``tp`` -> ``tp~Nh``). Raises ValueError for fields we don't ingest;
-        the reader
-        treats that as "skip this file", which is how pressure-level files
-        (no height coordinate) and unwanted diagnostics fall away."""
+        ``standard_name``, the value of its ``height`` coordinate (metres)
+        or ``pressure`` coordinate (pascals), and -- for accumulations -- the
+        window in hours. Surface fields resolve through
+        ``_NETCDF_SURFACE_TO_SHORT``; height- and pressure-level variables
+        resolve through their respective metadata mappings. Pressure values
+        are canonicalized to hPa in the resulting code. ``period`` attaches
+        the accumulation window (``tp`` -> ``tp~Nh``). Raises ValueError for
+        fields we don't ingest."""
         short = _NETCDF_SURFACE_TO_SHORT.get((standard_name, height))
         if short is not None:
             leveltype, level, unit = _FLAT_PARAMS[short]
@@ -270,6 +276,16 @@ class Param:
                 leveltype="heightAboveGround",
                 level=int(height),
                 display_unit=_LEVEL_PARAMS[level_short],
+                period=period,
+            )
+
+        pressure_short = _NETCDF_PRESSURE_TO_SHORT.get(standard_name)
+        if pressure_short is not None and pressure is not None:
+            return cls(
+                wmo_short=pressure_short,
+                leveltype="isobaricInhPa",
+                level=int(pressure / 100),
+                display_unit=_LEVEL_PARAMS[pressure_short],
                 period=period,
             )
 

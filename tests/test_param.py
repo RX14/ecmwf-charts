@@ -243,6 +243,18 @@ class TestFromNetcdf:
             "lwe_thickness_of_precipitation_amount", period=3,
         ).code == "tp~3h"
 
+    def test_pressure_level_cloud_fraction_maps_to_cc(self):
+        param = Param.from_netcdf(
+            "cloud_volume_fraction_in_atmosphere_layer", pressure=50000.0,
+        )
+        assert param.code == "cc@500hPa"
+        assert param.display_unit == "%"
+
+    def test_pressure_level_geopotential_height_maps_to_z(self):
+        param = Param.from_netcdf("geopotential_height", pressure=50000.0)
+        assert param.code == "z@500hPa"
+        assert param.display_unit == "m"
+
     def test_pressure_level_temperature_without_height_is_unrecognised(self):
         # A *_on_pressure_levels temperature file's data var carries no
         # height coordinate; (air_temperature, None) isn't in the table, so

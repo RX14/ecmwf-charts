@@ -102,15 +102,20 @@ _METOFFICE_NAMES = {
 }
 
 _METOFFICE_LEVEL_NAMES = {
-    ("cc", "heightAboveGround"): "cloud_amount_on_height_levels",
+    ("cc", "isobaricInhPa"): "cloud_amount_on_pressure_levels",
+    ("z", "isobaricInhPa"): "geopotential_height_on_pressure_levels",
 }
-_METOFFICE_CLOUD_HEIGHTS = [
-    5, 10, 20, 30, 50, 75, 100, 150, 200, 250, 300,
-    400, 500, 600, 700, 800, 1000, 1250, 1500, 1750,
-    2000, 2250, 2500, 2750, 3000, 3250, 3500, 3750,
-    4000, 4500, 5000, 5500, 6000,
+_METOFFICE_PRESSURES = [
+    1000, 975, 950, 925, 900, 850, 800, 750, 700, 650,
+    600, 550, 500, 450, 400, 375, 350, 325, 300, 275,
+    250, 225, 200, 175, 150, 125, 100, 70, 50, 40, 30,
+    20, 10,
 ]
-_METOFFICE_CLOUD_PARAMS = [f"cc@{height}m" for height in _METOFFICE_CLOUD_HEIGHTS]
+_METOFFICE_PRESSURE_PARAMS = [
+    f"{short}@{pressure}hPa"
+    for short in ("cc", "z")
+    for pressure in _METOFFICE_PRESSURES
+]
 
 
 class MetOfficeSource:
@@ -284,8 +289,8 @@ _METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
 # the deterministic product omits net shortwave, so it can't serve MRT and
 # would 404 chasing a file that doesn't exist.
 _METOFFICE_RADIATION = ["ssrd", "fdir", "ssr", "strd", "skt"]
-_UM_DET_PARAMS = _METOFFICE_SURFACE + _METOFFICE_CLOUD_PARAMS + ["tp~1h", "tp~3h", "tp~6h"]
-_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + _METOFFICE_CLOUD_PARAMS + ["tp~1h", "tp~3h"]  # no 6 h window
+_UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
+_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + _METOFFICE_PRESSURE_PARAMS + ["tp~1h", "tp~3h"]  # no 6 h window
 # UKV mirrors the global deterministic: no net shortwave, so no radiation / no
 # full UTCI. All-hourly steps mean only the 1 h precip window ever occurs.
 _UKV_PARAMS = _METOFFICE_SURFACE + ["tp~1h"]

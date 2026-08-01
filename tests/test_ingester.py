@@ -632,6 +632,27 @@ class TestReadNetcdfFields:
         fields = list(read_netcdf_fields(FIXTURES / "mo_ens_2t.nc", "ef", {"2t"}))
         assert {f.member for f in fields} == {0, 1, 2}
 
+    def test_pressure_cloud_and_z_files_yield_pressure_fields(self):
+        from ecmwf_charts.ingester import read_netcdf_fields
+        cloud = list(read_netcdf_fields(
+            FIXTURES / "mo_ens_pressure_cloud.nc", "ef",
+            {"cc@500hPa", "cc@850hPa"},
+        ))
+        z = list(read_netcdf_fields(
+            FIXTURES / "mo_ens_pressure_z.nc", "ef",
+            {"z@500hPa", "z@850hPa"},
+        ))
+        assert {(f.member, f.param) for f in cloud} == {
+            (0, "cc@500hPa"), (0, "cc@850hPa"),
+            (1, "cc@500hPa"), (1, "cc@850hPa"),
+        }
+        assert {(f.member, f.param) for f in z} == {
+            (0, "z@500hPa"), (0, "z@850hPa"),
+        }
+        assert all(f.display_unit == "%" for f in cloud)
+        assert all(f.display_unit == "m" for f in z)
+        assert all(f.vals.shape == (960, 1280) for f in cloud + z)
+
     def test_multilevel_cloud_file_supports_dimension_ordering(self):
         from ecmwf_charts.ingester import read_netcdf_fields
         fields = list(read_netcdf_fields(

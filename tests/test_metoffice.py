@@ -23,7 +23,7 @@ from ecmwf_charts.metoffice import (
     _uk_ens_prefix,
     _UM_DET_PARAMS,
     _MOGREPS_G_PARAMS,
-    _METOFFICE_CLOUD_PARAMS,
+    _METOFFICE_PRESSURE_PARAMS,
     UKV,
     MOGREPS_UK,
 )
@@ -114,21 +114,32 @@ class TestInstantaneousFiles:
         f = src.files_for_run(datetime(2026, 5, 28, 0), [24])[0]
         assert f.expected_outputs == frozenset({("cf", "2t", 24), ("pf", "2t", 24)})
 
-    def test_height_cloud_params_share_one_physical_file(self, mock_office):
-        params = ["2t", "cc@100m", "cc@500m"]
-        src = det_source(mock_office, params=params)
+    def test_pressure_params_share_two_physical_files(self, mock_office):
+        params = ["cc@500hPa", "z@500hPa", "cc@850hPa", "z@850hPa"]
+        src = ens_source(mock_office, params=params)
         files = src.files_for_run(datetime(2026, 5, 28, 0), [24])
-        cloud = [f for f in files if "cloud_amount_on_height_levels" in f.url]
-        assert len(cloud) == 1
-        assert cloud[0].expected_params == frozenset({"cc@100m", "cc@500m"})
-        assert cloud[0].expected_outputs == frozenset({
-            ("fc", "cc@100m", 24), ("fc", "cc@500m", 24),
+        by_name = {f.url.rsplit("-", 1)[-1]: f for f in files}
+        assert set(by_name) == {
+            "cloud_amount_on_pressure_levels.nc",
+            "geopotential_height_on_pressure_levels.nc",
+        }
+        assert by_name["cloud_amount_on_pressure_levels.nc"].expected_params == frozenset({
+            "cc@500hPa", "cc@850hPa",
+        })
+        assert by_name["geopotential_height_on_pressure_levels.nc"].expected_params == frozenset({
+            "z@500hPa", "z@850hPa",
         })
 
-    def test_cloud_params_are_advertised_by_both_global_products(self):
-        assert set(_METOFFICE_CLOUD_PARAMS) <= set(_UM_DET_PARAMS)
-        assert set(_METOFFICE_CLOUD_PARAMS) <= set(_MOGREPS_G_PARAMS)
+    def test_pressure_params_are_advertised_by_mogreps_g(self):
+        assert set(_METOFFICE_PRESSURE_PARAMS) <= set(_MOGREPS_G_PARAMS)
+        assert not set(_METOFFICE_PRESSURE_PARAMS) & set(_UM_DET_PARAMS)
 
+    def test_height_cloud_params_are_not_advertised(self):
+        assert not any(param.startswith("cc@") and param.endswith("m") for param in _UM_DET_PARAMS)
+        assert not any(param.startswith("cc@") and param.endswith("m") for param in _MOGREPS_G_PARAMS)
+
+    def test_pressure_params_are_all_33_levels_for_both_variables(self):
+        assert len(_METOFFICE_PRESSURE_PARAMS) == 66
 
 
 

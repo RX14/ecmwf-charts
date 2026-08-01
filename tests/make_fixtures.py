@@ -136,6 +136,53 @@ def write_netcdf_cloud_cover(
         ds.close()
 
 
+def write_netcdf_pressure_levels(
+    path, grid, *, forecast_period, realizations,
+    var_name, units, values, dimension_order=("realization", "pressure", "latitude", "longitude"),
+    period=None,
+):
+    """Write a Met Office-shaped multi-pressure-level NetCDF file."""
+    nj, ni = grid["nj"], grid["ni"]
+    pressures = np.array([50000, 85000], dtype=np.float32)
+    ds = netCDF4.Dataset(path, "w")
+    try:
+        ds.createDimension("latitude", nj)
+        ds.createDimension("longitude", ni)
+        ds.createDimension("pressure", len(pressures))
+        ds.createDimension("realization", len(realizations))
+        if period is not None:
+            ds.createDimension("bnds", 2)
+        ds.createVariable("latitude", "f4", ("latitude",))[:] = (
+            grid["lat0"] + np.arange(nj) * grid["dlat"]
+        )
+        ds.createVariable("longitude", "f4", ("longitude",))[:] = (
+            grid["lon0"] + np.arange(ni) * grid["dlon"]
+        )
+        pressure = ds.createVariable("pressure", "f4", ("pressure",))
+        pressure[:] = pressures
+        pressure.units = "Pa"
+        ds.createVariable("realization", "i4", ("realization",))[:] = realizations
+        fp = ds.createVariable("forecast_period", "i4", ())
+        fp.units = "seconds"
+        fp[...] = forecast_period
+        if period is not None:
+            fpb = ds.createVariable("forecast_period_bnds", "i4", ("bnds",))
+            fpb[:] = [forecast_period - period * 3600, forecast_period]
+            fp.bounds = "forecast_period_bnds"
+        v = ds.createVariable(var_name, "f4", dimension_order, zlib=True)
+        v.units = units
+        v.long_name = var_name
+        canonical = np.empty((len(realizations), len(pressures), nj, ni), dtype=np.float32)
+        for i, member in enumerate(realizations):
+            for j, value in enumerate(values):
+                canonical[i, j] = value + (0.05 * member if units == "1" else member)
+        axes = [("realization", "pressure", "latitude", "longitude").index(dim)
+                for dim in dimension_order]
+        v[:] = np.transpose(canonical, axes)
+    finally:
+        ds.close()
+
+
 def write_netcdf_laea(path, var_name, units, value, grid, *, forecast_period,
                       realizations=None, height=None, period=None):
     """Write a Met Office UK-shaped NetCDF on a Lambert Azimuthal Equal Area
@@ -509,6 +556,19 @@ def main_netcdf():
     p = FIXTURE_DIR / "mo_ens_cloud_cover_accum.nc"
     write_netcdf_cloud_cover(
         p, _MO_20KM, forecast_period=3600, realizations=[0, 1], period=1,
+    )
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    p = FIXTURE_DIR / "mo_ens_pressure_cloud.nc"
+    write_netcdf_pressure_levels(
+        p, _MO_20KM, forecast_period=3600, realizations=[0, 1],
+        var_name="cloud_volume_fraction_in_atmosphere_layer", units="1",
+        values=[0.25, 0.75],
+    )
+    print(f"wrote {p} ({p.stat().st_size} bytes)")
+    p = FIXTURE_DIR / "mo_ens_pressure_z.nc"
+    write_netcdf_pressure_levels(
+        p, _MO_20KM, forecast_period=3600, realizations=[0],
+        var_name="geopotential_height", units="m", values=[5500.0, 1500.0],
     )
     print(f"wrote {p} ({p.stat().st_size} bytes)")
     # Deterministic UM precip accumulation, 10 km, PT01H window (step 1):
