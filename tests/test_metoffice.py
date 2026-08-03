@@ -144,9 +144,9 @@ class TestInstantaneousFiles:
         })
 
 
-    def test_pressure_params_are_advertised_by_mogreps_g(self):
+    def test_pressure_params_are_advertised_by_both_global_products(self):
+        assert set(_METOFFICE_PRESSURE_PARAMS) <= set(_UM_DET_PARAMS)
         assert set(_METOFFICE_PRESSURE_PARAMS) <= set(_MOGREPS_G_PARAMS)
-        assert not set(_METOFFICE_PRESSURE_PARAMS) & set(_UM_DET_PARAMS)
 
     def test_height_cloud_params_are_not_advertised(self):
         assert not any(param.startswith("cc@") and param.endswith("m") for param in _UM_DET_PARAMS)
