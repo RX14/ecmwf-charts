@@ -294,7 +294,7 @@ _METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
 # the deterministic product omits net shortwave, so it can't serve MRT and
 # would 404 chasing a file that doesn't exist.
 _METOFFICE_RADIATION = ["ssrd", "fdir", "ssr", "strd", "skt"]
-_UM_DET_PARAMS = _METOFFICE_SURFACE + _METOFFICE_PRESSURE_PARAMS + ["tp~1h", "tp~3h", "tp~6h"]
+_UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
 _MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + _METOFFICE_PRESSURE_PARAMS + ["tp~1h", "tp~3h"]  # no 6 h window
 # UKV mirrors the global deterministic: no net shortwave, so no radiation / no
 # full UTCI. All-hourly steps mean only the 1 h precip window ever occurs.
