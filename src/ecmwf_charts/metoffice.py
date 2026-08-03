@@ -267,6 +267,7 @@ class _MetOfficeOffice(Office):
 
     name = "metoffice"
     ingester_workers = 8
+    scheduler_limits = httpx.Limits(max_connections=4, keepalive_expiry=5.0)
 
     def expected_for_run(self, run, since, until):
         """As the default, but drop member types a time-lagged cycle doesn't

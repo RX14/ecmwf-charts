@@ -116,7 +116,28 @@ class Scheduler:
             r = await self._http.head(url, follow_redirects=True)
             return r.status_code
         except httpx.HTTPError as e:
-            log.warning("[%s] HEAD failed: %r", self.config.name, e)
+            log.warning("[%s] HEAD failed for %s: %r", self.config.name, url, e)
+            pool = getattr(getattr(self._http, "_transport", None), "_pool", None)
+            if pool is not None:
+                log.warning("[%s] HEAD pool state: %r", self.config.name, pool)
+                for request in getattr(pool, "_requests", ()):
+                    log.warning(
+                        "[%s] pool request queued=%s method=%s url=%s connection=%r",
+                        self.config.name,
+                        request.is_queued(),
+                        request.request.method.decode(errors="replace"),
+                        request.request.url,
+                        request.connection,
+                    )
+                for connection in getattr(pool, "_connections", ()):
+                    log.warning(
+                        "[%s] pool connection=%r idle=%s available=%s closed=%s",
+                        self.config.name,
+                        connection,
+                        connection.is_idle(),
+                        connection.is_available(),
+                        connection.is_closed(),
+                    )
             return 0
 
     # -- Detect --
