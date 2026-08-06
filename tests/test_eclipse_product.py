@@ -11,8 +11,8 @@ class FakeStore:
     def __init__(self, run):
         self.run = run
 
-    def get_latest_run(self, model):
-        return self.run
+    def list_runs(self, model=None, has_data=False):
+        return [self.run]
 
 
 def test_generate_eclipse_products_renders_complete_target_once(tmp_path, monkeypatch):

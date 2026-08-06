@@ -141,7 +141,10 @@ def open_pf_data(forecasts, pressure_levels: list[str]):
 
 
 def resolve_ensemble_forecasts(store, run, valid_time: str, params: list[str]):
-    """Return forecast records for pf, cf, and fc member types.
+    """Return forecast records for pf and cf member types.
+
+    fc is excluded because the deterministic run lacks pressure-level
+    z/cc fields needed for ray-tracing.
 
     Returns a dict of ``{member_type: {param: ForecastFile}}`` for every
     member type that is complete.  Returns ``None`` when any member type
@@ -151,7 +154,7 @@ def resolve_ensemble_forecasts(store, run, valid_time: str, params: list[str]):
         raise ValueError("params must contain unique logical parameters")
 
     forecasts = store.get_forecasts(run, params)
-    wanted = {"pf", "cf", "fc"}
+    wanted = {"pf", "cf"}
     by_mt: dict[str, dict] = {}
     for forecast in forecasts:
         if forecast.valid_time != valid_time:
@@ -419,23 +422,10 @@ def _atomic_render(risk, bounds, dlat, dlon, path, output_path):
         temporary.unlink(missing_ok=True)
 
 
-def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
-    data_dir = Path(data_dir)
-    path = read_eclipse_path(_ECLIPSE_PATH)
+def _generate_for_run(store, data_dir, eclipse_path, run) -> list[Path]:
     generated = []
-
-    run = store.get_latest_run("ukmo-global")
-    if run is None:
-        log.info("no ukmo-global run available")
-        return generated
-    log.info("latest ukmo-global run: %s", run.id)
-    if not _dem_ready(data_dir, _BOUNDS):
-        log.info("DEM data not ready for bounds %s", _BOUNDS)
-        return generated
-
     run_dir = _run_directory(data_dir, run)
     if not run_dir.is_dir():
-        log.warning("run directory missing: %s", run_dir)
         return generated
     for step in (18, 19):
         valid_time, label = _target(step)
@@ -444,29 +434,50 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
             for aggregation in ("mean", "p90")
         }
         if all(output.exists() for output in outputs.values()):
-            log.info("step %s: all outputs exist, skipping", label)
             continue
         forecasts = resolve_ensemble_forecasts(
             store, run, valid_time, _CALCULATION_PARAMS,
         )
         if forecasts is None:
-            log.info("step %s: forecasts not ready for %s", label, valid_time)
+            log.info("%s step %s: forecasts not ready", run.id, label)
             continue
         try:
             mean, p90 = ensemble_risk_map(
-                forecasts, _LEVELS, path,
+                forecasts, _LEVELS, eclipse_path,
                 bounds=_BOUNDS, dlat=_DLAT, dlon=_DLON,
                 dem_data_dir=data_dir / "copernicus_dem90",
             )
         except (FileNotFoundError, ValueError) as exc:
-            log.warning("step %s: risk map failed: %r", label, exc)
+            log.warning("%s step %s: risk map failed: %r", run.id, label, exc)
             continue
         for aggregation, risk in (("mean", mean), ("p90", p90)):
             if outputs[aggregation].exists():
                 continue
             log.info("rendering %s", outputs[aggregation].name)
-            _atomic_render(risk, _BOUNDS, _DLAT, _DLON, path, outputs[aggregation])
+            _atomic_render(risk, _BOUNDS, _DLAT, _DLON, eclipse_path, outputs[aggregation])
             generated.append(outputs[aggregation])
+    return generated
+
+
+def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
+    data_dir = Path(data_dir)
+    eclipse_path = read_eclipse_path(_ECLIPSE_PATH)
+    generated = []
+
+    if not _dem_ready(data_dir, _BOUNDS):
+        log.info("DEM data not ready for bounds %s", _BOUNDS)
+        return generated
+
+    runs = store.list_runs(model="ukmo-global", has_data=True)
+    if not runs:
+        log.info("no ukmo-global runs available")
+        return generated
+
+    for run in runs:
+        if run.init_time is None:
+            continue
+        generated.extend(_generate_for_run(store, data_dir, eclipse_path, run))
+
     if generated:
         log.info("generated %d eclipse products", len(generated))
     return generated
