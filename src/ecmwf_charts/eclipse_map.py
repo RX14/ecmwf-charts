@@ -78,6 +78,19 @@ def solar_position(lat: float, lon: float, when):
     ).iloc[0]
     return float(result["apparent_elevation"]), float(result["azimuth"])
 
+
+def solar_position_batch(times, lats, lons):
+    """Vectorised solar position for many points at once.
+
+    Returns an (N, 2) array of ``[apparent_elevation, azimuth]``.
+    """
+    import pvlib
+
+    result = pvlib.solarposition.get_solarposition(times, lats, lons)
+    return np.column_stack([result["apparent_elevation"].values,
+                            result["azimuth"].values])
+
+
 def closest_centreline_time(path: EclipsePath, lat: float, lon: float):
     """Return the time of the nearest point on the centreline track."""
     from datetime import datetime, timedelta, timezone
@@ -230,8 +243,9 @@ def ensemble_risk_map(
     nj = round((max_lat - min_lat) / dlat) + 1
     ni = round((max_lon - min_lon) / dlon) + 1
 
-    # Phase 1: compute per-cell observer metadata (shared across member types)
-    cells = []
+    # Phase 1a: compute per-cell event times + DEM
+    cell_lats, cell_lons, cell_events, cell_elevations = [], [], [], []
+    cell_rows, cell_cols = [], []
     with open_dem_data(bounds, dem_data_dir) as dem_data:
         for row in range(nj):
             lat = max_lat - row * dlat
@@ -243,11 +257,25 @@ def ensemble_risk_map(
                 elevation = dem90_elevation(lat, lon, dem_data)
                 if np.isnan(elevation):
                     raise ValueError("DEM data is incomplete")
-                solar_elevation, solar_azimuth = solar_position(lat, lon, event)
-                if solar_elevation < 1.0:
-                    continue
-                cells.append((row, col, lat, lon, elevation,
-                              solar_elevation, solar_azimuth))
+                cell_rows.append(row)
+                cell_cols.append(col)
+                cell_lats.append(lat)
+                cell_lons.append(lon)
+                cell_events.append(event)
+                cell_elevations.append(elevation)
+
+    # Phase 1b: batch solar position for all cells at once
+    import pandas as pd
+    sol = solar_position_batch(
+        pd.DatetimeIndex(cell_events),
+        np.array(cell_lats), np.array(cell_lons),
+    )
+    cells = []
+    for i in range(len(cell_lats)):
+        if sol[i, 0] < 1.0:
+            continue
+        cells.append((cell_rows[i], cell_cols[i], cell_lats[i], cell_lons[i],
+                      cell_elevations[i], sol[i, 0], sol[i, 1]))
 
     # Phase 2: ray-trace each member type with its own forecast grid.
     # cf is appended twice to give it 2× weight in the plain

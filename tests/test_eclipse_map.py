@@ -291,7 +291,11 @@ def test_ensemble_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path
     }
     forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: 0.0)
-    monkeypatch.setattr(eclipse_map, "solar_position", lambda *args: (45.0, 90.0))
+    monkeypatch.setattr(eclipse_map, "solar_position_batch",
+                        lambda times, lats, lons: np.column_stack([
+                            np.full(len(times), 45.0),
+                            np.full(len(times), 90.0),
+                        ]))
     monkeypatch.setattr(eclipse_map, "open_dem_data", _fake_dem)
     calls = []
     monkeypatch.setattr(
@@ -337,7 +341,11 @@ def test_ensemble_risk_map_skips_cells_below_one_degree_solar_elevation(monkeypa
     }
     forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: 0.0)
-    monkeypatch.setattr(eclipse_map, "solar_position", lambda *args: (0.99, 90.0))
+    monkeypatch.setattr(eclipse_map, "solar_position_batch",
+                        lambda times, lats, lons: np.column_stack([
+                            np.full(len(times), 0.99),
+                            np.full(len(times), 90.0),
+                        ]))
     monkeypatch.setattr(eclipse_map, "open_dem_data", _fake_dem)
 
     mean, p90 = eclipse_map.ensemble_risk_map(
