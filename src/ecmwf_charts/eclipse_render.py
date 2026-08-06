@@ -100,10 +100,7 @@ def render_risk_map(
     pixels_per_degree_lat: int = 100,
 ) -> None:
     """Render one risk array as a full-bleed, undecorated PNG map."""
-    min_lat, max_lat, min_lon, max_lon = bounds
-    width, height, transform = _pixel_transform(
-        (min_lon, max_lon, min_lat, max_lat), pixels_per_degree_lat,
-    )
+    width, height, transform = _pixel_transform(bounds, pixels_per_degree_lat)
 
     fig = plt.figure(figsize=(width / 100, height / 100), dpi=100, facecolor="#dcecf4")
     ax = fig.add_axes((0, 0, 1, 1), xlim=(0, width), ylim=(height, 0))
