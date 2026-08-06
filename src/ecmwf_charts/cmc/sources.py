@@ -139,6 +139,23 @@ class CMCSource:
                 out.append(mt)
         return out
 
+    def published_slots(
+        self, init_time: datetime, steps: list[int],
+    ) -> frozenset[tuple[str, str, int]]:
+        """Every (member type, param, step) OM slot this run will produce.
+
+        CMC publishes one file per (param, level, step) with no step
+        sparsity, so this is a plain cross product. GEPS packs all
+        realizations in one file that the ingester splits into cf and pf,
+        which ``stored_member_types`` already reflects.
+        """
+        return frozenset(
+            (mt, param, step)
+            for step in steps
+            for mt in self.stored_member_types
+            for param in self.params
+        )
+
     def download(self, file: RemoteFile, target: Path) -> None:
         _fetch_plain(self._office.http, file.url, target)
 

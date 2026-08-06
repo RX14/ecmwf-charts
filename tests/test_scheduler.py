@@ -334,23 +334,47 @@ class TestStepsFor:
         assert config.steps_for(datetime(2026, 5, 20, 6)) == [0, 6]
 
 
+def _vts(slots):
+    """The distinct valid times in an expected-slot set."""
+    return sorted({vt for _, _, vt in slots})
+
+
+def _mts(slots):
+    """The distinct member types in an expected-slot set."""
+    return sorted({mt for mt, _, _ in slots})
+
+
 class TestExpectedForModel:
-    """expected_for_model unions valid_times and member_types across all configs
-    that share a model identifier."""
+    """expected_for_run unions the slots every config sharing a model
+    identifier publishes."""
 
     def test_aifs_unions_both_configs(self):
         """AIFS has aifs-ens (cf, pf) and aifs-single (fc) — both model='aifs'."""
         init = datetime(2026, 4, 10, 12)
-        vts, mts = expected_for_run(Run("aifs", init), since=init, until=None)
+        slots = expected_for_run(Run("aifs", init), since=init, until=None)
+        vts, mts = _vts(slots), _mts(slots)
         assert len(vts) == len(range(0, 366, 6))
         assert vts[0] == "2026-04-10T12:00:00"
         assert vts[-1] == (init + timedelta(hours=360)).isoformat()
         assert sorted(mts) == ["cf", "fc", "pf"]
 
+    def test_gem_does_not_expect_params_a_bucket_never_stores(self):
+        """GDPS (fc) publishes 2d; GEPS (cf/pf) publish 2r instead. Pairing
+        every param with every member type demands (pf, 2d) and (fc, 2r) --
+        slots nothing ever writes, so sent never reaches expected and the
+        stream polls on after the data has all arrived."""
+        init = datetime(2026, 4, 10, 0)
+        slots = expected_for_run(Run("gem", init), since=init, until=None)
+        pairs = {(mt, param) for mt, param, _ in slots}
+        assert ("fc", "2d") in pairs
+        assert ("pf", "2r") in pairs
+        assert ("pf", "2d") not in pairs
+        assert ("fc", "2r") not in pairs
+
     def test_multi_config_model_unions_member_types(self):
         """IFS has ifs-ens (ef) and ifs-single (fc) — both model='ifs'."""
         init = datetime(2026, 4, 10, 12)
-        _, mts = expected_for_run(Run("ifs", init), since=init, until=None)
+        mts = _mts(expected_for_run(Run("ifs", init), since=init, until=None))
         assert "pf" in mts
         assert "fc" in mts
 
@@ -358,7 +382,8 @@ class TestExpectedForModel:
         """ICON-D2 single and ens share the same steps, but the union
         should still work if they ever diverge."""
         init = datetime(2026, 4, 10, 12)
-        vts, mts = expected_for_run(Run("icon-d2", init), since=init, until=None)
+        slots = expected_for_run(Run("icon-d2", init), since=init, until=None)
+        vts, mts = _vts(slots), _mts(slots)
         assert len(vts) == 49  # hourly 0-48
         assert vts[0] == init.isoformat()
         assert sorted(mts) == ["fc", "pf"]
@@ -367,15 +392,15 @@ class TestExpectedForModel:
         """IFS 06z has shorter step list than 00z."""
         init_00 = datetime(2026, 4, 10, 0)
         init_06 = datetime(2026, 4, 10, 6)
-        vts_00, _ = expected_for_run(Run("ifs", init_00), since=init_00, until=None)
-        vts_06, _ = expected_for_run(Run("ifs", init_06), since=init_06, until=None)
+        vts_00 = _vts(expected_for_run(Run("ifs", init_00), since=init_00, until=None))
+        vts_06 = _vts(expected_for_run(Run("ifs", init_06), since=init_06, until=None))
         assert len(vts_00) > len(vts_06)
 
     def test_since_filters_early_valid_times(self):
         """Valid times before `since` are excluded."""
         init = datetime(2026, 4, 10, 12)
         since = datetime(2026, 4, 11, 12)  # 24h after init
-        vts, _ = expected_for_run(Run("aifs", init), since=since, until=None)
+        vts = _vts(expected_for_run(Run("aifs", init), since=since, until=None))
         assert init.isoformat() not in vts
         assert (init + timedelta(hours=18)).isoformat() not in vts
         assert since.isoformat() in vts  # exactly at since boundary (>=)
@@ -384,7 +409,7 @@ class TestExpectedForModel:
         """Valid times after `until` are excluded."""
         init = datetime(2026, 4, 10, 12)
         until = datetime(2026, 4, 12, 12)  # 48h after init
-        vts, _ = expected_for_run(Run("aifs", init), since=init, until=until)
+        vts = _vts(expected_for_run(Run("aifs", init), since=init, until=until))
         assert until.isoformat() in vts  # exactly at until boundary (<=)
         assert (until + timedelta(hours=6)).isoformat() not in vts
 
@@ -393,14 +418,14 @@ class TestExpectedForModel:
         init = datetime(2026, 4, 10, 12)
         since = datetime(2026, 4, 11, 0)   # 12h after init
         until = datetime(2026, 4, 12, 0)   # 36h after init
-        vts, _ = expected_for_run(Run("aifs", init), since=since, until=until)
+        vts = _vts(expected_for_run(Run("aifs", init), since=since, until=until))
         expected = [(init + timedelta(hours=s)).isoformat() for s in [12, 18, 24, 30, 36]]
         assert vts == expected
 
     def test_since_equals_init_time_includes_first(self):
         """since=init_time includes the init_time itself (step 0)."""
         init = datetime(2026, 4, 10, 12)
-        vts, _ = expected_for_run(Run("aifs", init), since=init, until=None)
+        vts = _vts(expected_for_run(Run("aifs", init), since=init, until=None))
         assert vts[0] == init.isoformat()
 
     def test_analysis_run_enumerates_run_hours(self):
@@ -408,7 +433,8 @@ class TestExpectedForModel:
         init time (step 0, the model analysis), not tiled forecast steps."""
         since = datetime(2026, 4, 10, 0)
         until = datetime(2026, 4, 10, 12)
-        vts, mts = expected_for_run(Run("ifs", None), since=since, until=until)
+        slots = expected_for_run(Run("ifs", None), since=since, until=until)
+        vts, mts = _vts(slots), _mts(slots)
         # IFS_SINGLE has analysis=True, run_hours=[0, 6, 12, 18]. These April
         # runs released long ago, so in [00:00, 12:00] each run hour's init
         # contributes its step-0 analysis: 00:00, 06:00, 12:00 (18z is past
@@ -423,11 +449,11 @@ class TestExpectedForModel:
     def test_analysis_run_excludes_ensemble_member_types(self):
         """Analysis expected set only includes member types from configs with
         ``analysis`` set."""
-        vts, mts = expected_for_run(
+        mts = _mts(expected_for_run(
             Run("ifs", None),
             since=datetime(2026, 4, 10, 0),
             until=datetime(2026, 4, 10, 1),
-        )
+        ))
         # IFS_ENS has analysis=False, so ef should not appear
         assert "ef" not in mts
 
@@ -439,9 +465,10 @@ class TestExpectedForModel:
         # Pin now to 14:00 on the 30th: 00z (rel 07:33) and 06z (rel 12:26)
         # have released; 12z (rel 19:33) and 18z (next-day) have not.
         with _frozen_now(datetime(2026, 5, 30, 14, 0)):
-            vts, mts = expected_for_run(
+            slots = expected_for_run(
                 Run("ifs", None), since=datetime(2026, 5, 30, 0), until=None,
             )
+        vts, mts = _vts(slots), _mts(slots)
         assert "2026-05-30T00:00:00" in vts   # 00z released
         assert "2026-05-30T06:00:00" in vts   # 06z released
         assert "2026-05-30T12:00:00" not in vts   # 12z not released
@@ -456,9 +483,10 @@ class TestExpectedForModel:
         # Pin now to 23:00 on the 30th: the 12z run (release 19:33) has long
         # since published, so any 12z analysis vt is purely a content choice.
         with _frozen_now(datetime(2026, 5, 30, 23, 0)):
-            vts, _ = expected_for_run(
+            slots = expected_for_run(
                 Run("ifs", None), since=datetime(2026, 5, 30, 0), until=None,
             )
+        vts = _vts(slots)
         assert "2026-05-30T12:00:00" in vts       # 12z analysis (step 0)
         assert "2026-05-30T15:00:00" not in vts   # would be 12z step 3 -- gone
 
@@ -470,9 +498,10 @@ class TestExpectedForModel:
         # icon-d2 runs every 3h; at 10:00 the 00/03/06/09z runs are past,
         # 12z onward are future.
         with _frozen_now(datetime(2026, 5, 30, 10, 0)):
-            vts, mts = expected_for_run(
+            slots = expected_for_run(
                 Run("icon-d2", None), since=datetime(2026, 5, 30, 0), until=None,
             )
+        vts, mts = _vts(slots), _mts(slots)
         assert "2026-05-30T09:00:00" in vts        # past init -> expected
         assert "2026-05-30T12:00:00" not in vts    # future init -> not expected
         assert mts == ["an"]
@@ -481,9 +510,10 @@ class TestExpectedForModel:
         """Same regression for CMCProduct (AMQP-driven, no release schedule)."""
         # gem runs 00/12z; at 10:00 only 00z is past.
         with _frozen_now(datetime(2026, 5, 30, 10, 0)):
-            vts, mts = expected_for_run(
+            slots = expected_for_run(
                 Run("gem", None), since=datetime(2026, 5, 30, 0), until=None,
             )
+        vts, mts = _vts(slots), _mts(slots)
         assert "2026-05-30T00:00:00" in vts
         assert "2026-05-30T12:00:00" not in vts
         assert mts == ["an"]
@@ -493,7 +523,7 @@ class TestExpectedForModel:
         member: cf from MOGREPS-UK plus fc from UKV and pf from the perturbed
         members."""
         init = datetime(2026, 7, 7, 5)
-        _, mts = expected_for_run(Run("ukmo-uk", init), since=init, until=None)
+        mts = _mts(expected_for_run(Run("ukmo-uk", init), since=init, until=None))
         assert sorted(mts) == ["cf", "fc", "pf"]
 
     def test_mogreps_uk_non_control_cycle_omits_cf(self):
@@ -501,8 +531,83 @@ class TestExpectedForModel:
         dropped from the expected set — otherwise the run never reaches
         sent==expected and polls forever. fc (UKV) and pf still expected."""
         init = datetime(2026, 7, 7, 0)
-        _, mts = expected_for_run(Run("ukmo-uk", init), since=init, until=None)
+        mts = _mts(expected_for_run(Run("ukmo-uk", init), since=init, until=None))
         assert sorted(mts) == ["fc", "pf"]
+
+    def test_icon_ensemble_runs_a_coarser_cadence_than_the_deterministic(self):
+        """ICON's deterministic and ensemble share a model id but not a step
+        list: 00z runs both to 180h, the deterministic hourly out to 78h and
+        the ensemble 3-hourly past it. Taking the union of valid times and
+        pairing it with both buckets expects the ensemble at deterministic-only
+        steps."""
+        init = datetime(2026, 5, 1, 0)
+        slots = expected_for_run(Run("icon", init), since=init, until=None)
+
+        def vt(step):
+            return (init + timedelta(hours=step)).isoformat()
+
+        fc = {v for mt, _, v in slots if mt == "fc"}
+        pf = {v for mt, _, v in slots if mt == "pf"}
+        assert vt(78) in fc and vt(78) in pf   # both, on the hourly stretch
+        assert vt(81) in fc                    # deterministic keeps going
+        assert vt(81) not in pf                # ensemble has skipped to 3-hourly
+        assert vt(84) in pf                    # ensemble's next step
+        assert pf < fc                         # ensemble steps are a strict subset
+
+    def test_windowed_precip_only_where_the_step_gap_matches(self):
+        """Met Office precip is gap-derived: the accumulation published at a
+        step covers the gap back to the previous one. UM-det is hourly to 54,
+        3-hourly to 144, then 6-hourly, so each window appears only on its own
+        stretch. Expecting every window at every step demands files the bucket
+        never publishes."""
+        init = datetime(2026, 5, 1, 0)
+        slots = expected_for_run(Run("ukmo-global", init), since=init, until=None)
+        fc = {(param, vt) for mt, param, vt in slots if mt == "fc"}
+
+        def vt(step):
+            return (init + timedelta(hours=step)).isoformat()
+
+        assert ("tp~1h", vt(1)) in fc      # hourly stretch
+        assert ("tp~1h", vt(54)) in fc     # last hourly step
+        assert ("tp~3h", vt(57)) in fc     # first 3-hourly gap (57 - 54)
+        assert ("tp~6h", vt(150)) in fc    # first 6-hourly gap (150 - 144)
+        # A window never appears off its own stretch.
+        assert ("tp~3h", vt(30)) not in fc
+        assert ("tp~1h", vt(57)) not in fc
+        assert ("tp~6h", vt(60)) not in fc
+
+    def test_no_precip_accumulation_at_step_zero(self):
+        """An accumulation needs a predecessor, so no window exists at the
+        init time. This is the step-0 slot that would never arrive."""
+        init = datetime(2026, 5, 1, 0)
+        slots = expected_for_run(Run("ukmo-global", init), since=init, until=None)
+        at_init = {param for _, param, vt in slots if vt == init.isoformat()}
+        assert "2t" in at_init
+        assert not {p for p in at_init if p.startswith("tp~")}
+
+    def test_six_hour_window_is_deterministic_only(self):
+        """UM-det carries tp~6h; MOGREPS-G's 3-hourly tail never reaches a
+        6 h gap, so it publishes no such file. Pairing the param with every
+        bucket would demand one from the ensemble."""
+        init = datetime(2026, 5, 1, 0)
+        slots = expected_for_run(Run("ukmo-global", init), since=init, until=None)
+        carrying = {mt for mt, param, _ in slots if param == "tp~6h"}
+        assert carrying == {"fc"}
+
+    def test_mogreps_uk_radiation_starts_at_step_one(self):
+        """MOGREPS-UK omits the step-0 radiation snapshot; the fluxes and skin
+        temperature start at step 1."""
+        init = datetime(2026, 7, 7, 5)  # control cycle, so cf is published
+        slots = expected_for_run(Run("ukmo-uk", init), since=init, until=None)
+        step0 = {param for _, param, vt in slots if vt == init.isoformat()}
+        step1 = {
+            param for _, param, vt in slots
+            if vt == (init + timedelta(hours=1)).isoformat()
+        }
+        for param in ["ssrd", "fdir", "ssr", "strd", "skt"]:
+            assert param not in step0
+            assert param in step1
+        assert "2t" in step0  # instantaneous params are unaffected
 
     def test_each_known_model_has_expected_product_count(self):
         """Structural invariant: shared model identifiers map to the expected

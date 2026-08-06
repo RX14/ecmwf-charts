@@ -28,7 +28,7 @@ from scipy.spatial import cKDTree
 
 from ecmwf_charts.param import Param
 
-from ecmwf_charts.offices import expected_for_run, stored_params
+from ecmwf_charts.offices import expected_for_run
 from ecmwf_charts.store import ForecastFile, Run, Store
 
 _GRIDS_DIR = Path(__file__).parent / "grids"
@@ -592,6 +592,7 @@ class Reader:
         nearest_cache: dict[str, tuple[tuple[slice, ...], float, float]] = {}
         actual_lat, actual_lon = lat, lon
         expected: dict[str, RunExpected] = {}
+        run_slots: dict[str, frozenset[tuple[str, str, str]]] = {}
 
         for run in runs:
             if run.model not in _MODEL_DEFAULT_GRID:
@@ -611,32 +612,29 @@ class Reader:
             if run.init_time is None and since is None:
                 raise ValueError(f"Analysis run {run.id} requires since parameter")
             run_since = since or run.init_time
-            valid_times, member_types = expected_for_run(
+            run_slots[run.id] = expected_for_run(
                 run, since=run_since, until=until,
             )
-            # Union of per-mt natives so a param is kept if any of the
-            # run's buckets serves it (per-mt expected pruning is handled
-            # upstream in the derivation middleware).
-            run_native: set[str] = set()
-            for mt in member_types:
-                run_native |= stored_params(run.model, mt)
+            published = {param for _, param, _ in run_slots[run.id]}
             expected[run.id] = RunExpected(
                 model=run.model,
                 init_time=run.init_time.isoformat() if run.init_time else None,
-                valid_times=valid_times, member_types=member_types,
-                params=[p for p in params if p in run_native],
+                valid_times=sorted({vt for _, _, vt in run_slots[run.id]}),
+                member_types=sorted({mt for mt, _, _ in run_slots[run.id]}),
+                params=[p for p in params if p in published],
             )
 
         # Filter runs to only those with known grids
         runs = [r for r in runs if r.id in expected]
 
         params_meta = [Param.from_code(p) for p in params]
+        # Only slots the products publish, narrowed to what was asked for.
+        requested = set(params)
         expected_keys = {
             (run.id, vt, mt, param)
             for run in runs
-            for vt in expected[run.id].valid_times
-            for mt in expected[run.id].member_types
-            for param in expected[run.id].params
+            for mt, param, vt in run_slots[run.id]
+            if param in requested
         }
 
         stop_event = asyncio.Event()

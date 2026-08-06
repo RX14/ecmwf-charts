@@ -687,7 +687,8 @@ async def derived_stream(
         # inner stream opens. since defaults to run.init_time for forecast
         # runs; analysis runs require a caller-supplied since.
         run_since = since if since is not None else run.init_time
-        _, member_types = expected_for_run(run, since=run_since, until=until)
+        slots = expected_for_run(run, since=run_since, until=until)
+        member_types = sorted({mt for mt, _, _ in slots})
         advertised: set[str] = set()
         for mt in member_types:
             natives = stored_params(run.model, mt)

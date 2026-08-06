@@ -125,28 +125,38 @@ class Office:
 
     def expected_for_run(
         self, run: Run, since: datetime, until: datetime | None,
-    ) -> tuple[list[str], list[str]]:
-        """The Reader contract: given a Run, return (valid_times, member_types)
-        that should exist for that run within [since, until].
+    ) -> frozenset[tuple[str, str, str]]:
+        """The Reader contract: the (member_type, param, valid_time) slots
+        that should exist for ``run`` within [since, until].
 
-        Default implementation walks ``self.products`` reading ProductConfig
-        fields. Works structurally for any product shape exposing ``model``,
-        ``steps_for(hour)``, ``run_hours``, ``analysis``,
-        ``release_minutes_for(hour)``, and ``source.stored_member_types``.
-        Subclasses can override for offices whose product shape or
-        expectations differ.
+        Presence comes from the products; this unions them, projects step
+        to valid time, and applies the window.
+
+        Works structurally for any product shape exposing ``model``,
+        ``steps_for(init_time)``, ``run_hours``,
+        ``source.published_slots(init_time, steps)``,
+        ``analysis``, and ``release_minutes_for(hour)``.
         """
         relevant = [p for p in self.products if p.model == run.model]
 
+        def in_window(vt: datetime) -> bool:
+            return vt >= since and (until is None or vt <= until)
+
+        def slots(p, init: datetime) -> frozenset[tuple[str, str, int]]:
+            """What ``p`` publishes for the run at ``init``. Steps come from
+            the product (they can vary by date and hour), presence from the
+            source."""
+            return p.source.published_slots(init, p.steps_for(init))
+
         if run.init_time is None:
-            # Analysis: each run contributes its init time (step 0 -- the true
-            # analysis), but only for runs that have reached their release
-            # time. Without the release gate the set projects off the schedule
-            # and expects analysis from runs that haven't published yet -- vts
-            # that never arrive, so the stream never reaches sent == expected
-            # and polls forever.
+            # Analysis: each released run contributes its init time (step 0 --
+            # the true analysis). The release gate matters because the run
+            # calendar projects off the schedule into runs that haven't
+            # published yet; expecting those leaves the gate unsatisfiable.
+            # Which params a run's step 0 carries comes from the product, not
+            # from an assumption that every param is present there.
             now = datetime.now()
-            all_vts: set[datetime] = set()
+            out: set[tuple[str, str, str]] = set()
             for p in relevant:
                 if not p.analysis:
                     continue
@@ -157,26 +167,28 @@ class Office:
                         init = day.replace(hour=h)
                         if init + timedelta(minutes=p.release_minutes_for(h)) > now:
                             continue  # run not released yet -- don't expect it
-                        all_vts.add(init)
+                        if not in_window(init):
+                            continue
+                        out |= {
+                            ("an", param, init.isoformat())
+                            for _, param, step in slots(p, init)
+                            if step == 0
+                        }
                     day += timedelta(days=1)
-            valid_times = sorted(
-                vt.isoformat() for vt in all_vts
-                if vt >= since and (until is None or vt <= until)
-            )
-            return valid_times, ["an"]
+            return frozenset(out)
 
-        # Forecast: enumerate steps for this init_time. Step lists may
-        # depend on (date, hour) -- e.g. CMC GEPS extended runs on
-        # Mon/Thu 00Z -- so we pass init_time, not just the hour.
-        all_steps = sorted({s for p in relevant for s in p.steps_for(run.init_time)})
-        valid_times = [
-            (run.init_time + timedelta(hours=s)).isoformat()
-            for s in all_steps
-            if run.init_time + timedelta(hours=s) >= since
-            and (until is None or run.init_time + timedelta(hours=s) <= until)
-        ]
-        member_types = sorted({mt for p in relevant for mt in p.source.stored_member_types})
-        return valid_times, member_types
+        # Forecast: each product declares the (member type, param, step) slots
+        # it publishes for this run, so a param is only ever expected in the
+        # buckets and at the steps that actually carry it. Products sharing a
+        # model union -- GDPS and GEPS are both "gem" but publish different
+        # params, and pairing every param with every bucket would demand slots
+        # neither one writes.
+        return frozenset(
+            (mt, param, (run.init_time + timedelta(hours=step)).isoformat())
+            for p in relevant
+            for mt, param, step in slots(p, run.init_time)
+            if in_window(run.init_time + timedelta(hours=step))
+        )
 
     @property
     def http(self) -> httpx.Client:

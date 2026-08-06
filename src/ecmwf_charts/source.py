@@ -96,6 +96,10 @@ class Source(Protocol):
     @property
     def stored_member_types(self) -> list[str]: ...
 
+    def published_slots(
+        self, init_time: datetime, steps: list[int],
+    ) -> frozenset[tuple[str, str, int]]: ...
+
     def files_for_run(
         self, init_time: datetime, steps: list[int],
     ) -> list[RemoteFile]: ...

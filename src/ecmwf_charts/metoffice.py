@@ -41,7 +41,7 @@ from botocore.config import Config
 
 from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
-from ecmwf_charts.source import RemoteFile, forecast_outputs, _s3_full_file
+from ecmwf_charts.source import RemoteFile, _s3_full_file
 
 
 _MO_REGION = "eu-west-2"
@@ -172,13 +172,18 @@ class MetOfficeSource:
             return [mt for mt in mts if mt != "cf"]
         return mts
 
-    def files_for_run(
-        self, init_time: datetime, steps: list[int],
-    ) -> list[RemoteFile]:
-        """One file per (instantaneous param, step), plus a gap-derived precip
-        accumulation file at each step S≥1 (window = step − previous step)."""
-        mt = self.member_types[0]
-        files: list[RemoteFile] = []
+    def _slots(self, steps: list[int]) -> list[tuple[frozenset[str], str, int]]:
+        """The (param codes, MO filename stem, step) this run publishes, in
+        publication order. One entry per file -- a stem can carry several
+        codes, as the pressure-level cloud files do.
+
+        The single declaration of which params exist at which steps: the
+        download enumeration below and the reader's expected set both read
+        it, so sparsity is stated once. Instantaneous params appear at every
+        step bar those a product omits at step 0 or publishes on its own
+        cadence; precip is gap-derived.
+        """
+        out: list[tuple[frozenset[str], str, int]] = []
 
         instant: dict[str, set[str]] = {}
         for code in self.params:
@@ -200,15 +205,12 @@ class MetOfficeSource:
                 )
                 if not step_codes:
                     continue
-                files.append(self._file(
-                    init_time, step, name, mt, step_codes,
-                ))
-
-        # Precip windows are handled separately below.
+                out.append((step_codes, name, step))
 
         # Precip windows we ingest, as hours (tp~1h → 1). A step gap produces
         # an accumulation file only for windows in this set, so a grid gap we
-        # don't carry never emits a stray code.
+        # don't carry never emits a stray code. Nothing at step 0 -- an
+        # accumulation needs a predecessor.
         precip_windows = {
             Param.from_code(p).period for p in self.params if p.startswith("tp~")
         }
@@ -218,18 +220,47 @@ class MetOfficeSource:
                 if prev is not None:
                     window = step - prev
                     if window in precip_windows:
-                        code = f"tp~{window}h"
-                        files.append(self._file(
-                            init_time, step,
+                        out.append((
+                            frozenset({f"tp~{window}h"}),
                             f"precipitation_accumulation-PT{window:02d}H",
-                            mt, frozenset({code}),
+                            step,
                         ))
                 prev = step
-        return files
+        return out
+
+    def published_slots(
+        self, init_time: datetime, steps: list[int],
+    ) -> frozenset[tuple[str, str, int]]:
+        """Every (member type, param, step) OM slot this run will produce."""
+        mts = self.member_types_for(init_time)
+        return frozenset(
+            (mt, code, step)
+            for codes, _, step in self._slots(steps)
+            for code in codes
+            for mt in mts
+        )
+
+    def files_for_run(
+        self, init_time: datetime, steps: list[int],
+    ) -> list[RemoteFile]:
+        """One download per published slot.
+
+        Each file's slots are the run's slots narrowed to the param and step
+        that file carries, so what the ingester is told to produce can only
+        ever be a subset of what the reader is told to expect.
+        """
+        mt = self.member_types[0]
+        run_slots = self.published_slots(init_time, steps)
+        return [
+            self._file(init_time, step, mo_name, mt, codes, frozenset(
+                s for s in run_slots if s[1] in codes and s[2] == step
+            ))
+            for codes, mo_name, step in self._slots(steps)
+        ]
 
     def _file(
         self, init_time: datetime, step: int, mo_name: str, mt: str,
-        codes: frozenset[str],
+        codes: frozenset[str], outputs: frozenset[tuple[str, str, int]],
     ) -> RemoteFile:
         valid = init_time + timedelta(hours=step)
         filename = f"{valid:%Y%m%dT%H%M}Z-PT{step:04d}H00M-{mo_name}.nc"
@@ -243,9 +274,7 @@ class MetOfficeSource:
             member_type=mt,
             dedup_key=url,
             expected_params=codes,
-            expected_outputs=forecast_outputs(
-                self.member_types_for(init_time), codes, step,
-            ),
+            expected_outputs=outputs,
         )
 
     def download(self, file: RemoteFile, target: Path) -> None:
@@ -268,20 +297,6 @@ class _MetOfficeOffice(Office):
     name = "metoffice"
     ingester_workers = 8
     scheduler_limits = httpx.Limits(max_connections=4, keepalive_expiry=5.0)
-
-    def expected_for_run(self, run, since, until):
-        """As the default, but drop member types a time-lagged cycle doesn't
-        carry. MOGREPS-UK only has a control member on 05/11/17/23z; on the
-        other cycles the default set would expect a cf that never publishes, so
-        the run never reaches sent==expected and polls forever."""
-        valid_times, member_types = super().expected_for_run(run, since, until)
-        if run.init_time is not None:
-            allowed = {
-                mt for p in self.products if p.model == run.model
-                for mt in p.source.member_types_for(run.init_time)
-            }
-            member_types = [mt for mt in member_types if mt in allowed]
-        return valid_times, member_types
 
 
 MetOfficeOffice = _MetOfficeOffice()

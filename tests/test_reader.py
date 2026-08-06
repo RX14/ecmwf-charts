@@ -328,9 +328,20 @@ class TestOmGridAndData:
 
 # -- Helpers --
 
+def _slots(valid_times, member_types, params):
+    """Build an expected-slot set literally, so a test states its own
+    premise rather than borrowing the enumeration under test."""
+    return frozenset(
+        (mt, param, vt)
+        for mt in member_types
+        for param in params
+        for vt in valid_times
+    )
+
+
 def _mock_expected(run, since, until):
-    """Return expected (valid_times, member_types) matching the test fixtures."""
-    return VALID_TIMES, ["cf", "pf"]
+    """The fixture publishes 2t and 2d in both buckets at every valid time."""
+    return _slots(VALID_TIMES, ["cf", "pf"], ["2t", "2d"])
 
 
 async def _collect(async_iter):
@@ -700,7 +711,9 @@ class TestStream:
         reader = Reader(store)
 
         def mock_expected(run, since, until):
-            return [VALID_TIMES[0]], ["cf"]
+            # AIFS publishes t@850hPa; ICON-D2 doesn't.
+            published = {"aifs": ["2t", "t@850hPa"], "icon-d2": ["2t"]}[run.model]
+            return _slots([VALID_TIMES[0]], ["cf"], published)
 
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
             result = await reader.stream(["2t", "t@850hPa"], 52.52, 13.40, [aifs_run, icon_d2_run])
@@ -745,7 +758,7 @@ class TestStream:
         # Constrain expected set to the single registered (cf, step 0) so the
         # poll loop terminates instead of waiting for unregistered data.
         def mock_expected(run, since, until):
-            return [VALID_TIMES[0]], ["cf"]
+            return _slots([VALID_TIMES[0]], ["cf"], ["2t"])
 
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
             # Boston: inside aifs grid, outside the ICON-D2 (Germany) grid
@@ -779,7 +792,7 @@ class TestStream:
         )
 
         def mock_expected(run, since, until):
-            return [vt0, vt6], ["cf"]
+            return _slots([vt0, vt6], ["cf"], ["2t"])
 
         reader = Reader(store)
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
@@ -804,7 +817,7 @@ class TestStream:
         )
 
         def mock_expected(run, since, until):
-            return [vt0, vt6], ["cf"]
+            return _slots([vt0, vt6], ["cf"], ["2t"])
 
         reader = Reader(store)
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):
@@ -841,7 +854,7 @@ class TestStream:
 
         # vt6 will never arrive
         def mock_expected(run, since, until):
-            return [vt0, vt6], ["cf"]
+            return _slots([vt0, vt6], ["cf"], ["2t"])
 
         reader = Reader(store)
         with patch("ecmwf_charts.reader.expected_for_run", side_effect=mock_expected):

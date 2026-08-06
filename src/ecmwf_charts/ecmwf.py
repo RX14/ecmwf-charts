@@ -24,7 +24,7 @@ import httpx
 
 from ecmwf_charts.param import Param
 from ecmwf_charts.products import Office, ProductConfig
-from ecmwf_charts.source import RemoteFile, forecast_outputs, _fetch_plain
+from ecmwf_charts.source import RemoteFile, _fetch_plain
 
 log = logging.getLogger(__name__)
 
@@ -260,12 +260,34 @@ class ECMWFSource:
             return self.stream[hour]
         return self.stream
 
+    def published_slots(
+        self, init_time: datetime, steps: list[int],
+    ) -> frozenset[tuple[str, str, int]]:
+        """Every (member type, param, step) OM slot this run will produce.
+
+        A bulk grib carries the source's whole param list, and every step
+        carries every param, so this is a plain cross product -- no step
+        sparsity to declare.
+        """
+        return frozenset(
+            (mt, param, step)
+            for step in steps
+            for mt in self.stored_member_types
+            for param in self.params
+        )
+
     def files_for_run(
         self, init_time: datetime, steps: list[int],
     ) -> list[RemoteFile]:
-        """All files for a run in publication order (step ascending, cf before pf)."""
+        """All files for a run in publication order (step ascending, cf before pf).
+
+        Each file's slots are the run's slots narrowed to the bucket and step
+        that file feeds, so what the ingester is told to produce can only ever
+        be a subset of what the reader is told to expect.
+        """
         stream = self._stream_for(init_time.hour)
         expected = frozenset(self.params)
+        run_slots = self.published_slots(init_time, steps)
         files = []
         for step in steps:
             for mt in self.member_types:
@@ -277,7 +299,9 @@ class ECMWFSource:
                     member_type=mt,
                     dedup_key=ref.url,
                     expected_params=expected,
-                    expected_outputs=forecast_outputs([stored_mt], expected, step),
+                    expected_outputs=frozenset(
+                        s for s in run_slots if s[0] == stored_mt and s[2] == step
+                    ),
                 ))
         return files
 

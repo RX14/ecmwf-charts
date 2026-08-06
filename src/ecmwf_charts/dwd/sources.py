@@ -138,6 +138,22 @@ class _DWDSourceBase:
     def stored_member_types(self) -> list[str]:
         return self.member_types
 
+    def published_slots(
+        self, init_time: datetime, steps: list[int],
+    ) -> frozenset[tuple[str, str, int]]:
+        """Every (member type, param, step) OM slot this run will produce.
+
+        DWD publishes one file per (param, step) with no step sparsity, so
+        this is a plain cross product. Ensemble members collapse into one
+        stored bucket, so the member axis doesn't appear here.
+        """
+        return frozenset(
+            (mt, param, step)
+            for step in steps
+            for mt in self.stored_member_types
+            for param in self.params
+        )
+
     def _forecast_url(self, init_time: datetime, step: int, param: str) -> str:
         raise NotImplementedError
 
