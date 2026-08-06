@@ -1,12 +1,15 @@
 """Small proof-of-concept helpers for the eclipse cloud-risk map."""
 
 import json
+import logging
 import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -155,8 +158,14 @@ def resolve_pf_forecasts(store, run, valid_time: str, params: list[str]):
         and forecast.member_type.value == "pf"
     }
     if set(selected) != set(params):
+        missing = set(params) - set(selected)
+        log.info("pf forecasts incomplete for %s: missing %d params (%s…)",
+                  valid_time, len(missing), ", ".join(sorted(missing)[:3]))
         return None
     if any(not forecast.file_path.exists() for forecast in selected.values()):
+        missing_files = [f.param for f in selected.values() if not f.file_path.exists()]
+        log.info("pf forecast files not on disk for %s: %s",
+                  valid_time, ", ".join(missing_files[:3]))
         return None
     return {param: selected[param] for param in params}
 
@@ -390,12 +399,17 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
     generated = []
 
     run = store.get_latest_run("ukmo-global")
-    if run is None or not _dem_ready(data_dir, _BOUNDS):
+    if run is None:
+        log.info("no ukmo-global run available")
+        return generated
+    if not _dem_ready(data_dir, _BOUNDS):
+        log.info("DEM data not ready for bounds %s", _BOUNDS)
         return generated
 
     run_dir = _run_directory(data_dir, run)
     if not run_dir.is_dir():
-        raise FileNotFoundError(run_dir)
+        log.warning("run directory missing: %s", run_dir)
+        return generated
     for step in (18, 19):
         valid_time, label = _target(step)
         outputs = {
@@ -403,11 +417,13 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
             for aggregation in ("mean", "p90")
         }
         if all(output.exists() for output in outputs.values()):
+            log.info("step %s: all outputs exist, skipping", label)
             continue
         forecasts = resolve_pf_forecasts(
             store, run, valid_time, _CALCULATION_PARAMS,
         )
         if forecasts is None:
+            log.info("step %s: forecasts not ready for %s", label, valid_time)
             continue
         try:
             grid = _grid_for_forecasts(forecasts)
@@ -416,11 +432,15 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
                 bounds=_BOUNDS,
                 dem_data_dir=data_dir / "copernicus_dem90",
             )
-        except (FileNotFoundError, ValueError):
+        except (FileNotFoundError, ValueError) as exc:
+            log.warning("step %s: risk map failed: %r", label, exc)
             continue
         for aggregation, risk in (("mean", mean), ("p90", p90)):
             if outputs[aggregation].exists():
                 continue
+            log.info("rendering %s", outputs[aggregation].name)
             _atomic_render(risk, grid, path, outputs[aggregation], data_dir=data_dir)
             generated.append(outputs[aggregation])
+    if generated:
+        log.info("generated %d eclipse products", len(generated))
     return generated
