@@ -64,28 +64,6 @@ def _draw_layer(ax, path, transform, **style):
 
 
 
-def _cells(risk, bounds, dlat, dlon):
-    min_lat, max_lat, min_lon, max_lon = bounds
-    values = np.asarray(risk)
-    nj, ni = values.shape
-    cells = []
-    for row in range(nj):
-        lat = max_lat - row * dlat
-        for col in range(ni):
-            lon = min_lon + col * dlon
-            value = values[row, col]
-            if np.isnan(value):
-                continue
-            cells.append((
-                value,
-                (
-                    lon - dlon / 2, lat - dlat / 2,
-                    lon + dlon / 2, lat + dlat / 2,
-                ),
-            ))
-    return cells
-
-
 def render_risk_map(
     risk: np.ndarray,
     eclipse_path,
@@ -109,14 +87,13 @@ def render_risk_map(
 
     norm = Normalize(0.0, 1.0)
     cmap = colormaps["magma"]
-    for value, (left, bottom, right, top) in _cells(risk, bounds, dlat, dlon):
-        points = [
-            transform(left, bottom), transform(right, bottom),
-            transform(right, top), transform(left, top),
-        ]
-        ax.add_patch(PolygonPatch(
-            points, facecolor=cmap(norm(value)), linewidth=0,
-        ))
+    rgba = cmap(norm(np.asarray(risk)))
+    rgba[np.isnan(np.asarray(risk)), 3] = 0.0  # transparent for NaN
+    ax.imshow(
+        rgba, origin='upper',
+        extent=(0, width, height, 0),
+        interpolation='nearest',
+    )
 
     _draw_layer(ax, boundaries_path, transform, color="#6d6d6d", linewidth=0.55, edgecolor="#6d6d6d", facecolor="none", zorder=10)
     _draw_layer(ax, coastline_path, transform, color="#202020", linewidth=0.8, edgecolor="#202020", facecolor="none", zorder=11)
