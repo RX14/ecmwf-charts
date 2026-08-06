@@ -11,23 +11,6 @@ from matplotlib.patches import Polygon as PolygonPatch
 from shapely.geometry import LineString
 
 
-def _pixel_transform(extent, pixels_per_degree_lat):
-    min_lat, max_lat, min_lon, max_lon = extent
-    pixels_per_degree_lon = round(
-        pixels_per_degree_lat * np.cos(np.deg2rad((min_lat + max_lat) / 2)),
-    )
-    width = round((max_lon - min_lon) * pixels_per_degree_lon)
-    height = round((max_lat - min_lat) * pixels_per_degree_lat)
-
-    def transform(lon, lat):
-        return (
-            (lon - min_lon) * pixels_per_degree_lon,
-            (max_lat - lat) * pixels_per_degree_lat,
-        )
-
-    return width, height, transform
-
-
 def _draw_geometry(ax, geometry, transform, **style):
     if geometry is None or geometry.is_empty:
         return
@@ -78,17 +61,32 @@ def render_risk_map(
     pixels_per_degree_lat: int = 100,
 ) -> None:
     """Render one risk array as a full-bleed, undecorated PNG map."""
-    width, height, transform = _pixel_transform(bounds, pixels_per_degree_lat)
+    risk_arr = np.asarray(risk)
+    nj, ni = risk_arr.shape
+    min_lat, max_lat, min_lon, max_lon = bounds
 
-    fig = plt.figure(figsize=(width / 100, height / 100), dpi=100, facecolor="#dcecf4")
+    # Canvas: exact multiple of data grid. No cos(lat) correction —
+    # the slight aspect stretch at 40°N is negligible for a regional map.
+    pixels_per_cell = round(pixels_per_degree_lat * dlat)
+    width = ni * pixels_per_cell
+    height = nj * pixels_per_cell
+
+    def transform(lon, lat):
+        return (
+            (lon - min_lon) / (max_lon - min_lon) * width,
+            (max_lat - lat) / (max_lat - min_lat) * height,
+        )
+
+    dpi = 100
+    fig = plt.figure(figsize=(width / dpi, height / dpi), dpi=dpi, facecolor="#dcecf4")
     ax = fig.add_axes((0, 0, 1, 1), xlim=(0, width), ylim=(height, 0))
     ax.set_axis_off()
     ax.set_facecolor("#dcecf4")
 
     norm = Normalize(0.0, 1.0)
     cmap = colormaps["magma"]
-    rgba = cmap(norm(np.asarray(risk)))
-    rgba[np.isnan(np.asarray(risk)), 3] = 0.0  # transparent for NaN
+    rgba = cmap(norm(risk_arr))
+    rgba[np.isnan(risk_arr), 3] = 0.0  # transparent for NaN
     ax.imshow(
         rgba, origin='upper',
         extent=(0, width, height, 0),
