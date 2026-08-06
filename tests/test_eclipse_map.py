@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 
 import numpy as np
@@ -7,8 +8,14 @@ from ecmwf_charts.eclipse_map import (
     EclipsePath,
     EclipsePathRow,
     dem90_elevation,
+    open_dem_data,
     read_eclipse_path,
 )
+
+
+@contextmanager
+def _fake_dem(bounds, data_dir):
+    yield {}
 
 
 def _synthetic_path():
@@ -285,6 +292,7 @@ def test_ensemble_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path
     forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(eclipse_map, "solar_position", lambda *args: (45.0, 90.0))
+    monkeypatch.setattr(eclipse_map, "open_dem_data", _fake_dem)
     calls = []
     monkeypatch.setattr(
         eclipse_map, "ray_cloud_risk",
@@ -296,6 +304,7 @@ def test_ensemble_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path
     mean, p90 = eclipse_map.ensemble_risk_map(
         forecasts_by_mt, ["1000hPa"],
         _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5), dlat=0.5, dlon=0.5,
+        dem_data_dir="/dev/null",
     )
 
     assert mean.shape == (3, 3)
@@ -329,10 +338,12 @@ def test_ensemble_risk_map_skips_cells_below_one_degree_solar_elevation(monkeypa
     forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(eclipse_map, "solar_position", lambda *args: (0.99, 90.0))
+    monkeypatch.setattr(eclipse_map, "open_dem_data", _fake_dem)
 
     mean, p90 = eclipse_map.ensemble_risk_map(
         forecasts_by_mt, ["1000hPa"],
         _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5), dlat=1.0, dlon=1.0,
+        dem_data_dir="/dev/null",
     )
 
     assert np.isnan(mean[0, 0])
@@ -361,11 +372,13 @@ def test_ensemble_risk_map_rejects_missing_observer_dem(monkeypatch):
     }
     forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: np.nan)
+    monkeypatch.setattr(eclipse_map, "open_dem_data", _fake_dem)
 
     with pytest.raises(ValueError, match="DEM"):
         eclipse_map.ensemble_risk_map(
             forecasts_by_mt, ["1000hPa"],
             _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5), dlat=1.0, dlon=1.0,
+            dem_data_dir="/dev/null",
         )
 
 
@@ -439,22 +452,35 @@ def dem_dir():
 
 
 def test_dem90_uses_swift_latitude_band_and_pixel_index(dem_dir):
-    assert dem90_elevation(0.5, -179.5, data_dir=dem_dir) == pytest.approx(123.5)
+    from omfiles import OmFileReader
+    dem_data = {0: OmFileReader(str(dem_dir / "lat_0.om"))}
+    try:
+        assert dem90_elevation(0.5, -179.5, dem_data) == pytest.approx(123.5)
+    finally:
+        for r in dem_data.values():
+            r.close()
 
 
 def test_dem90_negative_latitude_uses_previous_integer_band(dem_dir):
-    assert dem90_elevation(-0.5, -179.5, data_dir=dem_dir) == pytest.approx(456.0)
+    from omfiles import OmFileReader
+    dem_data = {-1: OmFileReader(str(dem_dir / "lat_-1.om"))}
+    try:
+        assert dem90_elevation(-0.5, -179.5, dem_data) == pytest.approx(456.0)
+    finally:
+        for r in dem_data.values():
+            r.close()
 
 
 def test_dem90_rejects_outside_global_bounds(dem_dir):
-    assert np.isnan(dem90_elevation(-90.0, 0.0, data_dir=dem_dir))
-    assert np.isnan(dem90_elevation(90.0, 0.0, data_dir=dem_dir))
-    assert np.isnan(dem90_elevation(0.0, 180.0, data_dir=dem_dir))
+    assert np.isnan(dem90_elevation(-90.0, 0.0, {}))
+    assert np.isnan(dem90_elevation(90.0, 0.0, {}))
+    assert np.isnan(dem90_elevation(0.0, 180.0, {}))
 
 
 def test_dem90_requires_existing_band(dem_dir, tmp_path):
     with pytest.raises(FileNotFoundError):
-        dem90_elevation(45.0, 0.0, data_dir=tmp_path)
+        with open_dem_data((44.0, 46.0, -1.0, 1.0), tmp_path):
+            pass
 
 
 def test_render_risk_map_writes_full_bleed_png(tmp_path):

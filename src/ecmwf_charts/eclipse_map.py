@@ -140,6 +140,24 @@ def open_pf_data(forecasts, pressure_levels: list[str]):
             reader.close()
 
 
+@contextmanager
+def open_dem_data(bounds, data_dir):
+    """Open all DEM90 latitude bands covering *bounds*."""
+    min_lat, max_lat, _, _ = bounds
+    root = Path(data_dir) if data_dir is not None else Path(os.environ["ECMWF_DATA_DIR"]) / "copernicus_dem90"
+    readers: dict[int, OmFileReader] = {}
+    try:
+        for lati in range(int(min_lat), int(max_lat) + 1):
+            path = root / f"lat_{lati}.om"
+            if not path.exists():
+                raise FileNotFoundError(path)
+            readers[lati] = OmFileReader(str(path))
+        yield readers
+    finally:
+        for reader in readers.values():
+            reader.close()
+
+
 def resolve_ensemble_forecasts(store, run, valid_time: str, params: list[str]):
     """Return forecast records for pf and cf member types.
 
@@ -191,7 +209,7 @@ def ensemble_risk_map(
     bounds: tuple[float, float, float, float],
     dlat: float,
     dlon: float,
-    dem_data_dir: str | Path | None = None,
+    dem_data_dir: str | Path,
 ):
     """Calculate ensemble ray risk on a regular sampling grid.
 
@@ -214,24 +232,25 @@ def ensemble_risk_map(
 
     # Phase 1: compute per-cell observer metadata (shared across member types)
     cells = []
-    for row in range(nj):
-        lat = max_lat - row * dlat
-        for col in range(ni):
-            lon = min_lon + col * dlon
-            event = closest_centreline_time(eclipse_path, lat, lon)
-            if event is None:
-                raise ValueError("eclipse centreline has no segments")
-            elevation = dem90_elevation(lat, lon, data_dir=dem_data_dir)
-            if np.isnan(elevation):
-                raise ValueError("DEM data is incomplete")
-            solar_elevation, solar_azimuth = solar_position(lat, lon, event)
-            if solar_elevation < 1.0:
-                continue
-            cells.append((row, col, lat, lon, elevation,
-                          solar_elevation, solar_azimuth))
+    with open_dem_data(bounds, dem_data_dir) as dem_data:
+        for row in range(nj):
+            lat = max_lat - row * dlat
+            for col in range(ni):
+                lon = min_lon + col * dlon
+                event = closest_centreline_time(eclipse_path, lat, lon)
+                if event is None:
+                    raise ValueError("eclipse centreline has no segments")
+                elevation = dem90_elevation(lat, lon, dem_data)
+                if np.isnan(elevation):
+                    raise ValueError("DEM data is incomplete")
+                solar_elevation, solar_azimuth = solar_position(lat, lon, event)
+                if solar_elevation < 1.0:
+                    continue
+                cells.append((row, col, lat, lon, elevation,
+                              solar_elevation, solar_azimuth))
 
     # Phase 2: ray-trace each member type with its own forecast grid.
-    # cf and fc are appended twice to give them 2× weight in the plain
+    # cf is appended twice to give it 2× weight in the plain
     # mean/p90 aggregation below.
     all_risks = []
     for mt, forecasts in forecasts_by_mt.items():
@@ -248,7 +267,7 @@ def ensemble_risk_map(
                     observer_altitude_m=elev,
                     solar_elevation=sol_el, solar_azimuth=sol_az,
                 )
-        copies = 2 if mt in ("cf", "fc") else 1
+        copies = 2 if mt == "cf" else 1
         all_risks.extend([result] * copies)
         log.info("%s: %d members ×%d, %d valid cells", mt, members, copies,
                  np.count_nonzero(~np.isnan(result[:, :, 0])))
@@ -346,8 +365,7 @@ def _dem_pixels_per_degree(lat: float) -> int:
 def dem90_elevation(
     lat: float,
     lon: float,
-    *,
-    data_dir: str | Path | None = None,
+    dem_data: dict[int, OmFileReader],
 ) -> float:
     """Read one Copernicus DEM90 value using the producer's indexing scheme."""
     if lat <= -90 or lat >= 90 or lon < -180 or lon >= 180:
@@ -357,13 +375,8 @@ def dem90_elevation(
     latrow = int(lat * 1200 + 90 * 1200) % 1200
     px = _dem_pixels_per_degree(lat)
     lonrow = int((lon + 180) * px)
-    root = Path(data_dir) if data_dir is not None else Path(os.environ["ECMWF_DATA_DIR"]) / "copernicus_dem90"
-
-    path = root / f"lat_{lati}.om"
-    if not path.exists():
-        raise FileNotFoundError(path)
-    with OmFileReader(str(path)) as reader:
-        return float(np.asarray(reader[latrow:latrow + 1, lonrow:lonrow + 1]).ravel()[0])
+    reader = dem_data[lati]
+    return float(np.asarray(reader[latrow:latrow + 1, lonrow:lonrow + 1]).item())
 
 from ecmwf_charts.eclipse_render import render_risk_map
 from ecmwf_charts.reader import GRID_REGISTRY
