@@ -12,7 +12,7 @@ from shapely.geometry import LineString
 
 
 def _pixel_transform(extent, pixels_per_degree_lat):
-    min_lon, max_lon, min_lat, max_lat = extent
+    min_lat, max_lat, min_lon, max_lon = extent
     pixels_per_degree_lon = round(
         pixels_per_degree_lat * np.cos(np.deg2rad((min_lat + max_lat) / 2)),
     )
@@ -65,7 +65,7 @@ def _draw_layer(ax, path, transform, **style):
 
 
 def _cells(risk, grid, extent):
-    min_lon, max_lon, min_lat, max_lat = extent
+    min_lat, max_lat, min_lon, max_lon = extent
     values = np.asarray(risk)
     cells = []
     for row in range(grid.nj):
@@ -106,7 +106,7 @@ def render_risk_map(
     width, height, transform = _pixel_transform(extent, pixels_per_degree_lat)
     if size is not None:
         raise ValueError("size is incompatible with pixel-based map output")
-    min_lon, max_lon, min_lat, max_lat = extent
+    min_lat, max_lat, min_lon, max_lon = extent
     transform = lambda lon, lat: (
         (lon - min_lon) * width / (max_lon - min_lon),
         (max_lat - lat) * height / (max_lat - min_lat),
