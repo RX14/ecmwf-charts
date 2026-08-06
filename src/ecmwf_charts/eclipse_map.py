@@ -402,6 +402,7 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
     if run is None:
         log.info("no ukmo-global run available")
         return generated
+    log.info("latest ukmo-global run: %s", run.id)
     if not _dem_ready(data_dir, _BOUNDS):
         log.info("DEM data not ready for bounds %s", _BOUNDS)
         return generated

@@ -303,7 +303,7 @@ class Store:
 
     def get_latest_run(self, model: str) -> Run | None:
         row = self._conn.execute(
-            "SELECT * FROM runs WHERE model = ? ORDER BY init_time DESC LIMIT 1",
+            "SELECT * FROM runs WHERE model = ? AND init_time != 'analysis' ORDER BY init_time DESC LIMIT 1",
             (model,),
         ).fetchone()
         if not row:
