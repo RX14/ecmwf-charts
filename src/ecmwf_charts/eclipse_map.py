@@ -140,87 +140,118 @@ def open_pf_data(forecasts, pressure_levels: list[str]):
             reader.close()
 
 
-def resolve_pf_forecasts(store, run, valid_time: str, params: list[str]):
-    """Return complete PF forecast records for one run and valid time.
+def resolve_ensemble_forecasts(store, run, valid_time: str, params: list[str]):
+    """Return forecast records for pf, cf, and fc member types.
 
-    The mapping retains one entry per logical parameter even when several
-    records refer to the same physical OM file.  ``None`` means the requested
-    input set is not ready.
+    Returns a dict of ``{member_type: {param: ForecastFile}}`` for every
+    member type that is complete.  Returns ``None`` when any member type
+    that has started ingesting is still incomplete.
     """
     if not params or len(set(params)) != len(params):
         raise ValueError("params must contain unique logical parameters")
 
     forecasts = store.get_forecasts(run, params)
-    selected = {
-        forecast.param: forecast
-        for forecast in forecasts
-        if forecast.valid_time == valid_time
-        and forecast.member_type.value == "pf"
-    }
-    if set(selected) != set(params):
-        missing = set(params) - set(selected)
-        log.info("pf forecasts incomplete for %s: missing %d params (%s…)",
-                  valid_time, len(missing), ", ".join(sorted(missing)[:3]))
-        return None
-    if any(not forecast.file_path.exists() for forecast in selected.values()):
-        missing_files = [f.param for f in selected.values() if not f.file_path.exists()]
-        log.info("pf forecast files not on disk for %s: %s",
-                  valid_time, ", ".join(missing_files[:3]))
-        return None
-    return {param: selected[param] for param in params}
+    wanted = {"pf", "cf", "fc"}
+    by_mt: dict[str, dict] = {}
+    for forecast in forecasts:
+        if forecast.valid_time != valid_time:
+            continue
+        mt = forecast.member_type.value
+        if mt not in wanted:
+            continue
+        by_mt.setdefault(mt, {})[forecast.param] = forecast
+
+    result = {}
+    for mt in ("pf", "cf", "fc"):
+        selected = by_mt.get(mt, {})
+        if not selected:
+            continue
+        if set(selected) != set(params):
+            missing = set(params) - set(selected)
+            log.info("%s forecasts incomplete for %s: missing %d params (%s…)",
+                     mt, valid_time, len(missing), ", ".join(sorted(missing)[:3]))
+            return None
+        if any(not forecast.file_path.exists() for forecast in selected.values()):
+            missing_files = [f.param for f in selected.values() if not f.file_path.exists()]
+            log.info("%s forecast files not on disk for %s: %s",
+                     mt, valid_time, ", ".join(missing_files[:3]))
+            return None
+        result[mt] = {param: selected[param] for param in params}
+    return result
 
 
-def pf_risk_map(
-    forecasts,
+def ensemble_risk_map(
+    forecasts_by_mt: dict[str, dict],
     pressure_levels: list[str],
-    grid,
     eclipse_path: EclipsePath,
     *,
-    bounds: tuple[float, float, float, float] = (35.0, 45.0, -11.0, 5.0),
+    bounds: tuple[float, float, float, float],
+    dlat: float,
+    dlon: float,
     dem_data_dir: str | Path | None = None,
-) -> np.ndarray:
-    """Calculate PF ray risk for native cells inside the eclipse path."""
+):
+    """Calculate ensemble ray risk on a regular sampling grid.
+
+    ``forecasts_by_mt`` is a dict of ``{member_type: {param: ForecastFile}}``
+    from ``resolve_ensemble_forecasts``.  The cf member is weighted 2× in
+    the aggregation.  Each member type may use a different forecast grid;
+    the sampling grid is defined by *bounds*, *dlat*, and *dlon*.
+
+    Returns ``(mean, p90)`` arrays on the sampling grid.
+    """
     min_lat, max_lat, min_lon, max_lon = bounds
 
     if min_lat > max_lat or min_lon > max_lon:
         raise ValueError("bounds must be (min_lat, max_lat, min_lon, max_lon)")
-    if not forecasts:
+    if not forecasts_by_mt:
         raise ValueError("forecasts must not be empty")
-    with open_pf_data(forecasts, pressure_levels) as (z_data, cc_data):
-        members = z_data[0].shape[-1]
-        result = np.full((grid.nj, grid.ni, members), np.nan, dtype=np.float32)
-        for row in range(grid.nj):
-            observer_lat = grid.lat0 - row * grid.dlat
-            if not min_lat <= observer_lat <= max_lat:
+
+    nj = round((max_lat - min_lat) / dlat) + 1
+    ni = round((max_lon - min_lon) / dlon) + 1
+
+    # Phase 1: compute per-cell observer metadata (shared across member types)
+    cells = []
+    for row in range(nj):
+        lat = max_lat - row * dlat
+        for col in range(ni):
+            lon = min_lon + col * dlon
+            event = closest_centreline_time(eclipse_path, lat, lon)
+            if event is None:
+                raise ValueError("eclipse centreline has no segments")
+            elevation = dem90_elevation(lat, lon, data_dir=dem_data_dir)
+            if np.isnan(elevation):
+                raise ValueError("DEM data is incomplete")
+            solar_elevation, solar_azimuth = solar_position(lat, lon, event)
+            if solar_elevation < 1.0:
                 continue
-            for col in range(grid.ni):
-                observer_lon = grid.lon0 + col * grid.dlon
-                if not min_lon <= observer_lon <= max_lon:
-                    continue
-                event = closest_centreline_time(
-                    eclipse_path, observer_lat, observer_lon,
-                )
-                if event is None:
-                    raise ValueError("eclipse centreline has no segments")
-                elevation = dem90_elevation(
-                    observer_lat, observer_lon, data_dir=dem_data_dir,
-                )
-                if np.isnan(elevation):
-                    raise ValueError("DEM data is incomplete")
-                solar_elevation, solar_azimuth = solar_position(
-                    observer_lat, observer_lon, event,
-                )
-                if solar_elevation < 1.0:
-                    continue
+            cells.append((row, col, lat, lon, elevation,
+                          solar_elevation, solar_azimuth))
+
+    # Phase 2: ray-trace each member type with its own forecast grid.
+    # cf and fc are appended twice to give them 2× weight in the plain
+    # mean/p90 aggregation below.
+    all_risks = []
+    for mt, forecasts in forecasts_by_mt.items():
+        path = next(iter(forecasts.values())).file_path
+        with OmFileReader(str(path)) as reader:
+            forecast_grid = GRID_REGISTRY[reader.get_child_by_name("grid").read_scalar()]
+        with open_pf_data(forecasts, pressure_levels) as (z_data, cc_data):
+            members = z_data[0].shape[-1]
+            result = np.full((nj, ni, members), np.nan, dtype=np.float32)
+            for row, col, lat, lon, elev, sol_el, sol_az in cells:
                 result[row, col] = ray_cloud_risk(
-                    z_data, cc_data, grid,
-                    observer_lat=observer_lat,
-                    observer_lon=observer_lon,
-                    observer_altitude_m=elevation,
-                    solar_elevation=solar_elevation,
-                    solar_azimuth=solar_azimuth,
+                    z_data, cc_data, forecast_grid,
+                    observer_lat=lat, observer_lon=lon,
+                    observer_altitude_m=elev,
+                    solar_elevation=sol_el, solar_azimuth=sol_az,
                 )
-        return np.nanmean(result, axis=2), np.nanpercentile(result, 90, axis=2)
+        copies = 2 if mt in ("cf", "fc") else 1
+        all_risks.extend([result] * copies)
+        log.info("%s: %d members ×%d, %d valid cells", mt, members, copies,
+                 np.count_nonzero(~np.isnan(result[:, :, 0])))
+
+    combined = np.concatenate(all_risks, axis=2)
+    return np.nanmean(combined, axis=2), np.nanpercentile(combined, 90, axis=2)
 
 
 def cloud_risk(cc: np.ndarray) -> np.ndarray:
@@ -342,7 +373,8 @@ _PRESSURES = [
 ]
 _LEVELS = [f"{pressure}hPa" for pressure in _PRESSURES]
 _BOUNDS = (35.0, 45.0, -11.0, 5.0)
-_EXTENT = _BOUNDS
+_DLAT = 0.05
+_DLON = 0.05
 _CALCULATION_PARAMS = [
     f"{prefix}@{pressure}hPa"
     for prefix in ("z", "cc")
@@ -354,12 +386,6 @@ def _run_directory(data_dir: Path, run) -> Path:
     if run.init_time is None:
         return data_dir / run.model / "analysis"
     return data_dir / run.model / f"{run.init_time:%Y-%m-%d-%Hz}"
-
-
-def _grid_for_forecasts(forecasts):
-    path = next(iter(forecasts.values())).file_path
-    with OmFileReader(str(path)) as reader:
-        return GRID_REGISTRY[reader.get_child_by_name("grid").read_scalar()]
 
 
 def _dem_ready(data_dir: Path, bounds: tuple[float, float, float, float]) -> bool:
@@ -378,15 +404,15 @@ def _target(step: int) -> tuple[str, str]:
     return valid_time, label
 
 
-def _atomic_render(risk, grid, path, output_path, *, data_dir):
+def _atomic_render(risk, bounds, dlat, dlon, path, output_path):
     temporary = output_path.with_suffix(".tmp.png")
     try:
         render_risk_map(
-            risk, grid, path, temporary,
+            risk, path, temporary,
+            bounds=bounds, dlat=dlat, dlon=dlon,
             coastline_path=_NATURAL_EARTH / "coastline_10m.geojson",
             boundaries_path=_NATURAL_EARTH / "admin_0_boundary_lines_land_10m.geojson",
             places_path=_NATURAL_EARTH / "populated_places_10m.geojson",
-            extent=_EXTENT,
         )
         temporary.replace(output_path)
     finally:
@@ -420,17 +446,16 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
         if all(output.exists() for output in outputs.values()):
             log.info("step %s: all outputs exist, skipping", label)
             continue
-        forecasts = resolve_pf_forecasts(
+        forecasts = resolve_ensemble_forecasts(
             store, run, valid_time, _CALCULATION_PARAMS,
         )
         if forecasts is None:
             log.info("step %s: forecasts not ready for %s", label, valid_time)
             continue
         try:
-            grid = _grid_for_forecasts(forecasts)
-            mean, p90 = pf_risk_map(
-                forecasts, _LEVELS, grid, path,
-                bounds=_BOUNDS,
+            mean, p90 = ensemble_risk_map(
+                forecasts, _LEVELS, path,
+                bounds=_BOUNDS, dlat=_DLAT, dlon=_DLON,
                 dem_data_dir=data_dir / "copernicus_dem90",
             )
         except (FileNotFoundError, ValueError) as exc:
@@ -440,7 +465,7 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
             if outputs[aggregation].exists():
                 continue
             log.info("rendering %s", outputs[aggregation].name)
-            _atomic_render(risk, grid, path, outputs[aggregation], data_dir=data_dir)
+            _atomic_render(risk, _BOUNDS, _DLAT, _DLON, path, outputs[aggregation])
             generated.append(outputs[aggregation])
     if generated:
         log.info("generated %d eclipse products", len(generated))

@@ -171,9 +171,9 @@ def test_cloud_risk_requires_pressure_by_member_array():
         cloud_risk(np.array([20.0, 40.0]))
 
 
-def test_resolve_pf_forecasts_requires_complete_existing_paths(tmp_path):
+def test_resolve_ensemble_forecasts_requires_complete_existing_paths(tmp_path):
     from datetime import datetime
-    from ecmwf_charts.eclipse_map import resolve_pf_forecasts
+    from ecmwf_charts.eclipse_map import resolve_ensemble_forecasts
     from ecmwf_charts.store import MemberType, Store
 
     store = Store(tmp_path / "store.db", tmp_path / "data")
@@ -189,19 +189,20 @@ def test_resolve_pf_forecasts_requires_complete_existing_paths(tmp_path):
             run, valid_time, MemberType.PF, "pf-source", list(paths.items()),
         )
 
-        resolved = resolve_pf_forecasts(
+        resolved = resolve_ensemble_forecasts(
             store, run, valid_time, ["z@1000hPa", "cc@1000hPa"],
         )
     finally:
         store.close()
 
     assert resolved is not None
-    assert {param: record.file_path for param, record in resolved.items()} == paths
+    assert "pf" in resolved
+    assert {param: record.file_path for param, record in resolved["pf"].items()} == paths
 
 
-def test_resolve_pf_forecasts_returns_none_for_missing_parameter(tmp_path):
+def test_resolve_ensemble_forecasts_returns_none_for_missing_parameter(tmp_path):
     from datetime import datetime
-    from ecmwf_charts.eclipse_map import resolve_pf_forecasts
+    from ecmwf_charts.eclipse_map import resolve_ensemble_forecasts
     from ecmwf_charts.store import MemberType, Store
 
     store = Store(tmp_path / "store.db", tmp_path / "data")
@@ -214,7 +215,7 @@ def test_resolve_pf_forecasts_returns_none_for_missing_parameter(tmp_path):
             [("z@1000hPa", path)],
         )
 
-        resolved = resolve_pf_forecasts(
+        resolved = resolve_ensemble_forecasts(
             store, run, "2026-08-12T18:00:00",
             ["z@1000hPa", "cc@1000hPa"],
         )
@@ -224,9 +225,9 @@ def test_resolve_pf_forecasts_returns_none_for_missing_parameter(tmp_path):
     assert resolved is None
 
 
-def test_resolve_pf_forecasts_returns_none_for_missing_path(tmp_path):
+def test_resolve_ensemble_forecasts_returns_none_for_missing_path(tmp_path):
     from datetime import datetime
-    from ecmwf_charts.eclipse_map import resolve_pf_forecasts
+    from ecmwf_charts.eclipse_map import resolve_ensemble_forecasts
     from ecmwf_charts.store import MemberType, Store
 
     store = Store(tmp_path / "store.db", tmp_path / "data")
@@ -236,7 +237,7 @@ def test_resolve_pf_forecasts_returns_none_for_missing_path(tmp_path):
             run, "2026-08-12T18:00:00", MemberType.PF, "pf-source",
             [("z@1000hPa", tmp_path / "missing.om")],
         )
-        resolved = resolve_pf_forecasts(
+        resolved = resolve_ensemble_forecasts(
             store, run, "2026-08-12T18:00:00", ["z@1000hPa"],
         )
     finally:
@@ -261,12 +262,15 @@ def test_native_cell_centres_match_latlon_grid_nearest():
         assert actual_lat == pytest.approx(lat)
 
 
-def test_pf_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path):
+def test_ensemble_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path):
     from datetime import datetime
     import ecmwf_charts.eclipse_map as eclipse_map
-    from ecmwf_charts.reader import LatLonGrid
+    from ecmwf_charts.reader import GRID_REGISTRY, LatLonGrid
     from ecmwf_charts.store import ForecastFile, MemberType, Run
 
+    GRID_REGISTRY["eclipse_test"] = LatLonGrid(
+        ni=3, nj=1, lat0=0.0, lon0=0.0, dlat=-1.0, dlon=1.0,
+    )
     fixture_dir = Path(__file__).parent / "fixtures" / "eclipse"
     run = Run("ukmo-global", datetime(2026, 8, 12))
     forecasts = {
@@ -278,7 +282,7 @@ def test_pf_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path):
             "z@1000hPa": "z.om", "cc@1000hPa": "cc.om",
         }.items()
     }
-    monkeypatch.setattr(eclipse_map, "resolve_pf_forecasts", lambda *args: forecasts)
+    forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(eclipse_map, "solar_position", lambda *args: (45.0, 90.0))
     calls = []
@@ -289,27 +293,28 @@ def test_pf_risk_map_limits_work_to_requested_bounds(monkeypatch, tmp_path):
         ) or np.array([0.2, 0.4]),
     )
 
-    grid = LatLonGrid(ni=3, nj=3, lat0=40.0, lon0=0.0, dlat=-1.0, dlon=1.0)
-    mean, p90 = eclipse_map.pf_risk_map(
-        forecasts, ["1000hPa"], grid,
-        _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5),
+    mean, p90 = eclipse_map.ensemble_risk_map(
+        forecasts_by_mt, ["1000hPa"],
+        _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5), dlat=0.5, dlon=0.5,
     )
 
     assert mean.shape == (3, 3)
     assert p90.shape == (3, 3)
-    assert calls == [(40.0, 0.0)]
-    assert np.all(np.isnan(mean[1:, :]))
-    assert np.all(np.isnan(mean[0, 1:]))
+    assert len(calls) == 9  # all 3×3 cells sampled
     assert mean[0, 0] == pytest.approx(0.3)
     assert p90[0, 0] == pytest.approx(0.38)
+    assert np.all(~np.isnan(mean))  # all cells have values
 
 
-def test_pf_risk_map_skips_cells_below_one_degree_solar_elevation(monkeypatch):
+def test_ensemble_risk_map_skips_cells_below_one_degree_solar_elevation(monkeypatch):
     from datetime import datetime
     import ecmwf_charts.eclipse_map as eclipse_map
-    from ecmwf_charts.reader import LatLonGrid
+    from ecmwf_charts.reader import GRID_REGISTRY, LatLonGrid
     from ecmwf_charts.store import ForecastFile, MemberType, Run
 
+    GRID_REGISTRY["eclipse_test"] = LatLonGrid(
+        ni=3, nj=1, lat0=0.0, lon0=0.0, dlat=-1.0, dlon=1.0,
+    )
     fixture_dir = Path(__file__).parent / "fixtures" / "eclipse"
     run = Run("ukmo-global", datetime(2026, 8, 12))
     forecasts = {
@@ -321,27 +326,28 @@ def test_pf_risk_map_skips_cells_below_one_degree_solar_elevation(monkeypatch):
             "z@1000hPa": "z.om", "cc@1000hPa": "cc.om",
         }.items()
     }
-    monkeypatch.setattr(eclipse_map, "resolve_pf_forecasts", lambda *args: forecasts)
+    forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(eclipse_map, "solar_position", lambda *args: (0.99, 90.0))
 
-    grid = LatLonGrid(ni=3, nj=1, lat0=40.0, lon0=0.0, dlat=-1.0, dlon=1.0)
-    mean, p90 = eclipse_map.pf_risk_map(
-        forecasts, ["1000hPa"], grid,
-        _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5),
+    mean, p90 = eclipse_map.ensemble_risk_map(
+        forecasts_by_mt, ["1000hPa"],
+        _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5), dlat=1.0, dlon=1.0,
     )
 
     assert np.isnan(mean[0, 0])
     assert np.isnan(p90[0, 0])
 
 
-
-def test_pf_risk_map_rejects_missing_observer_dem(monkeypatch):
+def test_ensemble_risk_map_rejects_missing_observer_dem(monkeypatch):
     from datetime import datetime
     import ecmwf_charts.eclipse_map as eclipse_map
-    from ecmwf_charts.reader import LatLonGrid
+    from ecmwf_charts.reader import GRID_REGISTRY, LatLonGrid
     from ecmwf_charts.store import ForecastFile, MemberType, Run
 
+    GRID_REGISTRY["eclipse_test"] = LatLonGrid(
+        ni=3, nj=1, lat0=0.0, lon0=0.0, dlat=-1.0, dlon=1.0,
+    )
     fixture_dir = Path(__file__).parent / "fixtures" / "eclipse"
     run = Run("ukmo-global", datetime(2026, 8, 12))
     forecasts = {
@@ -353,14 +359,13 @@ def test_pf_risk_map_rejects_missing_observer_dem(monkeypatch):
             "z@1000hPa": "z.om", "cc@1000hPa": "cc.om",
         }.items()
     }
-    monkeypatch.setattr(eclipse_map, "resolve_pf_forecasts", lambda *args: forecasts)
+    forecasts_by_mt = {"pf": forecasts}
     monkeypatch.setattr(eclipse_map, "dem90_elevation", lambda *args, **kwargs: np.nan)
 
-    grid = LatLonGrid(ni=3, nj=3, lat0=40.0, lon0=0.0, dlat=-1.0, dlon=1.0)
     with pytest.raises(ValueError, match="DEM"):
-        eclipse_map.pf_risk_map(
-            forecasts, ["1000hPa"], grid, _synthetic_path(),
-            bounds=(39.5, 40.5, -0.5, 0.5),
+        eclipse_map.ensemble_risk_map(
+            forecasts_by_mt, ["1000hPa"],
+            _synthetic_path(), bounds=(39.5, 40.5, -0.5, 0.5), dlat=1.0, dlon=1.0,
         )
 
 
@@ -458,7 +463,6 @@ def test_render_risk_map_writes_full_bleed_png(tmp_path):
     from shapely.geometry import LineString, Point, Polygon
 
     from ecmwf_charts.eclipse_render import render_risk_map
-    from ecmwf_charts.reader import LatLonGrid
 
     coastline = tmp_path / "coastline.geojson"
     boundaries = tmp_path / "boundaries.geojson"
@@ -470,21 +474,21 @@ def test_render_risk_map_writes_full_bleed_png(tmp_path):
     ):
         gpd.GeoDataFrame(geometry=[geometry], crs="EPSG:4326").to_file(path)
 
-    grid = LatLonGrid(ni=2, nj=2, lat0=0.0, lon0=0.0, dlat=-1.0, dlon=1.0)
+    # 2×2 grid: bounds=(-1, 1, -1, 1), dlat=1.0, dlon=1.0
     risk = np.array([[0.25, 0.5], [0.75, np.nan]], dtype=np.float32)
     output = tmp_path / "risk.png"
 
     render_risk_map(
-        risk, grid, _synthetic_path(), output,
+        risk, _synthetic_path(), output,
+        bounds=(-1.0, 1.0, -1.0, 1.0), dlat=1.0, dlon=1.0,
         coastline_path=coastline, boundaries_path=boundaries,
-        places_path=places, extent=(-1.0, 2.0, -1.0, 2.0),
-        pixels_per_degree_lat=100,
+        places_path=places, pixels_per_degree_lat=100,
     )
 
     with Image.open(output) as image:
-        assert image.size == (300, 300)
+        assert image.size == (200, 200)
         assert image.mode == "RGBA"
-        assert np.asarray(image).shape == (300, 300, 4)
+        assert np.asarray(image).shape == (200, 200, 4)
         assert np.any(np.asarray(image)[:, :, 3] > 0)
 
 
@@ -494,17 +498,15 @@ def test_render_risk_map_uses_fixed_zero_to_one_colours(tmp_path):
     from shapely.geometry import Point
 
     from ecmwf_charts.eclipse_render import render_risk_map
-    from ecmwf_charts.reader import LatLonGrid
 
     places = tmp_path / "places.geojson"
     gpd.GeoDataFrame(geometry=[Point(0.5, 0.5)], crs="EPSG:4326").to_file(places)
-    grid = LatLonGrid(ni=1, nj=1, lat0=0.0, lon0=0.0, dlat=-1.0, dlon=1.0)
     output = tmp_path / "risk.png"
 
     render_risk_map(
-        np.array([[1.0]], dtype=np.float32), grid, _synthetic_path(), output,
-        places_path=places, extent=(-1.0, 2.0, -1.0, 2.0),
-        pixels_per_degree_lat=100,
+        np.array([[1.0]], dtype=np.float32), _synthetic_path(), output,
+        bounds=(-1.0, 0.0, -1.0, 0.0), dlat=1.0, dlon=1.0,
+        places_path=places, pixels_per_degree_lat=100,
     )
 
     with Image.open(output) as image:

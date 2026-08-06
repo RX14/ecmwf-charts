@@ -64,26 +64,23 @@ def _draw_layer(ax, path, transform, **style):
 
 
 
-def _cells(risk, grid, extent):
-    min_lat, max_lat, min_lon, max_lon = extent
+def _cells(risk, bounds, dlat, dlon):
+    min_lat, max_lat, min_lon, max_lon = bounds
     values = np.asarray(risk)
+    nj, ni = values.shape
     cells = []
-    for row in range(grid.nj):
-        lat = grid.lat0 - row * grid.dlat
-        if not min_lat - abs(grid.dlat) <= lat <= max_lat + abs(grid.dlat):
-            continue
-        for col in range(grid.ni):
-            lon = grid.lon0 + col * grid.dlon
-            if not min_lon - abs(grid.dlon) <= lon <= max_lon + abs(grid.dlon):
-                continue
+    for row in range(nj):
+        lat = max_lat - row * dlat
+        for col in range(ni):
+            lon = min_lon + col * dlon
             value = values[row, col]
             if np.isnan(value):
                 continue
             cells.append((
                 value,
                 (
-                    lon - abs(grid.dlon) / 2, lat - abs(grid.dlat) / 2,
-                    lon + abs(grid.dlon) / 2, lat + abs(grid.dlat) / 2,
+                    lon - dlon / 2, lat - dlat / 2,
+                    lon + dlon / 2, lat + dlat / 2,
                 ),
             ))
     return cells
@@ -91,25 +88,21 @@ def _cells(risk, grid, extent):
 
 def render_risk_map(
     risk: np.ndarray,
-    grid,
     eclipse_path,
     output_path: str | Path,
     *,
+    bounds: tuple[float, float, float, float],
+    dlat: float,
+    dlon: float,
     coastline_path: str | Path | None = None,
     boundaries_path: str | Path | None = None,
     places_path: str | Path | None = None,
-    extent: tuple[float, float, float, float],
-    size: tuple[int, int] | None = None,
     pixels_per_degree_lat: int = 100,
 ) -> None:
     """Render one risk array as a full-bleed, undecorated PNG map."""
-    width, height, transform = _pixel_transform(extent, pixels_per_degree_lat)
-    if size is not None:
-        raise ValueError("size is incompatible with pixel-based map output")
-    min_lat, max_lat, min_lon, max_lon = extent
-    transform = lambda lon, lat: (
-        (lon - min_lon) * width / (max_lon - min_lon),
-        (max_lat - lat) * height / (max_lat - min_lat),
+    min_lat, max_lat, min_lon, max_lon = bounds
+    width, height, transform = _pixel_transform(
+        (min_lon, max_lon, min_lat, max_lat), pixels_per_degree_lat,
     )
 
     fig = plt.figure(figsize=(width / 100, height / 100), dpi=100, facecolor="#dcecf4")
@@ -119,7 +112,7 @@ def render_risk_map(
 
     norm = Normalize(0.0, 1.0)
     cmap = colormaps["magma"]
-    for value, (left, bottom, right, top) in _cells(risk, grid, extent):
+    for value, (left, bottom, right, top) in _cells(risk, bounds, dlat, dlon):
         points = [
             transform(left, bottom), transform(right, bottom),
             transform(right, top), transform(left, top),

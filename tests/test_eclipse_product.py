@@ -3,7 +3,7 @@ from pathlib import Path
 
 import numpy as np
 
-from ecmwf_charts.eclipse_map import generate_eclipse_products
+from ecmwf_charts.eclipse_map import generate_eclipse_products, _CALCULATION_PARAMS
 from ecmwf_charts.store import Run
 
 
@@ -23,20 +23,15 @@ def test_generate_eclipse_products_renders_complete_target_once(tmp_path, monkey
     dem_dir.mkdir()
     for latitude in range(35, 46):
         (dem_dir / f"lat_{latitude}.om").touch()
+    fake_forecasts = {param: object() for param in _CALCULATION_PARAMS}
     monkeypatch.setattr(
-        "ecmwf_charts.eclipse_map.resolve_pf_forecasts",
-        lambda *args: {param: object() for param in __import__(
-            "ecmwf_charts.eclipse_map", fromlist=["_CALCULATION_PARAMS"]
-        )._CALCULATION_PARAMS},
-    )
-    monkeypatch.setattr(
-        "ecmwf_charts.eclipse_map._grid_for_forecasts",
-        lambda forecasts: object(),
+        "ecmwf_charts.eclipse_map.resolve_ensemble_forecasts",
+        lambda *args: {"pf": fake_forecasts},
     )
     calls = []
 
     monkeypatch.setattr(
-        "ecmwf_charts.eclipse_map.pf_risk_map",
+        "ecmwf_charts.eclipse_map.ensemble_risk_map",
         lambda *args, **kwargs: (
             np.ones((2, 2), dtype=np.float32),
             np.full((2, 2), 0.9, dtype=np.float32),
@@ -44,7 +39,7 @@ def test_generate_eclipse_products_renders_complete_target_once(tmp_path, monkey
     )
     monkeypatch.setattr(
         "ecmwf_charts.eclipse_map.render_risk_map",
-        lambda risk, grid, path, output_path, **kwargs: (
+        lambda risk, path, output_path, **kwargs: (
             calls.append((risk, output_path)), output_path.touch()
         ),
     )
@@ -70,7 +65,7 @@ def test_generate_eclipse_products_renders_complete_target_once(tmp_path, monkey
 def test_generate_eclipse_products_skips_incomplete_target(tmp_path, monkeypatch):
     store = FakeStore(Run("ukmo-global", datetime(2026, 8, 10, 18)))
     monkeypatch.setattr(
-        "ecmwf_charts.eclipse_map.pf_risk_map",
+        "ecmwf_charts.eclipse_map.ensemble_risk_map",
         lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("not ready")),
     )
 
@@ -85,7 +80,7 @@ def test_generate_eclipse_products_skips_existing_pair(tmp_path, monkeypatch):
 
     store = FakeStore(Run("ukmo-global", datetime(2026, 8, 10, 18)))
     monkeypatch.setattr(
-        "ecmwf_charts.eclipse_map.pf_risk_map",
+        "ecmwf_charts.eclipse_map.ensemble_risk_map",
         lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("recalculated")),
     )
 
