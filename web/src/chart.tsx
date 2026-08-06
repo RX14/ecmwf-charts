@@ -12,7 +12,7 @@ import tzlookup from 'tz-lookup'
 use([LineChart, GridComponent, TooltipComponent, MarkAreaComponent, CanvasRenderer])
 
 type ECOption = ComposeOption<LineSeriesOption | GridComponentOption | TooltipComponentOption | MarkAreaComponentOption>
-import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode, Strip } from './types.js'
+import type { ParamData, ParamConfig, Trace, WindUnit, PrecipMode, Stamping, Strip } from './types.js'
 import { WIND_UNITS } from './types.js'
 
 const MODEL_STYLE: Record<string, { label: string; color: string }> = {
@@ -160,28 +160,6 @@ function scaleColor(value: number, scale: [number, number, number, number][]): [
   }
   const last = scale[scale.length - 1]
   return [last[1], last[2], last[3], 255]
-}
-
-function deaccumulate(values: (number | null)[]): (number | null)[] {
-  // vals[i] = precip during the interval starting at times[i], stamped at
-  // the left edge. Pixel at dataTime in (times[si], times[si+1]] naturally
-  // maps to vals[si] in the renderers without any offset logic.
-  // An interval needs both of its endpoints, so a gap at either end of it
-  // yields no total rather than a difference against a missing reading.
-  return values.map((v, i) => {
-    if (i === values.length - 1) return 0
-    const next = values[i + 1]
-    return v === null || next === null ? null : Math.max(0, next - v)
-  })
-}
-
-function precipRate(values: (number | null)[], times: number[]): (number | null)[] {
-  const deacc = deaccumulate(values)
-  return deacc.map((v, i) => {
-    if (v === null) return null
-    const dt = i < times.length - 1 ? (times[i + 1] - times[i]) / 3600_000 : 0
-    return dt > 0 ? v / dt : 0
-  })
 }
 
 function invisibleSeries(data: ParamData, transform?: (t: Trace) => (number | null)[]): LineSeriesOption[] {
@@ -1127,7 +1105,7 @@ function renderMemberStrip(
   traces: Trace[],
   xMinData: number, xMaxData: number, dataLeft: number, dataW: number,
   scale: [number, number, number, number][],
-  stepwise = false,
+  stamping: Stamping,
 ) {
   if (!traces.length) return
 
@@ -1209,9 +1187,12 @@ function renderMemberStrip(
       while (si < t.times.length - 1 && t.times[si + 1] < dataTime) si++
       if (dataTime < t.times[0] || dataTime > t.times[t.times.length - 1]) continue
 
-      // Stepwise data already holds its reading across the interval it stamps,
-      // so it needs no half-step treatment.
-      const val = stepwise ? t.values[si] : sampleAt(t.times, t.values, si, dataTime)
+      // An interval-stamped reading is filed under the end of the interval it
+      // covers, so the value governing (times[si], times[si+1]] is the one at
+      // si+1. It holds flat across that interval, so no half-step treatment.
+      const val = stamping === 'interval-end'
+        ? t.values[Math.min(si + 1, t.values.length - 1)]
+        : sampleAt(t.times, t.values, si, dataTime)
       // No reading, no colour: leave the cell transparent rather than borrowing
       // whatever the step on the far side of the gap happens to say.
       if (val === null) continue
@@ -1228,7 +1209,7 @@ function renderMemberStrip(
   ctx.putImageData(img, Math.round(dataLeft * dpr), 0)
 }
 
-function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData, mode: PrecipMode) {
+function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData) {
   const t0 = performance.now()
   if (!data.traces.length) return
 
@@ -1282,7 +1263,7 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
     const isFC = trace.member_type === 'fc' || trace.member_type === 'cf'
     const target = isFC ? fcBuf : buf
 
-    const vals = mode === 'rate' ? precipRate(trace.values, trace.times) : trace.values
+    const vals = trace.values
     let si = 0
 
     for (let xi = 0; xi < nX; xi++) {
@@ -1291,11 +1272,12 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
       while (si < trace.times.length - 1 && trace.times[si + 1] < dataTime) si++
       if (dataTime < trace.times[0] || dataTime > trace.times[trace.times.length - 1]) continue
 
-      // Accumulated totals are point values and interpolate; a rate stamps the
-      // interval it covers, so it holds at its own reading.
-      const val = mode === 'accumulated'
-        ? sampleAt(trace.times, vals, si, dataTime)
-        : vals[si]
+      // A running total is a reading at its own instant and interpolates. A rate
+      // is the mean over the interval ending at its instant, so the value
+      // covering (times[si], times[si+1]] is the one filed at si+1, held flat.
+      const val = data.stamping === 'interval-end'
+        ? vals[Math.min(si + 1, vals.length - 1)]
+        : sampleAt(trace.times, vals, si, dataTime)
 
       // A missing reading is not the same as no rain: it counts toward nothing,
       // where a reported zero counts toward the column's total but draws no bar.
@@ -1381,15 +1363,15 @@ function renderStripCanvas(
               : strip.ramp === 'wind-pl'  ? PL_WIND_SCALE
               :                             WIND_SCALE
   const KMH_FACTOR = 3.6
-  const transform = strip.ramp === 'precip'
-    ? (t: Trace) => precipRate(t.values, t.times)
-    : (strip.ramp === 'wind' || strip.ramp === 'wind-pl')
+  const transform = (strip.ramp === 'wind' || strip.ramp === 'wind-pl')
     ? (t: Trace) => t.values.map(v => v === null ? null : v * KMH_FACTOR)
     : (t: Trace) => t.values
   const realTraces = pd.traces.filter(t => t.member_type !== '_anchor' && t.member_type !== 'an')
                               .map(t => ({ ...t, values: transform(t) }))
+  // How a reading is stamped is a property of the param, not of the colour
+  // ramp it happens to be drawn with.
   renderMemberStrip(canvas, chart, realTraces, xMin, xMax, dataLeft, dataW,
-                    scale, strip.ramp === 'precip')
+                    scale, pd.stamping)
 }
 
 function renderWindRoses(canvas: HTMLCanvasElement, chart: ECharts, allData: Record<string, ParamData>, uKey: string, vKey: string) {
@@ -1541,11 +1523,6 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     // Roses still render below the chart for tabs whose only strip is a
     // wind-rose. Inline-rose-as-strip lands with the synoptic page.
     const hasRoseStrip = config.strips.some(s => s.kind === 'wind-rose')
-    const precipTransform = isPrecip
-      ? precipMode === 'rate'
-        ? (t: Trace) => precipRate(t.values, t.times)
-        : (t: Trace) => t.values  // accumulated: raw values
-      : undefined
 
     // Wind-speed centerpiece applies the user's display-unit factor to
     // the (m/s-native) values; everything else is pass-through.
@@ -1580,12 +1557,12 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     const series: LineSeriesOption[] = config.centerpiece.kind === 'filled-plume'
       ? buildFilledPlumeSeries(allData, compareAllData, config.centerpiece)
       : isPrecip
-      ? invisibleSeries(chartData, precipTransform)
+      ? invisibleSeries(chartData)
       : buildPlumeSeries(chartData)
 
     // Invisible compare series for axis scaling when toggling
     if (compareData && !isFilledPlume) {
-      series.push(...invisibleSeries(compareData, precipTransform))
+      series.push(...invisibleSeries(compareData))
     }
 
     // Anchor series for full x-axis range (from SSE init metadata)
@@ -1749,7 +1726,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     } else if (config.centerpiece.kind === 'filled-plume' && densityRef.current) {
       renderFilledPlume(densityRef.current, chartRef.current, allData, config.centerpiece.top, config.centerpiece.bot)
     } else if (isPrecip && densityRef.current) {
-      renderPrecip(densityRef.current, chartRef.current, chartData, precipMode)
+      renderPrecip(densityRef.current, chartRef.current, chartData)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }

@@ -14,9 +14,25 @@ export interface Trace {
   values: (number | null)[]   // dense over `times`; null where no value landed
 }
 
+// How a reading relates to the time it is filed under. Most params are a
+// sample taken at that instant. A rate is instead the mean over the interval
+// *ending* there, so the reading before it marks where its interval starts —
+// which is why an absent leading step still has to keep its place in the grid.
+export type Stamping = 'instant' | 'interval-end'
+
+// Params served as a mean over the preceding interval rather than a sample.
+// Note ``tp`` is not one of them: it is a running total, so its value at a
+// valid time is a genuine reading at that instant.
+const INTERVAL_END_PARAMS: ReadonlySet<string> = new Set(['avg_tprate'])
+
+export function stampingFor(param: string): Stamping {
+  return INTERVAL_END_PARAMS.has(param) ? 'interval-end' : 'instant'
+}
+
 export interface ParamData {
   param: string
   unit: string
+  stamping: Stamping
   lat: number
   lon: number
   traces: Trace[]
@@ -29,7 +45,7 @@ export interface ParamData {
 export type Centerpiece =
   | { kind: 'filled-plume'; top: string; bot: string }   // t/Td meteogram-style
   | { kind: 'plume'; param: string }                      // single-param ensemble plume
-  | { kind: 'precip'; param: string }                     // accumulated/rate variants
+  | { kind: 'precip'; param: string; rateParam: string }  // param = accumulated (mm), rateParam = rate (mm/h)
 
 export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind' | 'wind-pl' | 'moisture'
 
@@ -101,7 +117,7 @@ export const PARAMS: ParamConfig[] = [
     centerpiece: { kind: 'filled-plume', top: '2t', bot: '2d' },
     strips: [
       { kind: 'scalar', param: '10si', ramp: 'wind' },
-      { kind: 'scalar', param: 'tp',   ramp: 'precip' },
+      { kind: 'scalar', param: 'avg_tprate', ramp: 'precip' },
       { kind: 'scalar', param: 'tcc',  ramp: 'cloud' },
     ],
   },
@@ -125,7 +141,7 @@ export const PARAMS: ParamConfig[] = [
     centerpiece: { kind: 'plume', param: '10si' },
     strips: [{ kind: 'wind-rose', u: '10u', v: '10v' }],
   },
-  { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp' }, strips: [] },
+  { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp', rateParam: 'avg_tprate' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
   { key: 'synoptic', label: '850 hPa', centerpiece: { kind: 'plume', param: 't@850hPa' }, strips: [] },
 ]

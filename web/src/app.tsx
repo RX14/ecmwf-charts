@@ -11,7 +11,7 @@ import 'material-symbols/outlined.css'
 import { Dropdown } from './dropdown.js'
 import { loadRecents, useRecentLocations } from './locations.js'
 import { Chart, DensityScale } from './chart.js'
-import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData } from './types.js'
+import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData, stampingFor } from './types.js'
 import type { WindUnit, PrecipMode, ParamConfig } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
 
@@ -22,16 +22,22 @@ const DEFAULT_LON = 13.564
 // Resolve a tab's variant picker to a concrete config: the selected param
 // (or the default) replaces the centerpiece param, so the rest of the app
 // routes through the existing single-param paths with no variant awareness.
-function resolveConfig(cfg: ParamConfig, variant: Record<string, string>): ParamConfig {
+function resolveConfig(cfg: ParamConfig, variant: Record<string, string>, precipMode: PrecipMode): ParamConfig {
+  // Precip rate/accumulated are two backend params (avg_tprate / tp); the mode
+  // selects which, so each resolves to its own fetch + cache entry.
+  if (cfg.centerpiece.kind === 'precip') {
+    const param = precipMode === 'rate' ? cfg.centerpiece.rateParam : cfg.centerpiece.param
+    return { ...cfg, centerpiece: { ...cfg.centerpiece, param } }
+  }
   if (!cfg.variants || cfg.centerpiece.kind === 'filled-plume') return cfg
   const chosen = variant[cfg.variants.key] ?? cfg.centerpiece.param
   return { ...cfg, centerpiece: { ...cfg.centerpiece, param: chosen } }
 }
 
-function paramsForKey(key: string, variant: Record<string, string>): string[] {
+function paramsForKey(key: string, variant: Record<string, string>, precipMode: PrecipMode): string[] {
   const config = PARAMS.find(p => p.key === key)
   if (!config) return [key]
-  return paramsToFetch(resolveConfig(config, variant))
+  return paramsToFetch(resolveConfig(config, variant, precipMode))
 }
 
 function groupForLabel(label: string) {
@@ -387,7 +393,7 @@ function App() {
   // Include the resolved fetch params so a variant switch (which changes
   // *which* param is streamed) keys to a distinct cache entry.
   const cacheKey = (model: string, initTime: string) =>
-    `${model}:${initTime}:${state.param}:${paramsForKey(state.param, state.variant).join(',')}:${state.lat}:${state.lon}`
+    `${model}:${initTime}:${state.param}:${paramsForKey(state.param, state.variant, state.precipMode).join(',')}:${state.lat}:${state.lon}`
 
   const refreshRuns = useCallback(() => {
     fetch(`${API}/runs`)
@@ -426,12 +432,12 @@ function App() {
     if (!cache.current.has(currentKey)) {
       startStream(currentKey, state.model, state.initTime)
     }
-  }, [state.runs, state.model, state.initTime, state.param, state.variant, state.lat, state.lon])
+  }, [state.runs, state.model, state.initTime, state.param, state.variant, state.precipMode, state.lat, state.lon])
 
   function startStream(key: string, model: string, initTime: string) {
     const rids = runIdsForSelection(state.runs, model, initTime)
     if (!rids.length) return
-    const params = paramsForKey(state.param, state.variant)
+    const params = paramsForKey(state.param, state.variant, state.precipMode)
 
     const analysisRid = analysisRunId(state.runs, model)
 
@@ -503,7 +509,10 @@ function App() {
             values: [0, 0],
           })
         }
-        data[param] = { param, unit: units.get(param) ?? '', lat, lon, traces: traceList }
+        data[param] = {
+          param, unit: units.get(param) ?? '', stamping: stampingFor(param),
+          lat, lon, traces: traceList,
+        }
       }
       entry.data = data
       if (done) { entry.status = 'complete'; entry.es = null }
@@ -621,7 +630,7 @@ function App() {
   const prevEntry = prevKey ? cache.current.get(prevKey) ?? null : null
 
   const initTimes = state.model ? initTimesForGroup(state.runs, state.model) : []
-  const paramConfig = resolveConfig(PARAMS.find(p => p.key === state.param)!, state.variant)
+  const paramConfig = resolveConfig(PARAMS.find(p => p.key === state.param)!, state.variant, state.precipMode)
   // null shading follows the per-view default; an explicit pick overrides it.
   const shading = state.shading ?? defaultShading(state.model, state.param)
   const showToggle = state.prev &&
@@ -631,7 +640,7 @@ function App() {
     return <div className="loading">Loading...</div>
   }
 
-  const primaryKey = paramsForKey(state.param, state.variant)[0]
+  const primaryKey = paramsForKey(state.param, state.variant, state.precipMode)[0]
   const primaryData = currentEntry?.data[primaryKey] ?? null
   const allData = currentEntry?.data ?? null
   const compareData = prevEntry?.data[primaryKey] ?? null
