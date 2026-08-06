@@ -494,12 +494,58 @@ def main():
     # -- OM fixtures (meteorological display units) --
     from omfiles import OmFileWriter
 
+    # Tiny-value DEM fixtures retain the production array dimensions and
+    # indexing convention while remaining highly compressible.
+    dem_dir = FIXTURE_DIR / "dem90"
+    dem_dir.mkdir(exist_ok=True)
+    for name, columns, row, column, value in [
+        ("lat_0.om", 1200, 600, 600, 123.5),
+        ("lat_-1.om", 1200, 600, 600, 456.0),
+    ]:
+        arr = np.full((1200, columns), np.nan, dtype=np.float32)
+        arr[row, column] = value
+        writer = OmFileWriter(str(dem_dir / name))
+        data_var = writer.write_array(
+            arr, chunks=[1200, columns], scale_factor=10.0,
+            compression="pfor_delta_2d", name="data",
+        )
+        writer.close(data_var)
+
     # Conversion: K → °C for 2t/2d
     OM_CONVERSIONS = {"2d": -273.15, "2t": -273.15}
     OM_SF = 20.0  # 0.05°C precision, matching the encoding table
 
     om_dir = FIXTURE_DIR / "om"
     om_dir.mkdir(exist_ok=True)
+
+    eclipse_dir = FIXTURE_DIR / "eclipse"
+    eclipse_dir.mkdir(exist_ok=True)
+    eclipse_arrays = {
+        "z.om": np.array([[[111000.0, 111000.0],
+                           [0.0, 0.0],
+                           [0.0, 0.0]]], dtype=np.float32),
+        "cc.om": np.array([[[0.0, 0.0],
+                            [20.0, 40.0],
+                            [0.0, 0.0]]], dtype=np.float32),
+        "z_500.om": np.array([[[111000.0, 111000.0],
+                               [0.0, 0.0],
+                               [0.0, 0.0]]], dtype=np.float32),
+        "cc_500.om": np.array([[[0.0, 0.0],
+                                [50.0, 0.0],
+                                [0.0, 0.0]]], dtype=np.float32),
+    }
+    for name, values in eclipse_arrays.items():
+        writer = OmFileWriter(str(eclipse_dir / name))
+        data_var = writer.write_array(
+            values, chunks=[1, 3, 2], scale_factor=10.0,
+            compression="pfor_delta_2d", name="data",
+        )
+        grid_var = writer.write_scalar("eclipse_test", name="grid")
+        unit_var = writer.write_scalar(
+            "m" if name.startswith("z") else "%", name="unit",
+        )
+        root = writer.write_group("root", children=[data_var, grid_var, unit_var])
+        writer.close(root)
 
     for step in STEPS:
         for mt, members in [("cf", [0]), ("pf", PF_MEMBERS)]:

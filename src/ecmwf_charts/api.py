@@ -176,6 +176,22 @@ def make_app(store: Store) -> Starlette:
             media_type="application/json",
         )
 
+    async def cloud_product(request: Request) -> Response:
+        model = request.path_params["model"]
+        run_id = request.path_params["run"]
+        filename = request.path_params["filename"]
+        if Path(filename).name != filename or not filename.endswith(".png"):
+            return Response(status_code=404)
+        root = store.data_dir.resolve()
+        path = (root / model / run_id / filename).resolve()
+        try:
+            path.relative_to(root)
+        except ValueError:
+            return Response(status_code=404)
+        if not path.is_file():
+            return Response(status_code=404)
+        return Response(path.read_bytes(), media_type="image/png")
+
     async def stream(request: Request) -> StreamingResponse:
         try:
             run_ids = request.query_params.getlist("run")
@@ -207,6 +223,7 @@ def make_app(store: Store) -> Starlette:
 
     return Starlette(
         routes=[
+            Route("/cloud/{model}/{run}/{filename}", cloud_product),
             Route("/api/runs", list_runs),
             Route("/api/traces", get_traces),
             Route("/api/stream", stream),

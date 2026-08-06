@@ -45,11 +45,27 @@ async def main():
         async with asyncio.TaskGroup() as tg:
             tg.create_task(server.serve())
             tg.create_task(_retention_loop(store))
+            tg.create_task(_eclipse_loop(store, data_dir))
             for office in OFFICES:
                 tg.create_task(office.run(store))
     finally:
         log.info("Shutting down...")
         store.close()
+
+
+async def _eclipse_loop(store, data_dir):
+    from ecmwf_charts.eclipse_map import generate_eclipse_products
+
+    while True:
+        try:
+            generated = await asyncio.to_thread(
+                generate_eclipse_products, store, data_dir,
+            )
+            if generated:
+                log.info("Generated eclipse products: %s", generated)
+        except Exception:
+            log.exception("Eclipse product generation failed")
+        await asyncio.sleep(300)
 
 
 RETENTION_HOURS = 24 * 4

@@ -21,6 +21,8 @@ grib/
 tests/fixtures/*.grib2
 tests/fixtures/*.nc
 tests/fixtures/om/
+tests/fixtures/dem90/
+tests/fixtures/eclipse/
 
 # Prototype outputs
 *.png

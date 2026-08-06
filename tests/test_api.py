@@ -44,6 +44,33 @@ def client(store):
 RUN_ID = "aifs_2026-04-10-12z"
 
 
+class TestCloudProducts:
+    def test_serves_run_png(self, client, store):
+        run_dir = store.data_dir / "aifs" / "2026-04-10-12z"
+        run_dir.mkdir(parents=True)
+        product = run_dir / "risk.png"
+        product.write_bytes(b"PNG DATA")
+
+        response = client.get("/cloud/aifs/2026-04-10-12z/risk.png")
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/png"
+        assert response.content == b"PNG DATA"
+
+    def test_missing_run_png_returns_404(self, client):
+        response = client.get("/cloud/aifs/2026-04-10-12z/missing.png")
+        assert response.status_code == 404
+
+    def test_rejects_path_traversal(self, client, store):
+        outside = store.data_dir.parent / "secret.png"
+        outside.write_bytes(b"secret")
+
+        response = client.get("/cloud/aifs/2026-04-10-12z/../../secret.png")
+
+        assert response.status_code in (400, 404)
+        assert response.content != b"secret"
+
+
 class TestListRuns:
     def test_returns_all_runs(self, client):
         resp = client.get("/api/runs")

@@ -1,0 +1,965 @@
+{
+  "source_url": "https://eclipse.gsfc.nasa.gov/SEpath/SEpath2001/SE2026Aug12Tpath.html",
+  "rows": [
+    {
+      "utc": "17:02",
+      "northern_limit": [
+        75.17333333333333,
+        108.69
+      ],
+      "southern_limit": [
+        74.91333333333333,
+        117.96
+      ],
+      "centreline": [
+        75.07833333333333,
+        113.45166666666667
+      ],
+      "diameter_ratio": 1.031,
+      "sun_altitude": 0,
+      "sun_azimuth": null,
+      "path_width_km": 269,
+      "central_duration": "01m34.3s"
+    },
+    {
+      "utc": "17:02",
+      "northern_limit": [
+        75.93666666666667,
+        108.75833333333334
+      ],
+      "southern_limit": [
+        85.32166666666667,
+        119.42333333333333
+      ],
+      "centreline": [
+        82.275,
+        112.48666666666666
+      ],
+      "diameter_ratio": 1.033,
+      "sun_altitude": 7,
+      "sun_azimuth": 7,
+      "path_width_km": 273,
+      "central_duration": "01m45.8s"
+    },
+    {
+      "utc": "17:04",
+      "northern_limit": [
+        82.16333333333333,
+        103.21666666666667
+      ],
+      "southern_limit": [
+        87.75333333333333,
+        108.43166666666667
+      ],
+      "centreline": [
+        85.295,
+        104.215
+      ],
+      "diameter_ratio": 1.034,
+      "sun_altitude": 10,
+      "sun_azimuth": 359,
+      "path_width_km": 274,
+      "central_duration": "01m50.8s"
+    },
+    {
+      "utc": "17:06",
+      "northern_limit": [
+        84.85,
+        90.395
+      ],
+      "southern_limit": [
+        89.06666666666666,
+        38.14833333333333
+      ],
+      "centreline": [
+        87.27833333333334,
+        81.525
+      ],
+      "diameter_ratio": 1.035,
+      "sun_altitude": 12,
+      "sun_azimuth": 337,
+      "path_width_km": 274,
+      "central_duration": "01m54.6s"
+    },
+    {
+      "utc": "17:08",
+      "northern_limit": [
+        86.34333333333333,
+        65.82333333333334
+      ],
+      "southern_limit": [
+        87.78833333333333,
+        -19.506666666666668
+      ],
+      "centreline": [
+        87.82333333333334,
+        33.0
+      ],
+      "diameter_ratio": 1.035,
+      "sun_altitude": 14,
+      "sun_azimuth": 289,
+      "path_width_km": 275,
+      "central_duration": "01m57.7s"
+    },
+    {
+      "utc": "17:10",
+      "northern_limit": [
+        86.545,
+        32.72833333333333
+      ],
+      "southern_limit": [
+        86.14166666666667,
+        -29.216666666666665
+      ],
+      "centreline": [
+        86.835,
+        -1.6383333333333332
+      ],
+      "diameter_ratio": 1.036,
+      "sun_altitude": 16,
+      "sun_azimuth": 255,
+      "path_width_km": 275,
+      "central_duration": "02m00.4s"
+    },
+    {
+      "utc": "17:12",
+      "northern_limit": [
+        85.72,
+        8.375
+      ],
+      "southern_limit": [
+        84.565,
+        -32.24666666666667
+      ],
+      "centreline": [
+        85.40333333333334,
+        -15.181666666666667
+      ],
+      "diameter_ratio": 1.036,
+      "sun_altitude": 17,
+      "sun_azimuth": 243,
+      "path_width_km": 275,
+      "central_duration": "02m02.8s"
+    },
+    {
+      "utc": "17:14",
+      "northern_limit": [
+        84.48166666666667,
+        -4.8100000000000005
+      ],
+      "southern_limit": [
+        83.07166666666667,
+        -33.416666666666664
+      ],
+      "centreline": [
+        83.93166666666667,
+        -21.186666666666667
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 18,
+      "sun_azimuth": 238,
+      "path_width_km": 276,
+      "central_duration": "02m04.9s"
+    },
+    {
+      "utc": "17:16",
+      "northern_limit": [
+        83.13166666666666,
+        -12.001666666666667
+      ],
+      "southern_limit": [
+        81.65,
+        -33.83833333333333
+      ],
+      "centreline": [
+        82.495,
+        -24.27166666666667
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 19,
+      "sun_azimuth": 235,
+      "path_width_km": 276,
+      "central_duration": "02m06.8s"
+    },
+    {
+      "utc": "17:18",
+      "northern_limit": [
+        81.775,
+        -16.216666666666665
+      ],
+      "southern_limit": [
+        80.29166666666667,
+        -33.89666666666667
+      ],
+      "centreline": [
+        81.11,
+        -25.991666666666667
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 20,
+      "sun_azimuth": 235,
+      "path_width_km": 277,
+      "central_duration": "02m08.5s"
+    },
+    {
+      "utc": "17:20",
+      "northern_limit": [
+        80.44166666666666,
+        -18.841666666666665
+      ],
+      "southern_limit": [
+        78.98666666666666,
+        -33.76
+      ],
+      "centreline": [
+        79.77333333333333,
+        -26.981666666666666
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 21,
+      "sun_azimuth": 234,
+      "path_width_km": 278,
+      "central_duration": "02m10.0s"
+    },
+    {
+      "utc": "17:22",
+      "northern_limit": [
+        79.14166666666667,
+        -20.538333333333334
+      ],
+      "southern_limit": [
+        77.72666666666667,
+        -33.505
+      ],
+      "centreline": [
+        78.48333333333333,
+        -27.54
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 22,
+      "sun_azimuth": 235,
+      "path_width_km": 278,
+      "central_duration": "02m11.4s"
+    },
+    {
+      "utc": "17:24",
+      "northern_limit": [
+        77.875,
+        -21.656666666666666
+      ],
+      "southern_limit": [
+        76.50666666666666,
+        -33.178333333333335
+      ],
+      "centreline": [
+        77.23333333333333,
+        -27.825
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 22,
+      "sun_azimuth": 235,
+      "path_width_km": 279,
+      "central_duration": "02m12.6s"
+    },
+    {
+      "utc": "17:26",
+      "northern_limit": [
+        76.64166666666667,
+        -22.393333333333334
+      ],
+      "southern_limit": [
+        75.32333333333334,
+        -32.805
+      ],
+      "centreline": [
+        76.01833333333333,
+        -27.928333333333335
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 23,
+      "sun_azimuth": 236,
+      "path_width_km": 280,
+      "central_duration": "02m13.7s"
+    },
+    {
+      "utc": "17:28",
+      "northern_limit": [
+        75.44,
+        -22.865
+      ],
+      "southern_limit": [
+        74.16833333333334,
+        -32.4
+      ],
+      "centreline": [
+        74.83666666666667,
+        -27.905
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 24,
+      "sun_azimuth": 237,
+      "path_width_km": 281,
+      "central_duration": "02m14.6s"
+    },
+    {
+      "utc": "17:30",
+      "northern_limit": [
+        74.26666666666667,
+        -23.145
+      ],
+      "southern_limit": [
+        73.04333333333334,
+        -31.971666666666668
+      ],
+      "centreline": [
+        73.68333333333334,
+        -27.788333333333334
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 24,
+      "sun_azimuth": 238,
+      "path_width_km": 282,
+      "central_duration": "02m15.4s"
+    },
+    {
+      "utc": "17:32",
+      "northern_limit": [
+        73.11666666666666,
+        -23.285
+      ],
+      "southern_limit": [
+        71.94,
+        -31.526666666666667
+      ],
+      "centreline": [
+        72.55666666666667,
+        -27.60333333333333
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 24,
+      "sun_azimuth": 239,
+      "path_width_km": 283,
+      "central_duration": "02m16.2s"
+    },
+    {
+      "utc": "17:34",
+      "northern_limit": [
+        71.99166666666666,
+        -23.313333333333333
+      ],
+      "southern_limit": [
+        70.86,
+        -31.06833333333333
+      ],
+      "centreline": [
+        71.45,
+        -27.361666666666668
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 25,
+      "sun_azimuth": 241,
+      "path_width_km": 285,
+      "central_duration": "02m16.8s"
+    },
+    {
+      "utc": "17:36",
+      "northern_limit": [
+        70.885,
+        -23.258333333333333
+      ],
+      "southern_limit": [
+        69.79666666666667,
+        -30.6
+      ],
+      "centreline": [
+        70.365,
+        -27.078333333333333
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 25,
+      "sun_azimuth": 242,
+      "path_width_km": 286,
+      "central_duration": "02m17.3s"
+    },
+    {
+      "utc": "17:38",
+      "northern_limit": [
+        69.79833333333333,
+        -23.131666666666668
+      ],
+      "southern_limit": [
+        68.75333333333333,
+        -30.12
+      ],
+      "centreline": [
+        69.29833333333333,
+        -26.76
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 25,
+      "sun_azimuth": 243,
+      "path_width_km": 288,
+      "central_duration": "02m17.7s"
+    },
+    {
+      "utc": "17:40",
+      "northern_limit": [
+        68.72666666666667,
+        -22.948333333333334
+      ],
+      "southern_limit": [
+        67.72333333333333,
+        -29.631666666666668
+      ],
+      "centreline": [
+        68.24666666666667,
+        -26.41
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 244,
+      "path_width_km": 289,
+      "central_duration": "02m17.9s"
+    },
+    {
+      "utc": "17:42",
+      "northern_limit": [
+        67.67,
+        -22.713333333333335
+      ],
+      "southern_limit": [
+        66.70666666666666,
+        -29.133333333333333
+      ],
+      "centreline": [
+        67.21,
+        -26.031666666666666
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 246,
+      "path_width_km": 291,
+      "central_duration": "02m18.1s"
+    },
+    {
+      "utc": "17:44",
+      "northern_limit": [
+        66.62666666666667,
+        -22.436666666666667
+      ],
+      "southern_limit": [
+        65.70333333333333,
+        -28.625
+      ],
+      "centreline": [
+        66.185,
+        -25.63
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 247,
+      "path_width_km": 292,
+      "central_duration": "02m18.2s"
+    },
+    {
+      "utc": "17:46",
+      "northern_limit": [
+        65.59333333333333,
+        -22.12
+      ],
+      "southern_limit": [
+        64.71,
+        -28.106666666666666
+      ],
+      "centreline": [
+        65.17166666666667,
+        -25.205
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 248,
+      "path_width_km": 294,
+      "central_duration": "02m18.2s"
+    },
+    {
+      "utc": "17:48",
+      "northern_limit": [
+        64.57166666666667,
+        -21.768333333333334
+      ],
+      "southern_limit": [
+        63.72666666666667,
+        -27.576666666666668
+      ],
+      "centreline": [
+        64.16833333333334,
+        -24.756666666666668
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 250,
+      "path_width_km": 296,
+      "central_duration": "02m18.1s"
+    },
+    {
+      "utc": "17:50",
+      "northern_limit": [
+        63.556666666666665,
+        -21.381666666666668
+      ],
+      "southern_limit": [
+        62.75,
+        -27.033333333333335
+      ],
+      "centreline": [
+        63.17166666666667,
+        -24.286666666666665
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 251,
+      "path_width_km": 298,
+      "central_duration": "02m17.9s"
+    },
+    {
+      "utc": "17:52",
+      "northern_limit": [
+        62.54833333333333,
+        -20.961666666666666
+      ],
+      "southern_limit": [
+        61.78,
+        -26.476666666666667
+      ],
+      "centreline": [
+        62.18333333333333,
+        -23.793333333333333
+      ],
+      "diameter_ratio": 1.039,
+      "sun_altitude": 26,
+      "sun_azimuth": 253,
+      "path_width_km": 300,
+      "central_duration": "02m17.6s"
+    },
+    {
+      "utc": "17:54",
+      "northern_limit": [
+        61.54666666666667,
+        -20.508333333333333
+      ],
+      "southern_limit": [
+        60.81666666666667,
+        -25.905
+      ],
+      "centreline": [
+        61.2,
+        -23.276666666666667
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 25,
+      "sun_azimuth": 254,
+      "path_width_km": 302,
+      "central_duration": "02m17.1s"
+    },
+    {
+      "utc": "17:56",
+      "northern_limit": [
+        60.54833333333333,
+        -20.02166666666667
+      ],
+      "southern_limit": [
+        59.85666666666667,
+        -25.316666666666666
+      ],
+      "centreline": [
+        60.221666666666664,
+        -22.736666666666668
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 25,
+      "sun_azimuth": 255,
+      "path_width_km": 304,
+      "central_duration": "02m16.6s"
+    },
+    {
+      "utc": "17:58",
+      "northern_limit": [
+        59.553333333333335,
+        -19.5
+      ],
+      "southern_limit": [
+        58.9,
+        -24.706666666666667
+      ],
+      "centreline": [
+        59.245,
+        -22.17
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 25,
+      "sun_azimuth": 257,
+      "path_width_km": 305,
+      "central_duration": "02m16.0s"
+    },
+    {
+      "utc": "18:00",
+      "northern_limit": [
+        58.56,
+        -18.943333333333335
+      ],
+      "southern_limit": [
+        57.945,
+        -24.076666666666668
+      ],
+      "centreline": [
+        58.27166666666667,
+        -21.573333333333334
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 24,
+      "sun_azimuth": 258,
+      "path_width_km": 307,
+      "central_duration": "02m15.3s"
+    },
+    {
+      "utc": "18:02",
+      "northern_limit": [
+        57.565,
+        -18.348333333333333
+      ],
+      "southern_limit": [
+        56.99,
+        -23.421666666666667
+      ],
+      "centreline": [
+        57.29666666666667,
+        -20.946666666666665
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 24,
+      "sun_azimuth": 260,
+      "path_width_km": 309,
+      "central_duration": "02m14.5s"
+    },
+    {
+      "utc": "18:04",
+      "northern_limit": [
+        56.568333333333335,
+        -17.711666666666666
+      ],
+      "southern_limit": [
+        56.03666666666667,
+        -22.738333333333333
+      ],
+      "centreline": [
+        56.321666666666665,
+        -20.286666666666665
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 24,
+      "sun_azimuth": 261,
+      "path_width_km": 311,
+      "central_duration": "02m13.5s"
+    },
+    {
+      "utc": "18:06",
+      "northern_limit": [
+        55.568333333333335,
+        -17.028333333333332
+      ],
+      "southern_limit": [
+        55.07833333333333,
+        -22.025
+      ],
+      "centreline": [
+        55.343333333333334,
+        -19.588333333333335
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 23,
+      "sun_azimuth": 263,
+      "path_width_km": 313,
+      "central_duration": "02m12.5s"
+    },
+    {
+      "utc": "18:08",
+      "northern_limit": [
+        54.56166666666667,
+        -16.295
+      ],
+      "southern_limit": [
+        54.11833333333333,
+        -21.275
+      ],
+      "centreline": [
+        54.361666666666665,
+        -18.846666666666668
+      ],
+      "diameter_ratio": 1.038,
+      "sun_altitude": 22,
+      "sun_azimuth": 264,
+      "path_width_km": 315,
+      "central_duration": "02m11.3s"
+    },
+    {
+      "utc": "18:10",
+      "northern_limit": [
+        53.54666666666667,
+        -15.503333333333334
+      ],
+      "southern_limit": [
+        53.151666666666664,
+        -20.485
+      ],
+      "centreline": [
+        53.37166666666667,
+        -18.05666666666667
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 22,
+      "sun_azimuth": 266,
+      "path_width_km": 316,
+      "central_duration": "02m10.0s"
+    },
+    {
+      "utc": "18:12",
+      "northern_limit": [
+        52.52,
+        -14.646666666666667
+      ],
+      "southern_limit": [
+        52.17666666666667,
+        -19.64666666666667
+      ],
+      "centreline": [
+        52.37166666666667,
+        -17.211666666666666
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 21,
+      "sun_azimuth": 267,
+      "path_width_km": 318,
+      "central_duration": "02m08.6s"
+    },
+    {
+      "utc": "18:14",
+      "northern_limit": [
+        51.47833333333333,
+        -13.711666666666666
+      ],
+      "southern_limit": [
+        51.193333333333335,
+        -18.755
+      ],
+      "centreline": [
+        51.36,
+        -16.303333333333335
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 20,
+      "sun_azimuth": 269,
+      "path_width_km": 319,
+      "central_duration": "02m07.0s"
+    },
+    {
+      "utc": "18:16",
+      "northern_limit": [
+        50.416666666666664,
+        -12.685
+      ],
+      "southern_limit": [
+        50.195,
+        -17.798333333333332
+      ],
+      "centreline": [
+        50.333333333333336,
+        -15.316666666666666
+      ],
+      "diameter_ratio": 1.037,
+      "sun_altitude": 19,
+      "sun_azimuth": 270,
+      "path_width_km": 319,
+      "central_duration": "02m05.2s"
+    },
+    {
+      "utc": "18:18",
+      "northern_limit": [
+        49.33,
+        -11.546666666666667
+      ],
+      "southern_limit": [
+        49.181666666666665,
+        -16.765
+      ],
+      "centreline": [
+        49.285,
+        -14.238333333333333
+      ],
+      "diameter_ratio": 1.036,
+      "sun_altitude": 18,
+      "sun_azimuth": 272,
+      "path_width_km": 319,
+      "central_duration": "02m03.3s"
+    },
+    {
+      "utc": "18:20",
+      "northern_limit": [
+        48.208333333333336,
+        -10.266666666666667
+      ],
+      "southern_limit": [
+        48.14666666666667,
+        -15.638333333333334
+      ],
+      "centreline": [
+        48.211666666666666,
+        -13.048333333333334
+      ],
+      "diameter_ratio": 1.036,
+      "sun_altitude": 17,
+      "sun_azimuth": 273,
+      "path_width_km": 319,
+      "central_duration": "02m01.2s"
+    },
+    {
+      "utc": "18:22",
+      "northern_limit": [
+        47.038333333333334,
+        -8.801666666666666
+      ],
+      "southern_limit": [
+        47.083333333333336,
+        -14.396666666666667
+      ],
+      "centreline": [
+        47.10166666666667,
+        -11.715
+      ],
+      "diameter_ratio": 1.035,
+      "sun_altitude": 16,
+      "sun_azimuth": 275,
+      "path_width_km": 318,
+      "central_duration": "01m58.8s"
+    },
+    {
+      "utc": "18:24",
+      "northern_limit": [
+        45.80166666666667,
+        -7.076666666666666
+      ],
+      "southern_limit": [
+        45.983333333333334,
+        -13.008333333333333
+      ],
+      "centreline": [
+        45.943333333333335,
+        -10.19
+      ],
+      "diameter_ratio": 1.035,
+      "sun_altitude": 14,
+      "sun_azimuth": 277,
+      "path_width_km": 315,
+      "central_duration": "01m56.1s"
+    },
+    {
+      "utc": "18:26",
+      "northern_limit": [
+        44.45666666666666,
+        -4.948333333333333
+      ],
+      "southern_limit": [
+        44.83166666666666,
+        -11.42
+      ],
+      "centreline": [
+        44.71333333333333,
+        -8.398333333333333
+      ],
+      "diameter_ratio": 1.034,
+      "sun_altitude": 13,
+      "sun_azimuth": 278,
+      "path_width_km": 311,
+      "central_duration": "01m53.0s"
+    },
+    {
+      "utc": "18:28",
+      "northern_limit": [
+        42.90833333333333,
+        -2.085
+      ],
+      "southern_limit": [
+        43.60666666666667,
+        -9.551666666666666
+      ],
+      "centreline": [
+        43.37166666666667,
+        -6.1883333333333335
+      ],
+      "diameter_ratio": 1.034,
+      "sun_altitude": 10,
+      "sun_azimuth": 281,
+      "path_width_km": 304,
+      "central_duration": "01m49.3s"
+    },
+    {
+      "utc": "18:30",
+      "northern_limit": [
+        40.665,
+        3.295
+      ],
+      "southern_limit": [
+        42.263333333333335,
+        -7.236666666666666
+      ],
+      "centreline": [
+        41.81666666666667,
+        -3.185
+      ],
+      "diameter_ratio": 1.033,
+      "sun_altitude": 8,
+      "sun_azimuth": 283,
+      "path_width_km": 294,
+      "central_duration": "01m44.6s"
+    },
+    {
+      "utc": "18:32",
+      "northern_limit": [
+        39.708333333333336,
+        6.34
+      ],
+      "southern_limit": [
+        40.68333333333333,
+        -4.04
+      ],
+      "centreline": [
+        39.40833333333333,
+        2.95
+      ],
+      "diameter_ratio": 1.031,
+      "sun_altitude": 2,
+      "sun_azimuth": 288,
+      "path_width_km": 270,
+      "central_duration": "01m35.8s"
+    },
+    {
+      "utc": "18:32",
+      "northern_limit": [
+        39.708333333333336,
+        6.34
+      ],
+      "southern_limit": [
+        37.69,
+        4.54
+      ],
+      "centreline": [
+        38.68,
+        5.415
+      ],
+      "diameter_ratio": 1.031,
+      "sun_altitude": 0,
+      "sun_azimuth": null,
+      "path_width_km": 262,
+      "central_duration": "01m32.8s"
+    }
+  ]
+}
