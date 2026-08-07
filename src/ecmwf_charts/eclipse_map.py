@@ -523,6 +523,7 @@ def dem90_elevation(
     return float(np.asarray(reader[latrow:latrow + 1, lonrow:lonrow + 1]).item())
 
 from ecmwf_charts.eclipse_render import render_risk_map
+from ecmwf_charts.offices import expected_for_run
 from ecmwf_charts.reader import GRID_REGISTRY
 
 
@@ -582,13 +583,32 @@ def _atomic_render(risk, bounds, dlat, dlon, path, output_path):
         temporary.unlink(missing_ok=True)
 
 
-def _generate_for_run(store, data_dir, eclipse_path, run, *, params, mode, member_types) -> list[Path]:
+def _generate_for_run(store, data_dir, eclipse_path, run, *, params, mode) -> list[Path]:
     generated = []
     run_dir = _run_directory(data_dir, run)
     if not run_dir.is_dir():
         return generated
-    for step in (18, 19):
-        valid_time, label = _target(step)
+
+    # Intersect what we want with what the run actually publishes, so
+    # we only wait for member types and valid times that exist.
+    targets = [_target(step) for step in (18, 19)]
+    desired = {
+        (mt, param, vt)
+        for mt in ("fc", "cf", "pf")
+        for param in params
+        for vt, _ in targets
+    }
+    expected = expected_for_run(run, since=run.init_time, until=None)
+    available = desired & expected
+    if not available:
+        return generated
+
+    expected_mts = {mt for mt, _, _ in available}
+    expected_vts = {vt for _, _, vt in available}
+
+    for valid_time, label in targets:
+        if valid_time not in expected_vts:
+            continue
         outputs = {
             aggregation: run_dir / f"eclipse-risk-2026-08-12-{label}-{aggregation}.png"
             for aggregation in ("mean", "p90")
@@ -596,7 +616,7 @@ def _generate_for_run(store, data_dir, eclipse_path, run, *, params, mode, membe
         if all(output.exists() for output in outputs.values()):
             continue
         forecasts = resolve_ensemble_forecasts(
-            store, run, valid_time, params, member_types=member_types,
+            store, run, valid_time, params, member_types=expected_mts,
         )
         if forecasts is None:
             log.info("%s step %s: forecasts not ready", run.id, label)
@@ -636,7 +656,6 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
         generated.extend(_generate_for_run(
             store, data_dir, eclipse_path, run,
             params=_CALCULATION_PARAMS, mode="pressure_levels",
-            member_types={"pf", "cf"},
         ))
 
     # ICON-ART-EU: cloud-layer (lcc/mcc/hcc) ray-tracing.
@@ -646,7 +665,6 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
         generated.extend(_generate_for_run(
             store, data_dir, eclipse_path, run,
             params=_ICON_CLOUD_PARAMS, mode="cloud_layers",
-            member_types={"pf", "fc"},
         ))
 
     if generated:

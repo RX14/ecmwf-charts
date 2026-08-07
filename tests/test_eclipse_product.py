@@ -28,6 +28,16 @@ def test_generate_eclipse_products_renders_complete_target_once(tmp_path, monkey
         "ecmwf_charts.eclipse_map.resolve_ensemble_forecasts",
         lambda *args, **kwargs: {"pf": fake_forecasts},
     )
+    # expected_for_run returns (mt, param, valid_time) slots.
+    fake_expected = {
+        ("pf", param, f"2026-08-12T{step:02d}:00:00")
+        for param in _CALCULATION_PARAMS
+        for step in (18, 19)
+    }
+    monkeypatch.setattr(
+        "ecmwf_charts.eclipse_map.expected_for_run",
+        lambda *args, **kwargs: fake_expected,
+    )
     calls = []
 
     monkeypatch.setattr(
