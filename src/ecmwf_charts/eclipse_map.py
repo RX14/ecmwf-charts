@@ -154,6 +154,24 @@ def open_pf_data(forecasts, pressure_levels: list[str]):
 
 
 @contextmanager
+def open_cloud_layer_data(forecasts):
+    """Open cloud layer data (lcc, mcc, hcc) from forecast records."""
+    readers = {}
+    try:
+        def data_for(param):
+            path = forecasts[param].file_path
+            if path not in readers:
+                readers[path] = OmFileReader(str(path))
+            return readers[path].get_child_by_name("data")
+
+        cc_data = [data_for(param) for param in ("lcc", "mcc", "hcc")]
+        yield cc_data
+    finally:
+        for reader in readers.values():
+            reader.close()
+
+
+@contextmanager
 def open_dem_data(bounds, data_dir):
     """Open all DEM90 latitude bands covering *bounds*."""
     min_lat, max_lat, _, _ = bounds
@@ -171,11 +189,16 @@ def open_dem_data(bounds, data_dir):
             reader.close()
 
 
-def resolve_ensemble_forecasts(store, run, valid_time: str, params: list[str]):
-    """Return forecast records for pf and cf member types.
+def resolve_ensemble_forecasts(
+    store, run, valid_time: str, params: list[str],
+    member_types: set[str] = {"pf", "cf"},
+):
+    """Return forecast records for the requested member types.
 
-    fc is excluded because the deterministic run lacks pressure-level
-    z/cc fields needed for ray-tracing.
+    For pressure-level ray-tracing (MOGREPS-G), pass ``{"pf", "cf"}``.
+    For cloud-layer ray-tracing (ICON-ART-EU), pass ``{"pf", "fc"}``
+    — the deterministic run has the same lcc/mcc/hcc fields as the
+    ensemble and can be weighted as the control.
 
     Returns a dict of ``{member_type: {param: ForecastFile}}`` for every
     member type that is complete.  Returns ``None`` when any member type
@@ -185,7 +208,7 @@ def resolve_ensemble_forecasts(store, run, valid_time: str, params: list[str]):
         raise ValueError("params must contain unique logical parameters")
 
     forecasts = store.get_forecasts(run, params)
-    wanted = {"pf", "cf"}
+    wanted = member_types
     by_mt: dict[str, dict] = {}
     for forecast in forecasts:
         if forecast.valid_time != valid_time:
@@ -223,6 +246,7 @@ def ensemble_risk_map(
     dlat: float,
     dlon: float,
     dem_data_dir: str | Path,
+    mode: str = "pressure_levels",
 ):
     """Calculate ensemble ray risk on a regular sampling grid.
 
@@ -230,6 +254,11 @@ def ensemble_risk_map(
     from ``resolve_ensemble_forecasts``.  The cf member is weighted 2× in
     the aggregation.  Each member type may use a different forecast grid;
     the sampling grid is defined by *bounds*, *dlat*, and *dlon*.
+
+    ``mode`` selects the ray-tracing kernel:
+    - ``"pressure_levels"``: cc at 33 pressure levels with per-level z (MOGREPS-G).
+    - ``"cloud_layers"``: three bulk cloud layers (lcc/mcc/hcc) with
+      fixed height bands (ICON-ART, any model providing layer cloud cover).
 
     Returns ``(mean, p90)`` arrays on the sampling grid.
     """
@@ -285,17 +314,29 @@ def ensemble_risk_map(
         path = next(iter(forecasts.values())).file_path
         with OmFileReader(str(path)) as reader:
             forecast_grid = GRID_REGISTRY[reader.get_child_by_name("grid").read_scalar()]
-        with open_pf_data(forecasts, pressure_levels) as (z_data, cc_data):
-            members = z_data[0].shape[-1]
-            result = np.full((nj, ni, members), np.nan, dtype=np.float32)
-            for row, col, lat, lon, elev, sol_el, sol_az in cells:
-                result[row, col] = ray_cloud_risk(
-                    z_data, cc_data, forecast_grid,
-                    observer_lat=lat, observer_lon=lon,
-                    observer_altitude_m=elev,
-                    solar_elevation=sol_el, solar_azimuth=sol_az,
-                )
-        copies = 2 if mt == "cf" else 1
+        if mode == "cloud_layers":
+            with open_cloud_layer_data(forecasts) as cc_data:
+                members = cc_data[0].shape[-1]
+                result = np.full((nj, ni, members), np.nan, dtype=np.float32)
+                for row, col, lat, lon, elev, sol_el, sol_az in cells:
+                    result[row, col] = layer_ray_cloud_risk(
+                        cc_data, forecast_grid,
+                        observer_lat=lat, observer_lon=lon,
+                        observer_altitude_m=elev,
+                        solar_elevation=sol_el, solar_azimuth=sol_az,
+                    )
+        else:
+            with open_pf_data(forecasts, pressure_levels) as (z_data, cc_data):
+                members = z_data[0].shape[-1]
+                result = np.full((nj, ni, members), np.nan, dtype=np.float32)
+                for row, col, lat, lon, elev, sol_el, sol_az in cells:
+                    result[row, col] = ray_cloud_risk(
+                        z_data, cc_data, forecast_grid,
+                        observer_lat=lat, observer_lon=lon,
+                        observer_altitude_m=elev,
+                        solar_elevation=sol_el, solar_azimuth=sol_az,
+                    )
+        copies = 2 if mt in ("cf", "fc") else 1
         all_risks.extend([result] * copies)
         log.info("%s: %d members ×%d, %d valid cells", mt, members, copies,
                  np.count_nonzero(~np.isnan(result[:, :, 0])))
@@ -366,6 +407,81 @@ def ray_cloud_risk(
     return cloud_risk(np.asarray(pressure_cloud, dtype=np.float32))
 
 
+# ICON-ART cloud layer boundaries in metres (bottom, top).
+_CLOUD_LAYERS = [
+    (0, 2000),      # lcc: low clouds
+    (2000, 7000),   # mcc: mid clouds
+    (7000, 12000),  # hcc: high clouds
+]
+
+# Height stepping resolution in metres.  Derived from the worst-case
+# solar elevation (5°) and the forecast grid cell size (~5 km):
+# step < cell_size × tan(5°) ≈ 5000 × 0.0875 ≈ 437 m → 400 m.
+_CLOUD_LAYER_HEIGHT_STEP_M = 400.0
+
+
+def layer_ray_cloud_risk(
+    cc_data: list,
+    grid,
+    *,
+    observer_lat: float,
+    observer_lon: float,
+    observer_altitude_m: float,
+    solar_elevation: float,
+    solar_azimuth: float,
+) -> np.ndarray:
+    """Calculate one ray-cloud risk score per member from cloud-layer data.
+
+    Instead of pressure-level cc profiles, models like ICON-ART provide
+    three bulk cloud layers (lcc/mcc/hcc).  The ray is traced from the
+    observer through each layer at ``_CLOUD_LAYER_HEIGHT_STEP_M``
+    intervals.  At each step the layer's cc is sampled at the ray's
+    horizontal position; the maximum cc per layer becomes that layer's
+    risk contribution.
+
+    Risk = 1 − ∏(1 − max_cc_layer / 100) across the three layers.
+    """
+    if len(cc_data) != 3:
+        raise ValueError("cc_data must have exactly 3 layers (lcc, mcc, hcc)")
+    if solar_elevation <= 0:
+        raise ValueError("solar elevation must be positive")
+
+    observer_slices, _, _ = grid.nearest(observer_lat, observer_lon)
+    from pyproj import Geod
+    geod = Geod(ellps="WGS84")
+
+    # Determine member count from the first layer at the observer.
+    # (*slices, :) works for both regular (row, col) and unstructured
+    # (cell_idx) grids.
+    members = np.asarray(cc_data[0][(*observer_slices, slice(None))]).flatten().shape[0]
+
+    # Max cc observed per layer × member.
+    max_cc = np.zeros((3, members), dtype=np.float32)
+
+    tan_elev = math.tan(math.radians(solar_elevation))
+
+    for layer_idx, (z_bot, z_top) in enumerate(_CLOUD_LAYERS):
+        # Step through this layer from bottom to top.
+        h = max(z_bot, observer_altitude_m)
+        while h <= z_top:
+            distance_m = max(0.0, h - observer_altitude_m) / tan_elev
+            dest_lon, dest_lat, _ = geod.fwd(
+                observer_lon, observer_lat, solar_azimuth, distance_m,
+            )
+            try:
+                dest_slices, _, _ = grid.nearest(dest_lat, dest_lon)
+            except Exception:
+                h += _CLOUD_LAYER_HEIGHT_STEP_M
+                continue
+            cc_vals = np.asarray(cc_data[layer_idx][(*dest_slices, slice(None))]).flatten()
+            max_cc[layer_idx] = np.maximum(max_cc[layer_idx], cc_vals)
+            h += _CLOUD_LAYER_HEIGHT_STEP_M
+
+    # Risk = 1 - product of clear fractions across layers.
+    clear = np.prod(1.0 - max_cc / 100.0, axis=0)
+    return 1.0 - clear
+
+
 def _dem_pixels_per_degree(lat: float) -> int:
     if lat < -85:
         return 120
@@ -425,6 +541,9 @@ _CALCULATION_PARAMS = [
     for pressure in _PRESSURES
 ]
 
+# ICON-ART-EU cloud layer params for the cloud_layers mode.
+_ICON_CLOUD_PARAMS = ["lcc", "mcc", "hcc"]
+
 
 def _run_directory(data_dir: Path, run) -> Path:
     if run.init_time is None:
@@ -463,7 +582,7 @@ def _atomic_render(risk, bounds, dlat, dlon, path, output_path):
         temporary.unlink(missing_ok=True)
 
 
-def _generate_for_run(store, data_dir, eclipse_path, run) -> list[Path]:
+def _generate_for_run(store, data_dir, eclipse_path, run, *, params, mode, member_types) -> list[Path]:
     generated = []
     run_dir = _run_directory(data_dir, run)
     if not run_dir.is_dir():
@@ -477,7 +596,7 @@ def _generate_for_run(store, data_dir, eclipse_path, run) -> list[Path]:
         if all(output.exists() for output in outputs.values()):
             continue
         forecasts = resolve_ensemble_forecasts(
-            store, run, valid_time, _CALCULATION_PARAMS,
+            store, run, valid_time, params, member_types=member_types,
         )
         if forecasts is None:
             log.info("%s step %s: forecasts not ready", run.id, label)
@@ -487,6 +606,7 @@ def _generate_for_run(store, data_dir, eclipse_path, run) -> list[Path]:
                 forecasts, _LEVELS, eclipse_path,
                 bounds=_BOUNDS, dlat=_DLAT, dlon=_DLON,
                 dem_data_dir=data_dir / "copernicus_dem90",
+                mode=mode,
             )
         except (FileNotFoundError, ValueError) as exc:
             log.warning("%s step %s: risk map failed: %r", run.id, label, exc)
@@ -509,15 +629,25 @@ def generate_eclipse_products(store: Store, data_dir: str | Path) -> list[Path]:
         log.info("DEM data not ready for bounds %s", _BOUNDS)
         return generated
 
-    runs = store.list_runs(model="ukmo-global", has_data=True)
-    if not runs:
-        log.info("no ukmo-global runs available")
-        return generated
-
-    for run in runs:
+    # MOGREPS-G: pressure-level cc/z ray-tracing.
+    for run in store.list_runs(model="ukmo-global", has_data=True):
         if run.init_time is None:
             continue
-        generated.extend(_generate_for_run(store, data_dir, eclipse_path, run))
+        generated.extend(_generate_for_run(
+            store, data_dir, eclipse_path, run,
+            params=_CALCULATION_PARAMS, mode="pressure_levels",
+            member_types={"pf", "cf"},
+        ))
+
+    # ICON-ART-EU: cloud-layer (lcc/mcc/hcc) ray-tracing.
+    for run in store.list_runs(model="icon-art-eu", has_data=True):
+        if run.init_time is None:
+            continue
+        generated.extend(_generate_for_run(
+            store, data_dir, eclipse_path, run,
+            params=_ICON_CLOUD_PARAMS, mode="cloud_layers",
+            member_types={"pf", "fc"},
+        ))
 
     if generated:
         log.info("generated %d eclipse products", len(generated))

@@ -454,6 +454,96 @@ def test_ray_cloud_risk_multiplies_separate_pressure_arrays():
     assert risk == pytest.approx([0.60, 0.40])
 
 
+class TestLayerRayCloudRisk:
+    """layer_ray_cloud_risk: max-per-layer aggregation from cloud layers."""
+
+    def _make_grid(self):
+        """Single-cell LatLonGrid at (0, 0)."""
+        from ecmwf_charts.reader import LatLonGrid
+        return LatLonGrid(ni=1, nj=1, lat0=0.0, lon0=0.0, dlat=-1.0, dlon=1.0)
+
+    def _make_cc_data(self, lcc, mcc, hcc):
+        """Three (1, 1, members) arrays for the cloud layers."""
+        return [
+            np.array([[[v]]], dtype=np.float32)
+            for v in (lcc, mcc, hcc)
+        ]
+
+    def test_all_clear_gives_zero_risk(self):
+        from ecmwf_charts.eclipse_map import layer_ray_cloud_risk
+        grid = self._make_grid()
+        cc_data = self._make_cc_data(0.0, 0.0, 0.0)
+        risk = layer_ray_cloud_risk(
+            cc_data, grid,
+            observer_lat=0.0, observer_lon=0.0, observer_altitude_m=0.0,
+            solar_elevation=45.0, solar_azimuth=90.0,
+        )
+        assert risk == pytest.approx([0.0])
+
+    def test_one_layer_full_gives_hundred_percent(self):
+        from ecmwf_charts.eclipse_map import layer_ray_cloud_risk
+        grid = self._make_grid()
+        cc_data = self._make_cc_data(100.0, 0.0, 0.0)
+        risk = layer_ray_cloud_risk(
+            cc_data, grid,
+            observer_lat=0.0, observer_lon=0.0, observer_altitude_m=0.0,
+            solar_elevation=45.0, solar_azimuth=90.0,
+        )
+        assert risk == pytest.approx([1.0])
+
+    def test_all_layers_half_gives87_5_percent(self):
+        from ecmwf_charts.eclipse_map import layer_ray_cloud_risk
+        grid = self._make_grid()
+        # Each layer at50% → risk = 1 - (0.5)³ = 0.875
+        cc_data = self._make_cc_data(50.0, 50.0, 50.0)
+        risk = layer_ray_cloud_risk(
+            cc_data, grid,
+            observer_lat=0.0, observer_lon=0.0, observer_altitude_m=0.0,
+            solar_elevation=45.0, solar_azimuth=90.0,
+        )
+        assert risk == pytest.approx([0.875])
+
+    def test_max_per_layer_is_used_not_mean(self):
+        from ecmwf_charts.eclipse_map import layer_ray_cloud_risk
+        grid = self._make_grid()
+        # With a single cell, max = the value itself.
+        # Two members: first has lcc=100/mcc=0/hcc=0, second has lcc=0/mcc=100/hcc=0.
+        cc_data = [
+            np.array([[[100.0, 0.0]]], dtype=np.float32),   # lcc
+            np.array([[[0.0, 100.0]]], dtype=np.float32),   # mcc
+            np.array([[[0.0, 0.0]]], dtype=np.float32),     # hcc
+        ]
+        risk = layer_ray_cloud_risk(
+            cc_data, grid,
+            observer_lat=0.0, observer_lon=0.0, observer_altitude_m=0.0,
+            solar_elevation=45.0, solar_azimuth=90.0,
+        )
+        # Both members should have100% risk (one layer at100% each).
+        assert risk == pytest.approx([1.0, 1.0])
+
+    def test_rejects_wrong_number_of_layers(self):
+        from ecmwf_charts.eclipse_map import layer_ray_cloud_risk
+        grid = self._make_grid()
+        with pytest.raises(ValueError, match="exactly 3 layers"):
+            layer_ray_cloud_risk(
+                [np.zeros((1, 1, 1))],  # only1 layer
+                grid,
+                observer_lat=0.0, observer_lon=0.0, observer_altitude_m=0.0,
+                solar_elevation=45.0, solar_azimuth=90.0,
+            )
+
+    def test_rejects_non_positive_elevation(self):
+        from ecmwf_charts.eclipse_map import layer_ray_cloud_risk
+        grid = self._make_grid()
+        cc_data = self._make_cc_data(0.0, 0.0, 0.0)
+        with pytest.raises(ValueError, match="solar elevation"):
+            layer_ray_cloud_risk(
+                cc_data, grid,
+                observer_lat=0.0, observer_lon=0.0, observer_altitude_m=0.0,
+                solar_elevation=0.0, solar_azimuth=90.0,
+            )
+
+
 @pytest.fixture
 def dem_dir():
     return Path(__file__).parent / "fixtures" / "dem90"

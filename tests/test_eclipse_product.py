@@ -26,7 +26,7 @@ def test_generate_eclipse_products_renders_complete_target_once(tmp_path, monkey
     fake_forecasts = {param: object() for param in _CALCULATION_PARAMS}
     monkeypatch.setattr(
         "ecmwf_charts.eclipse_map.resolve_ensemble_forecasts",
-        lambda *args: {"pf": fake_forecasts},
+        lambda *args, **kwargs: {"pf": fake_forecasts},
     )
     calls = []
 
