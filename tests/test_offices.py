@@ -24,6 +24,7 @@ def test_dwd_office_lists_all_icon_products_by_name():
     from ecmwf_charts.dwd import DWDOffice
     names = sorted(p.name for p in DWDOffice.products)
     assert names == [
+        "icon-art-eu-ens", "icon-art-eu-single",
         "icon-d2-ens", "icon-d2-ruc", "icon-d2-ruc-eps", "icon-d2-single",
         "icon-ens", "icon-single",
     ]

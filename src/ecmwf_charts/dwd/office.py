@@ -230,3 +230,39 @@ DWDOffice.products = [
     ICON_D2_RUC, ICON_D2_RUC_EPS,
     ICON_SINGLE, ICON_ENS,
 ]
+
+# -- ICON-ART-EU products --
+# Same surface params as ICON-D2, but cloud cover comes from the three
+# ART cloud layers (lcc/mcc/hcc) instead of total cloud cover (tcc).
+_ICON_ART_PARAMS = ["2t", "2d", "10u", "10v", "tp", "lcc", "mcc", "hcc"]
+
+ICON_ART_EU_SINGLE = DWDProduct(
+    name="icon-art-eu-single",
+    model="icon-art-eu",
+    steps=list(range(0, 52)) + list(range(54, 121, 3)),
+    run_hours=[0, 6, 12, 18],
+    source=DWDV1Source(
+        office=DWDOffice,
+        endpoint="icon-art-eu", member_type="fc", params=_ICON_ART_PARAMS,
+    ),
+    analysis=True,
+)
+
+ICON_ART_EU_ENS = DWDProduct(
+    name="icon-art-eu-ens",
+    model="icon-art-eu",
+    steps=list(range(0, 76)) + list(range(78, 121, 3)),
+    run_hours=[0, 6, 12, 18],
+    source=DWDV1Source(
+        office=DWDOffice,
+        endpoint="icon-art-eu-eps", member_type="pf", params=_ICON_ART_PARAMS,
+        n_members=10,
+    ),
+)
+
+DWDOffice.products = [
+    ICON_D2_SINGLE, ICON_D2_ENS,
+    ICON_D2_RUC, ICON_D2_RUC_EPS,
+    ICON_SINGLE, ICON_ENS,
+    ICON_ART_EU_SINGLE, ICON_ART_EU_ENS,
+]

@@ -63,6 +63,11 @@ _FLAT_PARAMS = {
     "tp":        ("surface",            0, "mm"),
     "avg_tprate": ("surface",           0, "mm/h"),
     "tcc":       ("entireAtmosphere",   0, "%"),
+    # ICON-ART cloud cover by layer (DWD shortNames CLCL/CLCM/CLCH).
+    # Layer tops in hPa: low <800, mid 400–800, high >400.
+    "lcc":       ("isobaricLayer",    800, "%"),
+    "mcc":       ("isobaricLayer",    400, "%"),
+    "hcc":       ("isobaricLayer",      0, "%"),
     "heatx":     ("heightAboveGround",  2, "°C"),
     "utci_shade": ("heightAboveGround", 2, "°C"),
     # Surface radiation fluxes feeding the mean-radiant-temperature recipe:
@@ -140,6 +145,9 @@ _NETCDF_PRESSURE_TO_SHORT: dict[str, str] = {
 # Applied at GRIB-read time inside ``Param.from_grib``.
 _SHORTNAME_ALIASES = {
     "CLCT":     "tcc",
+    "CLCL":     "lcc",
+    "CLCM":     "mcc",
+    "CLCH":     "hcc",
 }
 
 # Radiation flux GRIB shortNames whose bare code is the instantaneous/mean W/m²

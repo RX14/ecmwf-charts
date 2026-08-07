@@ -121,6 +121,24 @@ class TestFromGrib:
             "tcc", "entireAtmosphere", 0, "%",
         )
 
+    def test_icon_art_cloud_layer_aliases(self):
+        # DWD's CLCL/CLCM/CLCH alias to lcc/mcc/hcc; table values win.
+        assert Param.from_grib("CLCL", "unknown", 800).wmo_short == "lcc"
+        assert Param.from_grib("CLCM", "isobaricLayer", 400).wmo_short == "mcc"
+        assert Param.from_grib("CLCH", "isobaricLayer", 0).wmo_short == "hcc"
+
+    def test_icon_art_cloud_layer_canonical_params(self):
+        # Full canonical Param from GRIB metadata.
+        assert Param.from_grib("CLCL", "unknown", 800) == Param(
+            "lcc", "isobaricLayer", 800, "%",
+        )
+        assert Param.from_grib("CLCM", "isobaricLayer", 400) == Param(
+            "mcc", "isobaricLayer", 400, "%",
+        )
+        assert Param.from_grib("CLCH", "isobaricLayer", 0) == Param(
+            "hcc", "isobaricLayer", 0, "%",
+        )
+
     def test_pressure_level_carries_grib_level_through(self):
         # Unlike flat WMO IDs, the level varies per message for
         # pressure-level params; from_grib must carry it through, not
@@ -409,6 +427,9 @@ class TestRoundTrip:
         "2t",          # flat WMO with embedded height level
         "tcc",         # flat WMO with column leveltype
         "tp",          # flat WMO with surface leveltype
+        "lcc",         # ICON-ART low cloud layer
+        "mcc",         # ICON-ART mid cloud layer
+        "hcc",         # ICON-ART high cloud layer
         "t@850hPa",    # pressure level
         "t@250hPa",    # pressure level, different level
         "tp~1h",       # period-qualified accumulation

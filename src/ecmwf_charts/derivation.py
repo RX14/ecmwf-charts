@@ -496,10 +496,28 @@ def pointwise_async(output: str, deps: list[str], afn) -> Recipe:
     return Recipe(deps=deps, compute=compute)
 
 
+def _tcc_from_layers(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Total cloud cover (%) from low/mid/high cloud layers (lcc, mcc, hcc).
+    Probability of cloud in at least one of the three layers: each layer's
+    clear fraction is (1 - cc/100); the product gives the all-clear
+    probability.  Per-member elementwise."""
+    lccs = values["lcc"]
+    mccs = values["mcc"]
+    hccs = values["hcc"]
+    out: list[float | None] = []
+    for l, m, h in zip(lccs, mccs, hccs):
+        if l is None or m is None or h is None:
+            out.append(None)
+            continue
+        out.append(100.0 * (1.0 - (1.0 - l / 100.0) * (1.0 - m / 100.0) * (1.0 - h / 100.0)))
+    return out
+
+
 # Recipes keyed by output param. Each output maps to a list of variants; the
 # emit loop fires the first whose deps are present at a vt, so a model that
 # partitions a quantity differently is a pure append.
 RECIPES: dict[str, list[Recipe]] = {
+    "tcc":   [pointwise("tcc", ["lcc", "mcc", "hcc"], _tcc_from_layers)],
     "2d":    [pointwise("2d", ["2t", "2r"], _bolton_2d)],
     # Inverse of 2d, for sources that publish dewpoint but not RH — the
     # humidity input the heat-index recipe needs. 2d<->2r is a cycle

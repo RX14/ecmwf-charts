@@ -67,6 +67,9 @@ _WMO_TO_DWD_PARAM = {
     "10v": "v_10m",
     "tp": "tot_prec",
     "tcc": "clct",
+    "lcc": "clcl",
+    "mcc": "clcm",
+    "hcc": "clch",
 }
 _DWD_TO_WMO_PARAM = {v: k for k, v in _WMO_TO_DWD_PARAM.items()}
 

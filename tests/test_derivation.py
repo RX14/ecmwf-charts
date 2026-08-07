@@ -22,6 +22,7 @@ from ecmwf_charts.derivation import (
     _deaccumulate,
     _heat_index_lu,
     _rh_from_t_td,
+    _tcc_from_layers,
     _utci,
     _wind_speed,
     derived_stream,
@@ -212,6 +213,52 @@ class TestRelativeHumidity:
         assert result[0] == pytest.approx(100.0)
         assert result[1] < 100.0
         assert result[2] is None
+
+
+class TestTccFromLayers:
+    """Total cloud cover from low/mid/high cloud layers (lcc, mcc, hcc).
+
+    tcc = 100 * (1 - (1 - lcc/100) * (1 - mcc/100) * (1 - hcc/100))
+    Probability of cloud in at least one of the three layers."""
+
+    def _compute(self, lcc, mcc, hcc):
+        return _tcc_from_layers({"lcc": [lcc], "mcc": [mcc], "hcc": [hcc]})[0]
+
+    def test_all_clear_gives_zero(self):
+        """No cloud in any layer → tcc = 0%."""
+        assert self._compute(0.0, 0.0, 0.0) == pytest.approx(0.0)
+
+    def test_one_layer_full_gives_hundred(self):
+        """One layer at100% → tcc = 100%."""
+        assert self._compute(100.0, 0.0, 0.0) == pytest.approx(100.0)
+        assert self._compute(0.0, 100.0, 0.0) == pytest.approx(100.0)
+        assert self._compute(0.0, 0.0, 100.0) == pytest.approx(100.0)
+
+    def test_all_layers_half(self):
+        """Each layer at50% → tcc = 100*(1-0.5³) = 87.5%."""
+        assert self._compute(50.0, 50.0, 50.0) == pytest.approx(87.5)
+
+    def test_asymmetric_layers(self):
+        """lcc=30%, mcc=60%, hcc=10%.
+        clear = 0.7 * 0.4 * 0.9 = 0.252 → tcc = 74.8%."""
+        assert self._compute(30.0, 60.0, 10.0) == pytest.approx(74.8)
+
+    def test_missing_any_layer_is_none(self):
+        """If any layer is None, result is None."""
+        assert self._compute(None, 50.0, 50.0) is None
+        assert self._compute(50.0, None, 50.0) is None
+        assert self._compute(50.0, 50.0, None) is None
+
+    def test_multiple_members(self):
+        """Works elementwise across members."""
+        result = _tcc_from_layers({
+            "lcc": [0.0, 100.0, 50.0],
+            "mcc": [0.0, 0.0, 50.0],
+            "hcc": [0.0, 0.0, 50.0],
+        })
+        assert result[0] == pytest.approx(0.0)
+        assert result[1] == pytest.approx(100.0)
+        assert result[2] == pytest.approx(87.5)
 
 
 class TestHeatIndexLu:

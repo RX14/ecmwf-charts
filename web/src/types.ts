@@ -86,6 +86,7 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON', apiModels: ['icon'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
+  { label: 'ICON-ART-EU', apiModels: ['icon-art-eu'] },
   { label: 'GEM', apiModels: ['gem'] },
   { label: 'UKMO-G', apiModels: ['ukmo-global'] },
   { label: 'UKMO-UK', apiModels: ['ukmo-uk'], lagWindow: 6 },
@@ -106,6 +107,7 @@ export const MODEL_COLORS: Record<string, string> = {
   ICON: '#0891b2',          // cyan
   'ICON-D2': '#059669',
   'ICON-D2-RUC': '#7c3aed',
+  'ICON-ART-EU': '#65a30d',     // lime/olive — green family with ICON-D2 but distinct
   GEM: '#b91c1c',           // deep red — maple-leaf nod
   'UKMO-G': '#c026d3',      // fuchsia — the open gap between RUC violet and the reds
   'UKMO-UK': '#db2777',     // rose — a Met Office sibling to UKMO-G fuchsia, one step warmer
