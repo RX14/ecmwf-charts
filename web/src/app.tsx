@@ -11,6 +11,7 @@ import 'material-symbols/outlined.css'
 import { Dropdown } from './dropdown.js'
 import { loadRecents, useRecentLocations } from './locations.js'
 import { Chart, DensityScale } from './chart.js'
+import { EclipseMapViewer } from './eclipse-map.js'
 import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData, stampingFor } from './types.js'
 import type { WindUnit, PrecipMode, ParamConfig } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
@@ -29,7 +30,7 @@ function resolveConfig(cfg: ParamConfig, variant: Record<string, string>, precip
     const param = precipMode === 'rate' ? cfg.centerpiece.rateParam : cfg.centerpiece.param
     return { ...cfg, centerpiece: { ...cfg.centerpiece, param } }
   }
-  if (!cfg.variants || cfg.centerpiece.kind === 'filled-plume') return cfg
+  if (!cfg.variants || cfg.centerpiece.kind === 'filled-plume' || cfg.centerpiece.kind === 'eclipse-map') return cfg
   const chosen = variant[cfg.variants.key] ?? cfg.centerpiece.param
   return { ...cfg, centerpiece: { ...cfg.centerpiece, param: chosen } }
 }
@@ -75,6 +76,9 @@ function analysisRunId(runs: RunInfo[], label: string): string | null {
 
 type Shading = 'off' | 'contour' | 'kde' | 'adaptive' | 'daily'
 
+type EclipseValidTime = '18z' | '19z'
+type EclipseAggregation = 'mean' | 'p90'
+
 interface State {
   runs: RunInfo[]
   model: string
@@ -87,6 +91,8 @@ interface State {
   windUnit: WindUnit
   precipMode: PrecipMode
   variant: Record<string, string>   // variant-picker key -> chosen param
+  eclipseValidTime: EclipseValidTime
+  eclipseAggregation: EclipseAggregation
   error: string | null
 }
 
@@ -100,6 +106,8 @@ type Action =
   | { type: 'SELECT_PRECIP_MODE'; precipMode: PrecipMode }
   | { type: 'SELECT_VARIANT'; key: string; value: string }
   | { type: 'SELECT_LOCATION'; lat: number; lon: number }
+  | { type: 'SELECT_ECLIPSE_VALID_TIME'; eclipseValidTime: EclipseValidTime }
+  | { type: 'SELECT_ECLIPSE_AGGREGATION'; eclipseAggregation: EclipseAggregation }
   | { type: 'TOGGLE_PREV' }
   | { type: 'PIN' }
   | { type: 'UNPIN' }
@@ -147,6 +155,8 @@ function reducer(state: State, action: Action): State {
     case 'SELECT_SHADING': return { ...state, shading: action.shading }
     case 'SELECT_WIND_UNIT': return { ...state, windUnit: action.windUnit }
     case 'SELECT_PRECIP_MODE': return { ...state, precipMode: action.precipMode }
+    case 'SELECT_ECLIPSE_VALID_TIME': return { ...state, eclipseValidTime: action.eclipseValidTime }
+    case 'SELECT_ECLIPSE_AGGREGATION': return { ...state, eclipseAggregation: action.eclipseAggregation }
     case 'SELECT_VARIANT':
       return { ...state, variant: { ...state.variant, [action.key]: action.value } }
     case 'ERROR': return { ...state, error: action.error }
@@ -165,7 +175,7 @@ function closestTime(times: string[], target: string): string {
   return best
 }
 
-function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; windUnit?: string; precipMode?: PrecipMode; variant: Record<string, string>; lat?: number; lon?: number } {
+function readURL(): { model?: string; param?: string; initTime?: string; shading?: Shading; windUnit?: string; precipMode?: PrecipMode; variant: Record<string, string>; lat?: number; lon?: number; eclipseValidTime?: EclipseValidTime; eclipseAggregation?: EclipseAggregation } {
   const p = new URLSearchParams(location.search)
   const s = p.get('shading')
   const lat = p.get('lat'), lon = p.get('lon')
@@ -181,6 +191,8 @@ function readURL(): { model?: string; param?: string; initTime?: string; shading
   // Everything past here can then trust param is a real tab.
   const rawParam = p.get('param')
   const param = rawParam && PARAMS.some(c => c.key === rawParam) ? rawParam : undefined
+  const evt = p.get('eclipse_vt')
+  const ea = p.get('eclipse_agg')
   return {
     model: p.get('model') ?? undefined,
     param,
@@ -191,10 +203,12 @@ function readURL(): { model?: string; param?: string; initTime?: string; shading
     variant,
     lat: lat ? parseFloat(lat) : undefined,
     lon: lon ? parseFloat(lon) : undefined,
+    eclipseValidTime: (evt === '18z' || evt === '19z') ? evt : undefined,
+    eclipseAggregation: (ea === 'mean' || ea === 'p90') ? ea : undefined,
   }
 }
 
-function writeURL(model: string, param: string, initTime: string, shading: Shading | null, windUnit: WindUnit, precipMode: PrecipMode, variant: Record<string, string>, lat: number, lon: number) {
+function writeURL(model: string, param: string, initTime: string, shading: Shading | null, windUnit: WindUnit, precipMode: PrecipMode, variant: Record<string, string>, lat: number, lon: number, eclipseValidTime: EclipseValidTime, eclipseAggregation: EclipseAggregation) {
   const p = new URLSearchParams()
   if (model) p.set('model', model)
   if (param) p.set('param', param)
@@ -213,6 +227,8 @@ function writeURL(model: string, param: string, initTime: string, shading: Shadi
     p.set('lat', lat.toFixed(4))
     p.set('lon', lon.toFixed(4))
   }
+  if (eclipseValidTime !== '18z') p.set('eclipse_vt', eclipseValidTime)
+  if (eclipseAggregation !== 'mean') p.set('eclipse_agg', eclipseAggregation)
   history.replaceState(null, '', '?' + p.toString())
 }
 
@@ -382,6 +398,8 @@ function App() {
     windUnit: (url.windUnit as WindUnit) ?? 'km/h',
     precipMode: (url.precipMode as PrecipMode) ?? 'rate',
     variant: url.variant,
+    eclipseValidTime: url.eclipseValidTime ?? '18z',
+    eclipseAggregation: url.eclipseAggregation ?? 'mean',
     lat: url.lat ?? lastLocation?.lat ?? DEFAULT_LAT,
     lon: url.lon ?? lastLocation?.lon ?? DEFAULT_LON,
     prev: null, error: null,
@@ -415,6 +433,8 @@ function App() {
   // Reconcile cache with user intent
   useEffect(() => {
     if (!state.model || !state.initTime || !state.param) return
+    // Eclipse tab loads its own images — skip the streaming cache entirely.
+    if (state.param === 'eclipse') return
 
     const currentKey = cacheKey(state.model, state.initTime)
     const prevKey = state.prev ? cacheKey(state.prev.model, state.prev.initTime) : null
@@ -591,7 +611,7 @@ function App() {
 
   // Sync state to URL
   useEffect(() => {
-    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon)
+    if (state.model && state.param) writeURL(state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon, state.eclipseValidTime, state.eclipseAggregation)
   }, [state.model, state.param, state.initTime, state.shading, state.windUnit, state.precipMode, state.variant, state.lat, state.lon])
 
   // Keyboard: left/right step through the current model's runs (older/newer),
@@ -624,6 +644,7 @@ function App() {
   }, [state.runs, state.model, state.initTime, state.prev])
 
   // Derived values
+  const isEclipse = state.param === 'eclipse'
   const currentKey = state.model && state.initTime ? cacheKey(state.model, state.initTime) : ''
   const prevKey = state.prev ? cacheKey(state.prev.model, state.prev.initTime) : null
   const currentEntry = cache.current.get(currentKey) ?? null
@@ -663,7 +684,7 @@ function App() {
       </nav>
 
       <header className="chart-header">
-        {paramConfig.variants ? (
+        {isEclipse ? <span /> : paramConfig.variants ? (
           <select
             className="label-select"
             value={state.variant[paramConfig.variants.key] ?? paramConfig.variants.options[0].value}
@@ -699,17 +720,28 @@ function App() {
               dispatch({ type: 'SELECT_MODEL', model })
             }}
           />
-          <span className="sep">·</span>
-          <LocationPicker
-            lat={state.lat} lon={state.lon}
-            onSelect={(lat, lon) => dispatch({ type: 'SELECT_LOCATION', lat, lon })}
-          />
+          {!isEclipse && (
+            <>
+              <span className="sep">·</span>
+              <LocationPicker
+                lat={state.lat} lon={state.lon}
+                onSelect={(lat, lon) => dispatch({ type: 'SELECT_LOCATION', lat, lon })}
+              />
+            </>
+          )}
         </div>
         <span />
       </header>
 
       <main className="chart-area">
-        {primaryData && allData ? (
+        {isEclipse ? (
+          <EclipseMapViewer
+            model={groupForLabel(state.model).apiModels[0]}
+            initTime={state.initTime}
+            validTime={state.eclipseValidTime}
+            aggregation={state.eclipseAggregation}
+          />
+        ) : primaryData && allData ? (
           <Chart
             data={primaryData}
             allData={allData}
@@ -763,18 +795,39 @@ function App() {
             </button>
           )}
         </div>
-        <select
-          className="label-select"
-          value={shading}
-          disabled={paramConfig.centerpiece.kind === 'precip' || paramConfig.centerpiece.kind === 'filled-plume'}
-          onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
-        >
-          <option value="off">Shading off</option>
-          <option value="kde">Gaussian KDE</option>
-          <option value="contour">Contour (bins)</option>
-          <option value="adaptive">Contour (adaptive KDE)</option>
-          <option value="daily">Daily min/max</option>
-        </select>
+        {isEclipse ? (
+          <div style={{ display: 'flex', gap: 8 }}>
+            <select
+              className="label-select"
+              value={state.eclipseValidTime}
+              onChange={e => dispatch({ type: 'SELECT_ECLIPSE_VALID_TIME', eclipseValidTime: e.target.value as EclipseValidTime })}
+            >
+              <option value="18z">18z</option>
+              <option value="19z">19z</option>
+            </select>
+            <select
+              className="label-select"
+              value={state.eclipseAggregation}
+              onChange={e => dispatch({ type: 'SELECT_ECLIPSE_AGGREGATION', eclipseAggregation: e.target.value as EclipseAggregation })}
+            >
+              <option value="mean">Mean</option>
+              <option value="p90">P90</option>
+            </select>
+          </div>
+        ) : (
+          <select
+            className="label-select"
+            value={shading}
+            disabled={paramConfig.centerpiece.kind === 'precip' || paramConfig.centerpiece.kind === 'filled-plume'}
+            onChange={e => dispatch({ type: 'SELECT_SHADING', shading: e.target.value as Shading })}
+          >
+            <option value="off">Shading off</option>
+            <option value="kde">Gaussian KDE</option>
+            <option value="contour">Contour (bins)</option>
+            <option value="adaptive">Contour (adaptive KDE)</option>
+            <option value="daily">Daily min/max</option>
+          </select>
+        )}
       </footer>
     </div>
   )

@@ -4,6 +4,7 @@ Endpoints:
   GET /runs                — list available (model, init_time) pairs
   GET /traces?model=...    — (legacy) complete trace data as JSON
   GET /stream?model=...    — SSE stream of incremental step data
+  GET /api/eclipse/places  — populated places within eclipse map bounds
 """
 
 import json
@@ -221,12 +222,33 @@ def make_app(store: Store) -> Starlette:
 
     web_dir = Path(__file__).resolve().parent.parent.parent / "web"
 
+    def eclipse_places(request: Request) -> JSONResponse:
+        bounds_raw = request.query_params.get("bounds", "35,-15,57,35")
+        try:
+            min_lat, min_lon, max_lat, max_lon = (float(x) for x in bounds_raw.split(","))
+        except ValueError:
+            return JSONResponse({"error": "invalid bounds"}, status_code=400)
+        places_path = (
+            Path(__file__).resolve().parent / "assets" / "natural_earth" / "populated_places_10m.geojson"
+        )
+        with places_path.open() as f:
+            data = json.load(f)
+        result = []
+        for feature in data["features"]:
+            props = feature["properties"]
+            lat = props["LATITUDE"]
+            lon = props["LONGITUDE"]
+            if min_lat <= lat <= max_lat and min_lon <= lon <= max_lon:
+                result.append({"name": props["NAME"], "lat": lat, "lon": lon})
+        return JSONResponse(result)
+
     return Starlette(
         routes=[
             Route("/cloud/{model}/{run}/{filename}", cloud_product),
             Route("/api/runs", list_runs),
             Route("/api/traces", get_traces),
             Route("/api/stream", stream),
+            Route("/api/eclipse/places", eclipse_places),
             Mount("/", StaticFiles(directory=web_dir, html=True)),
         ],
         middleware=[

@@ -46,6 +46,7 @@ export type Centerpiece =
   | { kind: 'filled-plume'; top: string; bot: string }   // t/Td meteogram-style
   | { kind: 'plume'; param: string }                      // single-param ensemble plume
   | { kind: 'precip'; param: string; rateParam: string }  // param = accumulated (mm), rateParam = rate (mm/h)
+  | { kind: 'eclipse-map' }                                // static eclipse cloud-risk map
 
 export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind' | 'wind-pl' | 'moisture'
 
@@ -146,6 +147,7 @@ export const PARAMS: ParamConfig[] = [
   { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp', rateParam: 'avg_tprate' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
   { key: 'synoptic', label: '850 hPa', centerpiece: { kind: 'plume', param: 't@850hPa' }, strips: [] },
+  { key: 'eclipse', label: 'Eclipse', centerpiece: { kind: 'eclipse-map' }, strips: [] },
 ]
 
 export function hasWindData(config: ParamConfig): boolean {
