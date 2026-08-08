@@ -198,6 +198,7 @@ def test_resolve_ensemble_forecasts_requires_complete_existing_paths(tmp_path):
 
         resolved = resolve_ensemble_forecasts(
             store, run, valid_time, ["z@1000hPa", "cc@1000hPa"],
+            member_types={"pf"},
         )
     finally:
         store.close()
@@ -225,6 +226,7 @@ def test_resolve_ensemble_forecasts_returns_none_for_missing_parameter(tmp_path)
         resolved = resolve_ensemble_forecasts(
             store, run, "2026-08-12T18:00:00",
             ["z@1000hPa", "cc@1000hPa"],
+            member_types={"pf"},
         )
     finally:
         store.close()
@@ -246,6 +248,7 @@ def test_resolve_ensemble_forecasts_returns_none_for_missing_path(tmp_path):
         )
         resolved = resolve_ensemble_forecasts(
             store, run, "2026-08-12T18:00:00", ["z@1000hPa"],
+            member_types={"pf"},
         )
     finally:
         store.close()

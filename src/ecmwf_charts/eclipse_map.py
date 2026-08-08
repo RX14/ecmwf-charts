@@ -219,10 +219,10 @@ def resolve_ensemble_forecasts(
         by_mt.setdefault(mt, {})[forecast.param] = forecast
 
     result = {}
-    for mt in ("pf", "cf", "fc"):
+    for mt in wanted:
         selected = by_mt.get(mt, {})
         if not selected:
-            continue
+            return None
         if set(selected) != set(params):
             missing = set(params) - set(selected)
             log.info("%s forecasts incomplete for %s: missing %d params (%s…)",
