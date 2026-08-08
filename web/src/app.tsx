@@ -12,11 +12,10 @@ import { Dropdown } from './dropdown.js'
 import { loadRecents, useRecentLocations } from './locations.js'
 import { Chart, DensityScale } from './chart.js'
 import { EclipseMapViewer } from './eclipse-map.js'
-import { MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData, stampingFor } from './types.js'
+import { MODELS, ECLIPSE_MODELS, PARAMS, MODEL_COLORS, WIND_UNITS, paramsToFetch, hasWindData, stampingFor, API } from './types.js'
 import type { WindUnit, PrecipMode, ParamConfig } from './types.js'
 import type { RunInfo, ParamData, Trace } from './types.js'
 
-const API = location.hostname === 'localhost' ? 'https://wx.stephanie.is/api' : '/api'
 const DEFAULT_LAT = 52.515
 const DEFAULT_LON = 13.564
 
@@ -139,8 +138,12 @@ function reducer(state: State, action: Action): State {
       }
       return { ...state, initTime: action.initTime }
     }
-    case 'SELECT_PARAM':
-      return { ...state, param: action.param, prev: null }
+    case 'SELECT_PARAM': {
+      const nextModel = action.param === 'eclipse' && !ECLIPSE_MODELS.some(m => m.label === state.model)
+        ? ECLIPSE_MODELS[0]?.label ?? state.model
+        : state.model
+      return { ...state, param: action.param, model: nextModel, prev: null }
+    }
     case 'SELECT_LOCATION':
       return { ...state, lat: action.lat, lon: action.lon, prev: null }
     case 'TOGGLE_PREV': {
@@ -714,7 +717,7 @@ function App() {
         <div className="header-title">
           <Dropdown
             value={state.model}
-            options={MODELS.map(g => ({ value: g.label, label: g.label, color: MODEL_COLORS[g.label] }))}
+            options={(isEclipse ? ECLIPSE_MODELS : MODELS).map(g => ({ value: g.label, label: g.label, color: MODEL_COLORS[g.label] }))}
             onSelect={(model, ctrl) => {
               if (ctrl) dispatch({ type: 'PIN' })
               dispatch({ type: 'SELECT_MODEL', model })

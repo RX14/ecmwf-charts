@@ -223,7 +223,9 @@ def make_app(store: Store) -> Starlette:
     web_dir = Path(__file__).resolve().parent.parent.parent / "web"
 
     def eclipse_places(request: Request) -> JSONResponse:
-        bounds_raw = request.query_params.get("bounds", "35,-15,57,35")
+        bounds_raw = request.query_params.get("bounds")
+        if not bounds_raw:
+            return JSONResponse({"error": "bounds parameter required"}, status_code=400)
         try:
             min_lat, min_lon, max_lat, max_lon = (float(x) for x in bounds_raw.split(","))
         except ValueError:

@@ -79,6 +79,7 @@ export interface ModelGroup {
   // (MOGREPS-UK runs 3 members hourly, lagged over 6 h → 18 members).
   // Omitted/1 means a selection is just the one chosen cycle.
   lagWindow?: number
+  eclipse?: boolean
 }
 
 export const MODELS: ModelGroup[] = [
@@ -87,11 +88,16 @@ export const MODELS: ModelGroup[] = [
   { label: 'ICON', apiModels: ['icon'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
-  { label: 'ICON-ART-EU', apiModels: ['icon-art-eu'] },
+  { label: 'ICON-ART-EU', apiModels: ['icon-art-eu'], eclipse: true },
   { label: 'GEM', apiModels: ['gem'] },
-  { label: 'UKMO-G', apiModels: ['ukmo-global'] },
+  { label: 'UKMO-G', apiModels: ['ukmo-global'], eclipse: true },
   { label: 'UKMO-UK', apiModels: ['ukmo-uk'], lagWindow: 6 },
 ]
+
+export const ECLIPSE_MODELS = MODELS.filter(m => m.eclipse)
+
+export const ORIGIN = location.hostname === 'localhost' ? 'https://wx.stephanie.is' : ''
+export const API = `${ORIGIN}/api`
 
 export type PrecipMode = 'rate' | 'accumulated'
 export type WindUnit = 'm/s' | 'km/h' | 'kt' | 'mph'

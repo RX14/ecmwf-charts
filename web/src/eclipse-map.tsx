@@ -1,15 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
+import { ORIGIN, API } from './types.js'
 
 // Eclipse map bounds — matches _BOUNDS in eclipse_map.py
-const MIN_LAT = 35, MAX_LAT = 57, MIN_LON = -15, MAX_LON = 35
+const MIN_LAT = 35, MAX_LAT = 45, MIN_LON = -11, MAX_LON = 5
 
 interface Place {
   name: string
   lat: number
   lon: number
 }
-
-const API = location.hostname === 'localhost' ? 'https://wx.stephanie.is/api' : '/api'
 
 export function EclipseMapViewer({ model, initTime, validTime, aggregation }: {
   model: string       // apiModel, e.g. 'ukmo-global' or 'icon-art-eu'
@@ -27,7 +26,7 @@ export function EclipseMapViewer({ model, initTime, validTime, aggregation }: {
   const runDir = initTime.replace(/T(\d{2}):\d{2}:\d{2}/, '-$1z')
 
   // Image URL: /cloud/{model}/{run}/eclipse-risk-2026-08-12-{validTime}-{aggregation}.png
-  const imageUrl = `/cloud/${model}/${runDir}/eclipse-risk-2026-08-12-${validTime}-${aggregation}.png`
+  const imageUrl = `${ORIGIN}/cloud/${model}/${runDir}/eclipse-risk-2026-08-12-${validTime}-${aggregation}.png`
 
   useEffect(() => {
     setImageStatus('loading')
@@ -54,7 +53,7 @@ export function EclipseMapViewer({ model, initTime, validTime, aggregation }: {
   return (
     <div
       ref={containerRef}
-      style={{ position: 'relative', width: '100%', maxWidth: 900, margin: '0 auto' }}
+      style={{ position: 'relative', width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
       onMouseMove={handleMouseMove}
       onMouseLeave={() => { setHovered(null); setTooltipPos(null) }}
     >
@@ -69,31 +68,27 @@ export function EclipseMapViewer({ model, initTime, validTime, aggregation }: {
           <img
             src={imageUrl}
             alt={`Eclipse cloud risk ${validTime} ${aggregation}`}
-            style={{ width: '100%', display: 'block' }}
+            style={{ maxWidth: '100%', maxHeight: '100%', display: 'block' }}
             draggable={false}
           />
           <svg
             style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }}
-            viewBox={`${MIN_LON} ${MIN_LAT} ${MAX_LON - MIN_LON} ${MAX_LAT - MIN_LAT}`}
-            preserveAspectRatio="none"
+            viewBox={`${MIN_LON} 0 ${MAX_LON - MIN_LON} ${MAX_LAT - MIN_LAT}`}
+            preserveAspectRatio="xMidYMid meet"
           >
-            {places.map(p => {
-              const isHovered = hovered?.name === p.name && hovered?.lat === p.lat
-              return (
-                <circle
-                  key={`${p.name}-${p.lat}-${p.lon}`}
-                  cx={p.lon}
-                  cy={p.lat}
-                  r={isHovered ? 1.2 : 0.7}
-                  fill={isHovered ? '#3b82f6' : 'white'}
-                  stroke={isHovered ? '#1d4ed8' : 'none'}
-                  strokeWidth={0.3}
-                  style={{ cursor: 'pointer', transition: 'r 0.1s, fill 0.1s' }}
-                  onMouseEnter={() => setHovered(p)}
-                  onMouseLeave={() => setHovered(null)}
-                />
-              )
-            })}
+            {places.map(p => (
+              <circle
+                key={`${p.name}-${p.lat}-${p.lon}`}
+                cx={p.lon}
+                cy={MAX_LAT - p.lat}
+                r={0.1}
+                fill="transparent"
+                stroke="none"
+                style={{ cursor: 'pointer' }}
+                onMouseEnter={() => setHovered(p)}
+                onMouseLeave={() => setHovered(null)}
+              />
+            ))}
           </svg>
           {hovered && tooltipPos && (
             <div style={{
