@@ -46,7 +46,6 @@ export type Centerpiece =
   | { kind: 'filled-plume'; top: string; bot: string }   // t/Td meteogram-style
   | { kind: 'plume'; param: string }                      // single-param ensemble plume
   | { kind: 'precip'; param: string; rateParam: string }  // param = accumulated (mm), rateParam = rate (mm/h)
-  | { kind: 'eclipse-map' }                                // static eclipse cloud-risk map
 
 export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind' | 'wind-pl' | 'moisture'
 
@@ -79,22 +78,19 @@ export interface ModelGroup {
   // (MOGREPS-UK runs 3 members hourly, lagged over 6 h → 18 members).
   // Omitted/1 means a selection is just the one chosen cycle.
   lagWindow?: number
-  eclipse?: boolean
 }
 
 export const MODELS: ModelGroup[] = [
   { label: 'AIFS', apiModels: ['aifs'] },
   { label: 'IFS', apiModels: ['ifs'] },
   { label: 'ICON', apiModels: ['icon'] },
-  { label: 'ICON-ART-EU', apiModels: ['icon-art-eu'], eclipse: true },
+  { label: 'ICON-ART-EU', apiModels: ['icon-art-eu'] },
   { label: 'ICON-D2', apiModels: ['icon-d2'] },
   { label: 'ICON-D2-RUC', apiModels: ['icon-d2-ruc'] },
   { label: 'GEM', apiModels: ['gem'] },
-  { label: 'UKMO-G', apiModels: ['ukmo-global'], eclipse: true },
+  { label: 'UKMO-G', apiModels: ['ukmo-global'] },
   { label: 'UKMO-UK', apiModels: ['ukmo-uk'], lagWindow: 6 },
 ]
-
-export const ECLIPSE_MODELS = MODELS.filter(m => m.eclipse)
 
 export const ORIGIN = location.hostname === 'localhost' ? 'https://wx.stephanie.is' : ''
 export const API = `${ORIGIN}/api`
@@ -153,7 +149,6 @@ export const PARAMS: ParamConfig[] = [
   { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp', rateParam: 'avg_tprate' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
   { key: 'synoptic', label: '850 hPa', centerpiece: { kind: 'plume', param: 't@850hPa' }, strips: [] },
-  { key: 'eclipse', label: 'Eclipse', centerpiece: { kind: 'eclipse-map' }, strips: [] },
 ]
 
 export function hasWindData(config: ParamConfig): boolean {

@@ -310,7 +310,7 @@ _METOFFICE_SURFACE = ["2t", "2d", "tcc", "10si", "10wdir"]
 # would 404 chasing a file that doesn't exist.
 _METOFFICE_RADIATION = ["ssrd", "fdir", "ssr", "strd", "skt"]
 _UM_DET_PARAMS = _METOFFICE_SURFACE + ["tp~1h", "tp~3h", "tp~6h"]
-_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + _METOFFICE_PRESSURE_PARAMS + ["tp~1h", "tp~3h"]  # no 6 h window
+_MOGREPS_G_PARAMS = _METOFFICE_SURFACE + _METOFFICE_RADIATION + ["tp~1h", "tp~3h"]  # no 6 h window
 # UKV mirrors the global deterministic: no net shortwave, so no radiation / no
 # full UTCI. All-hourly steps mean only the 1 h precip window ever occurs.
 _UKV_PARAMS = _METOFFICE_SURFACE + ["tp~1h"]
@@ -324,9 +324,6 @@ _UM_DET_STEPS_SHORT = list(range(0, 55)) + list(range(57, 70, 3))
 
 # MOGREPS-G: all four cycles identical, hourly to 132 h then 3-hourly to 246 h.
 _MOGREPS_G_STEPS = list(range(0, 133)) + list(range(135, 247, 3))
-_MOGREPS_G_PRESSURE_STEPS = frozenset(
-    list(range(0, 55)) + list(range(57, 247, 3))
-)
 
 # UKV runs every hour in three lengths, all hourly: nowcast (0-12 h), short
 # (0-54 h) at 00/06/09/12/18/21Z, medium (0-120 h) at 03/15Z; every other hour
@@ -381,7 +378,6 @@ MOGREPS_G = ProductConfig(
     source=MetOfficeSource(
         office=MetOfficeOffice, bucket=_ENS_BUCKET, run_prefix=_ens_prefix,
         member_type="ef", params=_MOGREPS_G_PARAMS,
-        param_steps={param: _MOGREPS_G_PRESSURE_STEPS for param in _METOFFICE_PRESSURE_PARAMS},
     ),
 )
 
