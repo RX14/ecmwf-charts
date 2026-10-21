@@ -30,6 +30,24 @@ def test_dwd_office_lists_all_icon_products_by_name():
     ]
 
 
+def test_icon_d2_ruc_expected_slots_cover_the_full_27h_lead_time():
+    """DWD publishes ICON-D2-RUC and its EPS hourly to PT027H00M. The
+    Reader's expected-slot contract must cover the full lead time for
+    both member types so served valid_times extend to +27h."""
+    from datetime import datetime, timedelta
+    from ecmwf_charts.dwd import DWDOffice
+    from ecmwf_charts.store import Run
+    init = datetime(2026, 10, 21, 6)
+    slots = DWDOffice.expected_for_run(
+        Run("icon-d2-ruc", init), since=init, until=None,
+    )
+    for mt in ("fc", "pf"):
+        vts = sorted({vt for m, _, vt in slots if m == mt})
+        assert vts[0] == init.isoformat()
+        assert vts[-1] == (init + timedelta(hours=27)).isoformat()
+        assert len(vts) == 28
+
+
 def test_offices_module_aggregates_every_office():
     """offices.OFFICES collects every office singleton."""
     from ecmwf_charts.offices import OFFICES
