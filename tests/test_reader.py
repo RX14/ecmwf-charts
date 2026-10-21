@@ -23,7 +23,8 @@ LAT, LON = 52.5, 13.5
 ICON_D2_FIXTURE_DIR = FIXTURE_DIR / "icon-d2"
 ICON_D2_UUID = "c6b12daa91ad64045b26c1b6452a2a20"
 ICON_UUID = "a27b8de618c411e4820ab5b098c6a5c0"
-ICON_EPS_UUID = "ae487d14fe2e11e4af85e50a2a56a360"
+ICON_EPS_UUID = "49c340e2248d11e58105c12d5e3b00a4"
+ICON_ART_EU_UUID = "7fe5661c7b47abbc0766699947a72c40"
 
 
 class TestUnstructuredGrid:
@@ -81,7 +82,8 @@ class TestUnstructuredGrid:
         assert abs(lon - 2.35) < 0.1
 
     def test_icon_eps_global_grid_loads_with_expected_uuid_and_resolves_near_paris(self):
-        """ICON-EPS global (R03B06, ~737k cells, coarser ~26 km spacing)."""
+        """ICON-EPS global (~1.31M cells). The shipped files and the
+        registry constant must both track DWD's current grid."""
         from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
         grid = UnstructuredGrid.from_files(
             _GRIDS_DIR / "icon-eps" / "clat.grib2",
@@ -89,9 +91,51 @@ class TestUnstructuredGrid:
         )
         assert grid.uuid == ICON_EPS_UUID
         slices, lat, lon = grid.nearest(48.86, 2.35)  # Paris
-        assert 0 <= slices[0].start < 737_280
-        assert abs(lat - 48.86) < 0.2  # ~26 km cells → coarser tolerance
+        assert 0 <= slices[0].start < 1_310_720
+        assert abs(lat - 48.86) < 0.2
         assert abs(lon - 2.35) < 0.2
+
+    def test_icon_art_eu_grid_loads_with_expected_uuid_and_resolves_near_berlin(self):
+        """ICON-ART-EU European mesh (~1.01M cells), shared by the
+        deterministic and ensemble products."""
+        from ecmwf_charts.reader import UnstructuredGrid, _GRIDS_DIR
+        grid = UnstructuredGrid.from_files(
+            _GRIDS_DIR / "icon-art-eu" / "clat.grib2",
+            _GRIDS_DIR / "icon-art-eu" / "clon.grib2",
+        )
+        assert grid.uuid == ICON_ART_EU_UUID
+        slices, lat, lon = grid.nearest(52.52, 13.40)  # Berlin
+        assert 0 <= slices[0].start < 1_013_404
+        assert abs(lat - 52.52) < 0.1
+        assert abs(lon - 13.40) < 0.1
+
+    def test_registry_keys_agree_with_shipped_mesh_uuids(self):
+        """Every unstructured GRID_REGISTRY entry must be keyed by the
+        uuidOfHGrid its shipped clat/clon files actually carry, and the
+        UnstructuredGrid instance must agree — catches drift between the
+        registry and the shipped mesh files."""
+        from ecmwf_charts.reader import GRID_REGISTRY, UnstructuredGrid, _GRIDS_DIR
+        unstructured = {
+            k: g for k, g in GRID_REGISTRY.items() if isinstance(g, UnstructuredGrid)
+        }
+        assert unstructured  # sanity: the registry does hold meshes
+        for key, grid in unstructured.items():
+            assert grid.uuid == key
+            loaded = UnstructuredGrid.from_files(
+                _GRIDS_DIR / grid._grid_dir.name / "clat.grib2",
+                _GRIDS_DIR / grid._grid_dir.name / "clon.grib2",
+            )
+            assert loaded.uuid == key, (
+                f"{grid._grid_dir.name}: files carry {loaded.uuid}, "
+                f"registry is keyed {key}"
+            )
+
+    def test_model_default_grids_resolve_in_registry(self):
+        """Every model's default grid must exist in GRID_REGISTRY — a
+        registry key swap must not leave _MODEL_DEFAULT_GRID dangling."""
+        from ecmwf_charts.reader import GRID_REGISTRY, _MODEL_DEFAULT_GRID
+        for model, grid_id in _MODEL_DEFAULT_GRID.items():
+            assert grid_id in GRID_REGISTRY, f"{model} defaults to unknown grid {grid_id}"
 
     def test_clat_clon_uuid_mismatch_raises(self, tmp_path):
         """If clat and clon disagree on uuidOfHGrid, loading is a hard

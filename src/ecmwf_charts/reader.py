@@ -339,10 +339,10 @@ GRID_REGISTRY: dict[str, Grid] = {
     # KDTree loads from grids/{dir}/ on first query, not at import.
     "c6b12daa91ad64045b26c1b6452a2a20": UnstructuredGrid("c6b12daa91ad64045b26c1b6452a2a20", _GRIDS_DIR / "icon-d2"),
     "a27b8de618c411e4820ab5b098c6a5c0": UnstructuredGrid("a27b8de618c411e4820ab5b098c6a5c0", _GRIDS_DIR / "icon"),
-    "ae487d14fe2e11e4af85e50a2a56a360": UnstructuredGrid("ae487d14fe2e11e4af85e50a2a56a360", _GRIDS_DIR / "icon-eps"),
+    "49c340e2248d11e58105c12d5e3b00a4": UnstructuredGrid("49c340e2248d11e58105c12d5e3b00a4", _GRIDS_DIR / "icon-eps"),
     # ICON-ART-EU (deterministic + ensemble share the same European
-    # icosahedral mesh, ~571k cells).
-    "117ff92c2607ab02bc28333ae4a92c20": UnstructuredGrid("117ff92c2607ab02bc28333ae4a92c20", _GRIDS_DIR / "icon-art-eu"),
+    # icosahedral mesh, ~1.01M cells).
+    "7fe5661c7b47abbc0766699947a72c40": UnstructuredGrid("7fe5661c7b47abbc0766699947a72c40", _GRIDS_DIR / "icon-art-eu"),
 }
 
 # Initial grid for nearest() lookup before any OM file is opened — the
@@ -354,9 +354,9 @@ _MODEL_DEFAULT_GRID: dict[str, str] = {
     "icon-d2":      "c6b12daa91ad64045b26c1b6452a2a20",
     "icon-d2-ruc":  "c6b12daa91ad64045b26c1b6452a2a20",
     "icon":         "a27b8de618c411e4820ab5b098c6a5c0",
-    "icon-eps":     "ae487d14fe2e11e4af85e50a2a56a360",
-    "icon-art-eu":      "117ff92c2607ab02bc28333ae4a92c20",
-    "icon-art-eu-eps":  "117ff92c2607ab02bc28333ae4a92c20",
+    "icon-eps":     "49c340e2248d11e58105c12d5e3b00a4",
+    "icon-art-eu":      "7fe5661c7b47abbc0766699947a72c40",
+    "icon-art-eu-eps":  "7fe5661c7b47abbc0766699947a72c40",
     "gem":          "cmc_gem_0.15",
     # UM-det (10 km) + MOGREPS-G (20 km) share the model; both grids are
     # global so the 10 km default passes the bounds-check for either, and
