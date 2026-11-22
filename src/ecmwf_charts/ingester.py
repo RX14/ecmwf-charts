@@ -62,6 +62,10 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
     "m s**-1":    ("m/s",     0.0,     1.0),
     "m s-1":      ("m/s",     0.0,     1.0),
     "kg m**-2":   ("mm",      0.0,     1.0),
+    "m of water equivalent": ("mm", 0.0, 1000.0),
+    "kg m-2":       ("mm",      0.0,     1.0),
+    # eccodes units string for ptype (WMO code table 4.201).
+    "(Code table 4.201)":    ("",    0.0, 1.0),
     "kg kg**-1":  ("g/kg",    0.0,     1000.0),
     "%":          ("%",       0.0,     1.0),
     "Pa":         ("hPa",     0.0,     0.01),
@@ -83,6 +87,7 @@ _OM_SCALE_FACTOR: dict[str, float] = {
     "g/kg":  100.0,   # 0.01 g/kg
     "degrees": 1.0,   # 1° (wind direction)
     "W/m²":  1.0,     # 1 W/m² (MRT is insensitive well below this)
+    "":      1.0,     # ptype category codes
     # Accumulated radiation energy: quantum 1e4 J/m², which deaccumulates to
     # <1 W/m² over the shortest (3 h) step -- matching the W/m² flux precision
     # while keeping the large since-init values compactly packed (~30% of raw

@@ -421,6 +421,25 @@ class TestReadGribFields:
         assert fields[0].display_unit == "°C"
         assert fields[0].scale_factor == 20.0  # 0.05°C quantisation
 
+
+    def test_ecmwf_precip_messages_map_to_canonical_codes(self):
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = {f.param: f for f in read_grib_fields(
+            FIXTURES / "ifs_precip_006.grib2", "fc", {"sfwe", "cp", "ptype"})}
+        assert set(fields) == {"sfwe", "cp", "ptype"}
+        assert float(fields["sfwe"].vals.flatten()[0]) == pytest.approx(2.5)
+        assert float(fields["cp"].vals.flatten()[0]) == pytest.approx(1.8)
+        assert float(fields["ptype"].vals.flatten()[0]) == pytest.approx(5.0, abs=1.0)
+
+    def test_dwd_precip_messages_map_to_canonical_codes(self):
+        from ecmwf_charts.ingester import read_grib_fields
+        fields = {f.param: f for f in read_grib_fields(
+            FIXTURES / "dwd_precip_006.grib2", "fc",
+            {"lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe"})}
+        assert set(fields) == {"lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe"}
+        for code, expected in {"lsr": 5.0, "cr": 2.5, "lsfwe": 1.25,
+                               "csfwe": 0.75, "gp": 0.5, "hailwe": 0.25}.items():
+            assert float(fields[code].vals.flatten()[0]) == pytest.approx(expected)
     def test_grid_id_identifies_ecmwf_quarter_degree(self, tmp_path):
         from ecmwf_charts.ingester import read_grib_fields, GRID_REGISTRY
         fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", {"2t"}))

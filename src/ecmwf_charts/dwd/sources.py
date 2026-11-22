@@ -70,6 +70,12 @@ _WMO_TO_DWD_PARAM = {
     "lcc": "clcl",
     "mcc": "clcm",
     "hcc": "clch",
+    "lsr": "rain_gsp",
+    "cr": "rain_con",
+    "lsfwe": "snow_gsp",
+    "csfwe": "snow_con",
+    "gp": "grau_gsp",
+    "hailwe": "hail_gsp",
 }
 _DWD_TO_WMO_PARAM = {v: k for k, v in _WMO_TO_DWD_PARAM.items()}
 

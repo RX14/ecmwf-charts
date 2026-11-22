@@ -130,7 +130,7 @@ DWDOffice = _DWDOffice()
 
 # -- DWDProducts --
 
-_ICON_D2_PARAMS = ["2t", "2d", "10u", "10v", "tp", "tcc"]  # same WMO shortNames; DWDSource translates at URL boundary
+_ICON_D2_PARAMS = ["2t", "2d", "10u", "10v", "tcc", "lsr", "cr", "lsfwe", "csfwe", "gp"]  # same WMO shortNames; DWDSource translates at URL boundary
 _ICON_D2_STEPS = list(range(0, 49))           # hourly, 0-48h
 _ICON_D2_RUN_HOURS = [0, 3, 6, 9, 12, 15, 18, 21]
 
@@ -157,6 +157,8 @@ ICON_D2_ENS = DWDProduct(
     ),
 )
 
+_ICON_RUC_PARAMS = ["2t", "2d", "10u", "10v", "tcc", "lsr", "lsfwe", "gp", "hailwe"]  # convection off, hail scheme on
+
 ICON_D2_RUC = DWDProduct(
     name="icon-d2-ruc",
     model="icon-d2-ruc",
@@ -164,7 +166,7 @@ ICON_D2_RUC = DWDProduct(
     run_hours=list(range(0, 24)),         # every hour
     source=DWDV1Source(
         office=DWDOffice,
-        endpoint="icon-d2-ruc", member_type="fc", params=_ICON_D2_PARAMS,
+        endpoint="icon-d2-ruc", member_type="fc", params=_ICON_RUC_PARAMS,
     ),
     analysis=True,
 )
@@ -176,12 +178,12 @@ ICON_D2_RUC_EPS = DWDProduct(
     run_hours=list(range(0, 24)),         # every hour
     source=DWDV1Source(
         office=DWDOffice,
-        endpoint="icon-d2-ruc-eps", member_type="pf", params=_ICON_D2_PARAMS,
+        endpoint="icon-d2-ruc-eps", member_type="pf", params=_ICON_RUC_PARAMS,
         n_members=20,
     ),
 )
 
-_ICON_PARAMS = _ICON_D2_PARAMS    # same chart-relevant WMO shortNames
+_ICON_PARAMS = ["2t", "2d", "10u", "10v", "tcc", "lsr", "cr", "lsfwe", "csfwe"]  # no graupel scheme on the global/eps pair
 
 # Step patterns derived from alda.log:
 # - ICON 00/12z: hourly to 78 + 3h to 180; 06/18z: hourly to 78 + 3h to 120
@@ -234,7 +236,7 @@ DWDOffice.products = [
 # -- ICON-ART-EU products --
 # Same surface params as ICON-D2, but cloud cover comes from the three
 # ART cloud layers (lcc/mcc/hcc) instead of total cloud cover (tcc).
-_ICON_ART_PARAMS = ["2t", "2d", "10u", "10v", "tp", "lcc", "mcc", "hcc"]
+_ICON_ART_PARAMS = ["2t", "2d", "10u", "10v", "lsr", "cr", "lsfwe", "csfwe", "lcc", "mcc", "hcc"]
 
 ICON_ART_EU_SINGLE = DWDProduct(
     name="icon-art-eu-single",

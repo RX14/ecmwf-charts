@@ -297,6 +297,79 @@ def _divide_by(hours: float):
     return compute
 
 
+def _subtract_from(minuend: str, subtrahend: str):
+    """Point op: subtrahend subtracted from minuend (mm).
+    Per-member; None on either side yields None."""
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        a, b = values[minuend], values[subtrahend]
+        return [None if (x is None or y is None) else x - y for x, y in zip(a, b)]
+    return compute
+
+
+def _sum_of(*keys: str):
+    """Point op: the sum of several accumulations (mm). Per-member; None on
+    any side yields None."""
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        cols = [values[k] for k in keys]
+        out: list[float | None] = []
+        for row in zip(*cols):
+            out.append(None if any(v is None for v in row) else sum(row))
+        return out
+    return compute
+
+
+def _snow_depth(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Point op: snowfall water equivalent (mm = kg m-2) to snow depth (m),
+    via the Hedstrom-Pomeroy (1998) fresh-snow density
+    rho = 67.92 + 51.25 e^(T/2.59) kg m-3."""
+    out: list[float | None] = []
+    for swe, t in zip(values["sfwe"], values["2t"]):
+        if swe is None or t is None:
+            out.append(None)
+            continue
+        out.append(swe / (67.92 + 51.25 * math.exp(t / 2.59)))
+    return out
+
+
+def _ptype_variant(*, graupel: bool, hail: bool) -> Recipe:
+    """Precipitation type (WMO code table 4.201) from the step-mean rate
+    shares and 2m temperature: 1 rain, 5 snow, 6 wet snow, 7 rain/snow
+    mixture, 9 graupel, 10 hail, 12 freezing drizzle, 0 no precipitation."""
+    deps = ["2t", "avg_tprate", "avg_arainrate"]
+    if graupel:
+        deps.append("avg_gprate")
+    if hail:
+        deps.append("avg_hailwerate")
+
+    def compute(values: dict[str, list[float | None]]) -> list[float | None]:
+        out: list[float | None] = []
+        for i, (t, tot, rain) in enumerate(
+            zip(values["2t"], values["avg_tprate"], values["avg_arainrate"])):
+            if tot is not None and tot <= 0:
+                out.append(0)
+                continue
+            if t is None or tot is None or rain is None:
+                out.append(None)
+                continue
+            if hail and values["avg_hailwerate"][i] is not None \
+                    and values["avg_hailwerate"][i] / tot >= 0.5:
+                out.append(10)
+                continue
+            if graupel and values["avg_gprate"][i] is not None \
+                    and values["avg_gprate"][i] / tot >= 0.5:
+                out.append(9)
+                continue
+            rf = min(max(rain / tot, 0.0), 1.0)
+            if t > 0:
+                out.append(1 if rf > 0.8 else 7 if rf > 0.2 else 6 if rf > 0.01 else 5)
+            else:
+                out.append(5 if rf < 0.5 else 12)
+        return out
+
+    unless = (["avg_gprate"] if not graupel else []) + (["avg_hailwerate"] if not hail else [])
+    return pointwise("ptype", deps, compute, unless=unless)
+
+
 def _deaccumulate(out_key: str, src_key: str, *, per_second: bool):
     """Build a series recipe turning an accumulated-since-init field into its
     mean rate over each step: (src(vt) - src(prev)) / Δt, placed at vt. Reads
@@ -461,14 +534,18 @@ def _ssr_from_albedo(values: dict[str, list[float | None]]) -> list[float | None
     return [None if (g is None or a is None) else g * (1 - a) for g, a in zip(ssrd, alb)]
 
 
-def pointwise(output: str, deps: list[str], fn) -> Recipe:
+def pointwise(output: str, deps: list[str], fn, *, unless: list[str] = ()) -> Recipe:
     """Build a Recipe from a single-point physics fn (``{dep: [members]} ->
     [members]``). The wrapper reads the whole slice and applies ``fn`` at every
     vt where the ``output`` slot is still empty and all deps are present --
     self-gating, so each vt is computed once no matter how often the engine
     re-runs it. Returns ``{vt: [members]}`` for the vts it newly computed. The
-    engine's ``ctx`` is unused -- point ops don't need geometry."""
+    engine's ``ctx`` is unused -- point ops don't need geometry. ``unless``
+    names keys whose mere presence in the slice silences this variant, where a
+    finer variant owns those buckets."""
     def compute(slice: Slice, ctx: PointContext) -> dict[str, list[float | None]]:
+        if any(k in slice for k in unless):
+            return {}
         out = slice[output]
         return {
             vt: fn({d: slice[d][vt] for d in deps})
@@ -591,7 +668,43 @@ RECIPES: dict[str, list[Recipe]] = {
         pointwise("avg_tprate", ["tp~6h"], _divide_by(6)),
         Recipe(deps=["tp"], compute=_deaccumulate("avg_tprate", "tp", per_second=False)),
     ],
+    # arain = WMO "Liquid precipitation (rainfall)": tp minus sfwe.
+    "sfwe": [
+        pointwise("sfwe", ["lsfwe", "csfwe"], _sum_of("lsfwe", "csfwe")),
+        pointwise("sfwe", ["lsfwe"], _sum_of("lsfwe"), unless=["csfwe"]),
+    ],
+    "arain": [
+        pointwise("arain", ["lsr", "cr"], _sum_of("lsr", "cr")),
+        pointwise("arain", ["lsr"], _sum_of("lsr"), unless=["cr"]),
+        pointwise("arain", ["tp", "sfwe"], _subtract_from("tp", "sfwe"), unless=["lsr"]),
+    ],
+    "cp": [
+        pointwise("cp", ["cr", "csfwe"], _sum_of("cr", "csfwe")),
+    ],
+    "lsp": [
+        pointwise("lsp", ["lsr", "lsfwe", "gp", "hailwe"], _sum_of("lsr", "lsfwe", "gp", "hailwe")),
+        pointwise("lsp", ["lsr", "lsfwe", "gp"], _sum_of("lsr", "lsfwe", "gp"), unless=["hailwe"]),
+        pointwise("lsp", ["tp", "cp"], _subtract_from("tp", "cp"), unless=["lsr"]),
+    ],
+    "tp": [
+        pointwise("tp", ["arain", "sfwe", "gp", "hailwe"], _sum_of("arain", "sfwe", "gp", "hailwe")),
+        pointwise("tp", ["arain", "sfwe", "gp"], _sum_of("arain", "sfwe", "gp"), unless=["hailwe"]),
+        pointwise("tp", ["arain", "sfwe"], _sum_of("arain", "sfwe"), unless=["gp", "hailwe"]),
+    ],
+    "sf": [
+        pointwise("sf", ["sfwe", "2t"], _snow_depth),
+    ],
+    "ptype": [
+        _ptype_variant(graupel=True, hail=True),
+        _ptype_variant(graupel=True, hail=False),
+        _ptype_variant(graupel=False, hail=False),
+    ],
 }
+
+
+for _accum in ("lsp", "cp", "arain", "sfwe", "sf", "lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe"):
+    _avg = f"avg_{_accum}rate"
+    RECIPES[_avg] = [Recipe(deps=[_accum], compute=_deaccumulate(_avg, _accum, per_second=False))]
 
 
 def servable_params(model: str, member_type: str) -> set[str]:

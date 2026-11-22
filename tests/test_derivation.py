@@ -1083,6 +1083,101 @@ class TestAvgTprateWindowed:
         assert _divide_by(6)({"tp~6h": [12.0, None]}) == [pytest.approx(2.0), None]
 
 
+class TestPrecipSplits:
+    """arain = tp minus sf, lsp = tp minus cp."""
+
+    def test_subtract_from_subtracts_per_member(self):
+        from ecmwf_charts.derivation import _subtract_from
+        out = _subtract_from("tp", "sfwe")({"tp": [10.0, 2.0], "sfwe": [4.0, 2.0]})
+        assert out == [pytest.approx(6.0), pytest.approx(0.0)]
+
+    def test_subtract_from_propagates_none_per_member(self):
+        from ecmwf_charts.derivation import _subtract_from
+        out = _subtract_from("tp", "sfwe")({"tp": [10.0, None], "sfwe": [None, 2.0]})
+
+    def test_splits_servable_where_both_deps_native(self):
+        assert {"arain", "lsp"} <= servable_params("ifs", "fc")
+        assert {"arain", "lsp"} <= servable_params("aifs", "pf")
+
+    def test_splits_not_servable_without_both_deps(self):
+        assert "arain" not in servable_params("gem", "fc")
+        assert "lsp" not in servable_params("gem", "fc")
+        assert "arain" not in servable_params("ukmo-global", "fc")
+
+    def test_avg_rate_family_follows_its_accumulation(self):
+        assert {"avg_tprate", "avg_sfwerate", "avg_lsprate", "avg_cprate", "avg_arainrate"} <= servable_params("ifs", "fc")
+        assert "avg_hailwerate" not in servable_params("ifs", "fc")
+        assert "avg_sfrate" in servable_params("ifs", "fc")
+
+
+class TestPrecipFamilyDerivations:
+    """New precip recipes through the real Recipe contract: every compute is
+    called as the engine calls it, (slice, ctx), so a raw-fn Recipe that the
+    wrapper should have built cannot pass."""
+
+    def _slice(self, params):
+        return {k: ({"v": None} if vals is None else {"v": list(vals)}) for k, vals in params.items()}
+
+    def test_snow_depth_uses_fresh_snow_density(self):
+        from ecmwf_charts.derivation import RECIPES
+        sl = self._slice({"sf": None, "sfwe": [10.0, None, 10.0],
+                          "2t": [0.0, 0.0, None]})
+        out = RECIPES["sf"][0].compute(sl, _CTX)
+        assert out["v"][0] == pytest.approx(10.0 / (67.92 + 51.25))
+        assert out["v"][1] is None
+        assert out["v"][2] is None
+
+    def test_margin_sums(self):
+        from ecmwf_charts.derivation import RECIPES
+        sfwe = RECIPES["sfwe"][0].compute(self._slice(
+            {"sfwe": None, "lsfwe": [2.0, 3.0], "csfwe": [1.0, None]}), _CTX)
+        assert sfwe["v"] == [pytest.approx(3.0), None]
+        tp = RECIPES["tp"][0].compute(self._slice(
+            {"tp": None, "arain": [5.0], "sfwe": [4.0], "gp": [1.0],
+             "hailwe": [0.5]}), _CTX)
+        assert tp["v"] == [pytest.approx(10.5)]
+        arain = RECIPES["arain"][2].compute(self._slice(
+            {"arain": None, "tp": [10.0], "sfwe": [4.0]}), _CTX)
+        assert arain["v"] == [pytest.approx(6.0)]
+
+    def test_fallback_stays_silent_while_finer_key_exists(self):
+        from ecmwf_charts.derivation import RECIPES
+        gated = self._slice({"sfwe": None, "lsfwe": [2.0], "csfwe": [None]})
+        assert RECIPES["sfwe"][1].compute(gated, _CTX) == {}
+        open_ = self._slice({"sfwe": None, "lsfwe": [2.0]})
+        assert RECIPES["sfwe"][1].compute(open_, _CTX)["v"] == [pytest.approx(2.0)]
+
+    def test_ptype_tree(self):
+        from ecmwf_charts.derivation import RECIPES
+
+        def tree(t, tot, rain, gp=0.0, hail=0.0):
+            sl = self._slice({
+                "ptype": None, "2t": [t], "avg_tprate": [tot],
+                "avg_arainrate": [rain], "avg_gprate": [gp],
+                "avg_hailwerate": [hail],
+            })
+            return RECIPES["ptype"][0].compute(sl, _CTX)["v"][0]
+
+        assert tree(10, 2, 1.8) == 1
+        assert tree(10, 2, 1.0) == 7
+        assert tree(10, 2, 0.1) == 6
+        assert tree(10, 2, 0.01) == 5
+        assert tree(-5, 2, 0.5) == 5
+        assert tree(-5, 2, 1.5) == 12
+        assert tree(10, 2, 1.0, gp=1.2) == 9
+        assert tree(10, 2, 0.2, hail=1.0) == 10
+        assert tree(None, 0, 0) == 0
+        assert tree(None, 2, 1.0) is None
+
+    def test_dwd_family_servable_from_cells(self):
+        d2 = servable_params("icon-d2", "fc")
+        assert {"tp", "sfwe", "arain", "cp", "lsp", "gp", "ptype", "avg_tprate"} <= d2
+        ruc = servable_params("icon-d2-ruc", "fc")
+        assert {"tp", "sfwe", "arain", "hailwe", "ptype"} <= ruc
+        assert "cr" not in ruc
+        assert "cp" not in ruc
+
+
 class TestAvgTprateCumulative:
     """Cumulative-since-init models (IFS/AIFS/GEM native tp) give the rate by
     deaccumulating adjacent steps: (tp(n) - tp(n-1)) / Δt, placed at vt n. A

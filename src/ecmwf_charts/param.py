@@ -61,7 +61,37 @@ _FLAT_PARAMS = {
     "10si":      ("heightAboveGround", 10, "m/s"),
     "10wdir":    ("heightAboveGround", 10, "degrees"),
     "tp":        ("surface",            0, "mm"),
-    "avg_tprate": ("surface",           0, "mm/h"),
+
+    "cp":        ("surface",            0, "mm"),   # accumulated convective precipitation
+    "arain":     ("surface",            0, "mm"),   # accumulated liquid precipitation
+    "lsp":       ("surface",            0, "mm"),   # accumulated large-scale precipitation
+    "sfwe":      ("surface",            0, "mm"),   # accumulated snowfall water equivalent
+    "lsr":       ("surface",            0, "mm"),   # accumulated large-scale rain
+    "cr":        ("surface",            0, "mm"),   # accumulated convective rain
+    "lsfwe":     ("surface",            0, "mm"),   # accumulated large-scale snowfall water equivalent
+    "csfwe":     ("surface",            0, "mm"),   # accumulated convective snowfall water equivalent
+    "gp":        ("surface",            0, "mm"),   # accumulated graupel
+    "hailwe":    ("surface",            0, "mm"),   # accumulated hail water equivalent
+    "sf":        ("surface",            0, "m"),    # accumulated snowfall depth
+    # ptype codes (WMO code table 4.201): 0 none, 1 rain, 3 freezing rain,
+    # 5 snow, 6 wet snow, 7 rain/snow mixture, 8 ice pellets, 12 freezing
+    # drizzle.
+    "ptype":     ("surface",            0, ""),
+
+    # Step-mean rate of each accumulation. The instantaneous form is <code>rate.
+    "avg_tprate":      ("surface",       0, "mm/h"),
+    "avg_lsprate":     ("surface",       0, "mm/h"),
+    "avg_cprate":      ("surface",       0, "mm/h"),
+    "avg_arainrate":   ("surface",       0, "mm/h"),
+    "avg_sfwerate":    ("surface",       0, "mm/h"),
+    "avg_lsrrate":     ("surface",       0, "mm/h"),
+    "avg_crrate":      ("surface",       0, "mm/h"),
+    "avg_lsfwerate":   ("surface",       0, "mm/h"),
+    "avg_csfwerate":   ("surface",       0, "mm/h"),
+    "avg_gprate":      ("surface",       0, "mm/h"),
+    "avg_hailwerate":  ("surface",       0, "mm/h"),
+    "avg_sfrate":      ("surface",       0, "m/h"),
+
     "tcc":       ("entireAtmosphere",   0, "%"),
     # ICON-ART cloud cover by layer (DWD shortNames CLCL/CLCM/CLCH).
     # Layer tops in hPa: low <800, mid 400–800, high >400.
@@ -140,7 +170,7 @@ _NETCDF_PRESSURE_TO_SHORT: dict[str, str] = {
 }
 
 
-# Provider-specific GRIB shortNames mapped to canonical WMO names.
+# Provider and legacy GRIB shortNames mapped to canonical codes.
 # eccodes reports DWD's CLCT as-is rather than translating to tcc.
 # Applied at GRIB-read time inside ``Param.from_grib``.
 _SHORTNAME_ALIASES = {
@@ -148,21 +178,30 @@ _SHORTNAME_ALIASES = {
     "CLCL":     "lcc",
     "CLCM":     "mcc",
     "CLCH":     "hcc",
+    "sf":       "sfwe",
+    "lsrr":     "lsrrate",
+    "crr":      "crrate",
+    "tgrp":     "gp",
+    "HAIL_GSP": "hailwe",
 }
 
-# Radiation flux GRIB shortNames whose bare code is the instantaneous/mean W/m²
-# flux, so their time-accumulated form (GRIB stepType=accum, J/m²) takes a
-# distinct _acc code. Applied in from_grib only when the message carries
-# accumulation metadata, so a centre publishing an instantaneous ssrd is not
-# misrouted. tp is deliberately absent: its bare name already means the
-# accumulation, so there is no instantaneous form to disambiguate from.
+# Codes whose time-accumulated form (GRIB stepType=accum) takes a distinct
+# accumulation code: radiation fluxes accumulate into their _acc energy form,
+# DWD's rate-named rain cells into their accumulation (lsrrate -> lsr).
+# Applied only when the message carries accumulation metadata, so an
+# instantaneous rate is not misrouted.
 _GRIB_ACCUMULATED_CODES = {
     "ssrd": "ssrd_acc",
     "ssr":  "ssr_acc",
     "strd": "strd_acc",
     "str":  "str_acc",
+    "lsrrate":    "lsr",
+    "crrate":     "cr",
 }
-_ACC_CODE_TO_GRIB_SHORT = {acc: short for short, acc in _GRIB_ACCUMULATED_CODES.items()}
+_CODE_TO_GRIB_SHORT = {
+    **{acc: short for short, acc in _GRIB_ACCUMULATED_CODES.items() if acc.endswith("_acc")},
+    "sfwe": "sf",
+}
 
 # WMO GRIB2 (discipline, parameterCategory, parameterNumber) triplets to
 # (canonical_short, GRIB_units) used by ``resolve_unknown_triplet`` as a
@@ -174,8 +213,9 @@ _ACC_CODE_TO_GRIB_SHORT = {acc: short for short, acc in _GRIB_ACCUMULATED_CODES.
 # and 164). Triplet identification is the canonical GRIB2 path; this
 # table is the bridge for centres that don't share ECMWF's local table.
 _WMO_TRIPLET_TO_SHORT: dict[tuple[int, int, int], tuple[str, str]] = {
-    (0, 1, 8): ("tp", "kg m**-2"),
-    (0, 6, 1): ("tcc", "%"),
+    (0, 1, 8):   ("tp", "kg m**-2"),
+    (0, 1, 221): ("arain", "kg m**-2"),
+    (0, 6, 1):   ("tcc", "%"),
 }
 
 
@@ -219,11 +259,9 @@ class Param:
     @property
     def grib_param(self) -> str:
         """The GRIB shortName this param appears under in a message or .index:
-        wmo_short for everything except the accumulated radiation codes, which
-        appear under their bare short (ssrd_acc -> ssrd). The inverse of
-        from_grib's accumulated remap; the ECMWF index downloader matches on
-        this so a requested ssrd_acc selects the index's 'ssrd' entry."""
-        return _ACC_CODE_TO_GRIB_SHORT.get(self.wmo_short, self.wmo_short)
+        wmo_short for everything except the accumulated codes, which appear
+        under their bare short (ssrd_acc -> ssrd, sfwe -> sf)."""
+        return _CODE_TO_GRIB_SHORT.get(self.wmo_short, self.wmo_short)
 
     @classmethod
     def from_grib(

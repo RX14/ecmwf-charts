@@ -641,7 +641,7 @@ class TestNativeParams:
         """icon-d2 has a single-fc and an eps-pf product; both publish
         _ICON_D2_PARAMS, so fc and pf natives equal that set."""
         from ecmwf_charts.offices import stored_params
-        expected = {"2t", "2d", "10u", "10v", "tp", "tcc"}
+        expected = {"2t", "2d", "10u", "10v", "tcc", "lsr", "cr", "lsfwe", "csfwe", "gp"}
         assert stored_params("icon-d2", "fc") == expected
         assert stored_params("icon-d2", "pf") == expected
 

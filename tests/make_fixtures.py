@@ -375,6 +375,38 @@ def write_accumulated_message(
     eccodes.codes_release(msgid)
 
 
+def write_accumulated_triplet_message(
+    f, discipline: int, category: int, number: int, base: float, end_step: int,
+    *,
+    centre: str | None = None,
+    local_tables_version: int | None = None,
+):
+    """Write a GRIB2 accumulation identified by its WMO triplet, optionally
+    under a centre-local table. Reproduces encodings like DWD's HAIL_GSP,
+    which eccodes resolves through the edzw local table and cannot be set
+    by shortName."""
+    msgid = eccodes.codes_grib_new_from_samples("regular_ll_pl_grib2")
+    for k, v in GRID.items():
+        eccodes.codes_set(msgid, k, v)
+    eccodes.codes_set(msgid, "packingType", "grid_simple")
+    eccodes.codes_set(msgid, "bitsPerValue", 16)
+    if centre is not None:
+        eccodes.codes_set(msgid, "centre", centre)
+    if local_tables_version is not None:
+        eccodes.codes_set(msgid, "localTablesVersion", local_tables_version)
+    eccodes.codes_set(msgid, "discipline", discipline)
+    eccodes.codes_set(msgid, "parameterCategory", category)
+    eccodes.codes_set(msgid, "parameterNumber", number)
+    eccodes.codes_set(msgid, "productDefinitionTemplateNumber", 8)
+    eccodes.codes_set(msgid, "typeOfStatisticalProcessing", 1)
+    eccodes.codes_set(msgid, "dataDate", 20260410)
+    eccodes.codes_set(msgid, "dataTime", 0)
+    eccodes.codes_set(msgid, "stepRange", f"0-{end_step}")
+    eccodes.codes_set_values(msgid, np.full(GRID["Ni"] * GRID["Nj"], base))
+    eccodes.codes_write(msgid, f)
+    eccodes.codes_release(msgid)
+
+
 def reencode_to_ccsds(src: Path, dst: Path):
     """Re-encode a grid_simple file to CCSDS packing for testing the reverse."""
     with open(src, "rb") as fin, open(dst, "wb") as fout:
@@ -479,6 +511,33 @@ def main():
         write_wmo_triplet_message(f, 0, 6, 1, base=40.0, step=3)  # tcc (%)
         write_wmo_triplet_message(f, 0, 16, 193, base=0.0, step=3)  # genuinely unknown
     print(f"wrote {cmc_path} ({cmc_path.stat().st_size} bytes)")
+
+    # IFS precip-family fixture: since-init snowfall and convective
+    # precipitation in ECMWF's published units (m of water equivalent and m),
+    # plus the instantaneous ptype category field.
+    ifs_precip_path = FIXTURE_DIR / "ifs_precip_006.grib2"
+    with open(ifs_precip_path, "wb") as f:
+        write_accumulated_message(f, "sf", base=0.0025, end_step=6)
+        write_accumulated_message(f, "cp", base=0.0018, end_step=6)
+        write_message(f, "ptype", 5.0, 6)
+    print(f"wrote {ifs_precip_path} ({ifs_precip_path.stat().st_size} bytes)")
+
+    # DWD precip-family fixture: rain cells publish under rate names and rate
+    # units (lsrr, crr) as accumulations; snow, graupel and hail under amount
+    # names (lsfwe, csfwe, tgrp, HAIL_GSP). HAIL_GSP resolves through the
+    # edzw local table and cannot be set by shortName.
+    dwd_precip_path = FIXTURE_DIR / "dwd_precip_006.grib2"
+    with open(dwd_precip_path, "wb") as f:
+        write_accumulated_message(f, "lsrr", base=5.0, end_step=6)
+        write_accumulated_message(f, "crr", base=2.5, end_step=6)
+        write_accumulated_message(f, "lsfwe", base=1.25, end_step=6)
+        write_accumulated_message(f, "csfwe", base=0.75, end_step=6)
+        write_accumulated_message(f, "tgrp", base=0.5, end_step=6)
+        write_accumulated_triplet_message(
+            f, 0, 1, 73, base=0.25, end_step=6,
+            centre="edzw", local_tables_version=1,
+        )
+    print(f"wrote {dwd_precip_path} ({dwd_precip_path.stat().st_size} bytes)")
 
     # eccodes indexes for steps 0 and 6 only — step 12 left without
     # so tests exercise both the index path and the scan path
