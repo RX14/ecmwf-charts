@@ -72,7 +72,7 @@ _FLAT_PARAMS = {
     "csfwe":     ("surface",            0, "mm"),   # accumulated convective snowfall water equivalent
     "gp":        ("surface",            0, "mm"),   # accumulated graupel
     "hailwe":    ("surface",            0, "mm"),   # accumulated hail water equivalent
-    "sf":        ("surface",            0, "m"),    # accumulated snowfall depth
+    "sf":        ("surface",            0, "cm"),   # accumulated snowfall depth
     # ptype codes (WMO code table 4.201): 0 none, 1 rain, 3 freezing rain,
     # 5 snow, 6 wet snow, 7 rain/snow mixture, 8 ice pellets, 12 freezing
     # drizzle.
@@ -90,7 +90,7 @@ _FLAT_PARAMS = {
     "avg_csfwerate":   ("surface",       0, "mm/h"),
     "avg_gprate":      ("surface",       0, "mm/h"),
     "avg_hailwerate":  ("surface",       0, "mm/h"),
-    "avg_sfrate":      ("surface",       0, "m/h"),
+    "avg_sfrate":      ("surface",       0, "cm/h"),
 
     "tcc":       ("entireAtmosphere",   0, "%"),
     # ICON-ART cloud cover by layer (DWD shortNames CLCL/CLCM/CLCH).

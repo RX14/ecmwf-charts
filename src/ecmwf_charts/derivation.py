@@ -318,16 +318,17 @@ def _sum_of(*keys: str):
     return compute
 
 
-def _snow_depth(values: dict[str, list[float | None]]) -> list[float | None]:
-    """Point op: snowfall water equivalent (mm = kg m-2) to snow depth (m),
-    via the Hedstrom-Pomeroy (1998) fresh-snow density
-    rho = 67.92 + 51.25 e^(T/2.59) kg m-3."""
+def _snow_depth_rate(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Point op: snowfall water-equivalent rate (mm h-1 = kg m-2 h-1) to
+    snowfall depth rate (cm h-1), via the Hedstrom-Pomeroy (1998) fresh-snow
+    density rho = 67.92 + 51.25 e^(T/2.59) kg m-3. Dividing kg m-2 h-1 by
+    density lands in m h-1, so the factor 100 is m -> cm."""
     out: list[float | None] = []
-    for swe, t in zip(values["sfwe"], values["2t"]):
-        if swe is None or t is None:
+    for swe_rate, t in zip(values["avg_sfwerate"], values["2t"]):
+        if swe_rate is None or t is None:
             out.append(None)
             continue
-        out.append(swe / (67.92 + 51.25 * math.exp(t / 2.59)))
+        out.append(100.0 * swe_rate / (67.92 + 51.25 * math.exp(t / 2.59)))
     return out
 
 
@@ -402,6 +403,48 @@ def _deaccumulate(out_key: str, src_key: str, *, per_second: bool, decreasing: b
             prev = vt
         return produced
     return compute
+
+
+def _accumulate(out_key: str, src_key: str):
+    """Build a series recipe integrating a rate series into its accumulation:
+    each interval adds the rate at its end vt times the interval's hours, from
+    a zero baseline at the first vt -- the exact inverse of ``_deaccumulate``
+    for rates it produced. Reads the previous vt off the output grid, so a
+    missing rate leaves the total uncomputed from that interval onward.
+    ``ctx`` is unused -- accumulation is point-agnostic."""
+    def compute(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
+        out, src = slice[out_key], slice[src_key]
+        produced: dict[str, list[float | None]] = {}
+        totals: list[float | None] | None = None
+        dead = False
+        prev: str | None = None
+        for vt in out:
+            if out[vt] is not None:
+                prev = vt
+                continue
+            if prev is None:
+                width = next((len(r) for r in src.values() if r is not None), 0)
+                if width:
+                    totals = [0.0] * width
+                    produced[vt] = totals
+            elif not dead:
+                row = src.get(vt)
+                if row is None:
+                    dead = True
+                else:
+                    if totals is None:
+                        totals = [0.0] * len(row)
+                    secs = (datetime.fromisoformat(vt) - datetime.fromisoformat(prev)).total_seconds()
+                    hours = secs / 3600.0
+                    totals = [
+                        None if (t is None or r is None) else t + r * hours
+                        for t, r in zip(totals, row)
+                    ]
+                    produced[vt] = totals
+            prev = vt
+        return produced
+    return compute
+
 
 
 def _fdir_erbs(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
@@ -696,8 +739,11 @@ RECIPES: dict[str, list[Recipe]] = {
         pointwise("tp", ["arain", "sfwe", "gp"], _sum_of("arain", "sfwe", "gp"), unless=["hailwe"]),
         pointwise("tp", ["arain", "sfwe"], _sum_of("arain", "sfwe"), unless=["gp", "hailwe"]),
     ],
+    "avg_sfrate": [
+        pointwise("avg_sfrate", ["avg_sfwerate", "2t"], _snow_depth_rate),
+    ],
     "sf": [
-        pointwise("sf", ["sfwe", "2t"], _snow_depth),
+        Recipe(deps=["avg_sfrate"], compute=_accumulate("sf", "avg_sfrate")),
     ],
     "ptype": [
         _ptype_variant(graupel=True, hail=True),
@@ -707,7 +753,7 @@ RECIPES: dict[str, list[Recipe]] = {
 }
 
 
-for _accum in ("lsp", "cp", "arain", "sfwe", "sf", "lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe"):
+for _accum in ("lsp", "cp", "arain", "sfwe", "lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe"):
     _avg = f"avg_{_accum}rate"
     RECIPES[_avg] = [Recipe(deps=[_accum], compute=_deaccumulate(_avg, _accum, per_second=False))]
 

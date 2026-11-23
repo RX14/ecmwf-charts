@@ -1118,15 +1118,87 @@ class TestPrecipFamilyDerivations:
     def _slice(self, params):
         return {k: ({"v": None} if vals is None else {"v": list(vals)}) for k, vals in params.items()}
 
-    def test_snow_depth_uses_fresh_snow_density(self):
+    def test_snow_depth_rate_uses_fresh_snow_density(self):
         from ecmwf_charts.derivation import RECIPES
-        sl = self._slice({"sf": None, "sfwe": [10.0, None, 10.0],
+        sl = self._slice({"avg_sfrate": None, "avg_sfwerate": [10.0, None, 10.0],
                           "2t": [0.0, 0.0, None]})
-        out = RECIPES["sf"][0].compute(sl, _CTX)
-        assert out["v"][0] == pytest.approx(10.0 / (67.92 + 51.25))
+        out = RECIPES["avg_sfrate"][0].compute(sl, _CTX)
+        assert out["v"][0] == pytest.approx(100.0 * 10.0 / (67.92 + 51.25))
         assert out["v"][1] is None
         assert out["v"][2] is None
 
+    def test_snowfall_depth_accumulates_its_rate(self):
+        from ecmwf_charts.derivation import _accumulate
+        rate = {"2026-05-01T00:00:00": None,
+                "2026-05-01T03:00:00": [2.0, None],
+                "2026-05-01T06:00:00": [1.0, 3.0]}
+        out = _accumulate("sf", "avg_sfrate")(
+            {"sf": {vt: None for vt in rate}, "avg_sfrate": rate}, _CTX)
+        assert out["2026-05-01T00:00:00"] == [0.0, 0.0]
+        assert out["2026-05-01T03:00:00"] == [pytest.approx(6.0), None]
+        # The poisoned member stays poisoned even when its rate returns.
+        assert out["2026-05-01T06:00:00"] == [pytest.approx(9.0), None]
+
+    def test_accumulate_stops_at_missing_rate(self):
+        from ecmwf_charts.derivation import _accumulate
+        vts = ["2026-05-01T00:00:00", "2026-05-01T03:00:00",
+               "2026-05-01T06:00:00", "2026-05-01T09:00:00"]
+        rate = {vts[0]: None, vts[1]: [2.0], vts[2]: None, vts[3]: [5.0]}
+        out = _accumulate("sf", "avg_sfrate")(
+            {"sf": {vt: None for vt in vts}, "avg_sfrate": rate}, _CTX)
+        assert out[vts[1]] == [pytest.approx(6.0)]
+        # The unknown interval leaves the total uncomputed from there on.
+        assert vts[2] not in out
+        assert vts[3] not in out
+
+    def test_accumulate_skips_serviced_slots(self):
+        from ecmwf_charts.derivation import _accumulate
+        vts = ["2026-05-01T00:00:00", "2026-05-01T03:00:00", "2026-05-01T06:00:00"]
+        rate = {vts[0]: None, vts[1]: [2.0], vts[2]: [1.0]}
+        out = _accumulate("sf", "avg_sfrate")(
+            {"sf": {vts[0]: None, vts[1]: [99.0], vts[2]: None},
+             "avg_sfrate": rate}, _CTX)
+        # The serviced vt keeps its own value and is not recomputed.
+        assert out[vts[0]] == [0.0]
+        assert vts[1] not in out
+        # The grid still advances past it, so the next interval is full length.
+        assert out[vts[2]] == [pytest.approx(3.0)]
+
+    def test_accumulate_inverts_deaccumulate(self):
+        from ecmwf_charts.derivation import _accumulate, _deaccumulate
+        vts = ["2026-05-01T00:00:00", "2026-05-01T03:00:00", "2026-05-01T06:00:00"]
+        x = {vts[0]: [0.0], vts[1]: [6.0], vts[2]: [9.0]}
+        rate = _deaccumulate("r", "x", per_second=False)(
+            {"r": {vt: None for vt in vts}, "x": x}, _CTX)
+        back = _accumulate("x2", "r")(
+            {"x2": {vt: None for vt in vts}, "r": rate}, _CTX)
+        assert back[vts[0]] == [0.0]
+        assert back[vts[1]] == [pytest.approx(6.0)]
+        assert back[vts[2]] == [pytest.approx(9.0)]
+
+    def test_snowfall_depth_uses_deposit_time_temperature(self):
+        from ecmwf_charts.derivation import RECIPES, _accumulate, _deaccumulate
+        # Two intervals with very different temperatures: each interval's new
+        # snow converts at its own temperature and the depths add, so a warm
+        # interval cannot retroactively shrink the depth already on the ground.
+        vts = ["2026-05-01T00:00:00", "2026-05-01T03:00:00", "2026-05-01T06:00:00"]
+        sfwe = {vts[0]: [0.0], vts[1]: [1.0], vts[2]: [2.0]}
+        rate = _deaccumulate("avg_sfwerate", "sfwe", per_second=False)(
+            {"avg_sfwerate": {vt: None for vt in vts}, "sfwe": sfwe}, _CTX)
+        temps = {"2026-05-01T03:00:00": -5.0, "2026-05-01T06:00:00": 5.0}
+        sfrate = {}
+        for vt, row in rate.items():
+            computed = RECIPES["avg_sfrate"][0].compute(
+                {"avg_sfrate": {"v": None}, "avg_sfwerate": {"v": row},
+                 "2t": {"v": [temps[vt]]}}, _CTX)
+            sfrate[vt] = computed["v"]
+        out = _accumulate("sf", "avg_sfrate")(
+            {"sf": {vt: None for vt in vts}, "avg_sfrate": sfrate}, _CTX)
+        rho_cold = 67.92 + 51.25 * math.exp(-5.0 / 2.59)
+        rho_warm = 67.92 + 51.25 * math.exp(5.0 / 2.59)
+        assert out[vts[1]] == [pytest.approx(100.0 / rho_cold)]
+        assert out[vts[2]] == [pytest.approx(100.0 * (1.0 / rho_cold + 1.0 / rho_warm))]
+        assert out[vts[2]][0] > out[vts[1]][0]
     def test_margin_sums(self):
         from ecmwf_charts.derivation import RECIPES
         sfwe = RECIPES["sfwe"][0].compute(self._slice(

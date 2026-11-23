@@ -1777,9 +1777,8 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
             const snowData = allData[config.centerpiece.snowDepthParam]
             const snowStats = snowData ? ensembleStats(snowData.traces, axisTime) : null
             if (snowStats) {
-              const cm = (v: number) => v * 100
               const snowUnit = unit.includes('/h') ? 'cm/h' : 'cm'
-              lines.push(`Snow ${fmt({ p10: cm(snowStats.p10), p50: cm(snowStats.p50), p90: cm(snowStats.p90) }, snowUnit)}`)
+              lines.push(`Snow ${fmt(snowStats, snowUnit)}`)
             }
             return lines.join('<br/>')
           }
