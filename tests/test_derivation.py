@@ -1177,6 +1177,19 @@ class TestPrecipFamilyDerivations:
         assert "cr" not in ruc
         assert "cp" not in ruc
 
+    def test_rates_clamp_to_the_accumulation_direction(self):
+        from ecmwf_charts.derivation import _deaccumulate
+        # Quantization step-downs of an increasing accumulation floor at zero.
+        rate = _deaccumulate("avg_tprate", "tp", per_second=False)
+        sl = {"avg_tprate": {"2026-05-01T03:00:00": None},
+              "tp": {"2026-05-01T00:00:00": [6.1], "2026-05-01T03:00:00": [6.0]}}
+        assert rate(sl, _CTX)["2026-05-01T03:00:00"] == [0.0]
+        # A decreasing accumulation (net longwave) ceils at zero.
+        dec = _deaccumulate("str", "str_acc", per_second=True, decreasing=True)
+        sl2 = {"str": {"2026-05-01T03:00:00": None},
+               "str_acc": {"2026-05-01T00:00:00": [-1000.0], "2026-05-01T03:00:00": [-900.0]}}
+        assert dec(sl2, _CTX)["2026-05-01T03:00:00"] == [0.0]
+
 
 class TestAvgTprateCumulative:
     """Cumulative-since-init models (IFS/AIFS/GEM native tp) give the rate by
@@ -1281,7 +1294,7 @@ class TestDeaccumulateFlux:
     def test_decreasing_accumulation_gives_negative_flux(self):
         # str_acc grows more negative (net LW loss) -> negative flux, the strr
         # mrt expects. −1.08 MJ/m² over 3h -> −100 W/m².
-        rate = _deaccumulate("str", "str_acc", per_second=True)
+        rate = _deaccumulate("str", "str_acc", per_second=True, decreasing=True)
         sl = self._slice("str", "str_acc", {
             "2026-07-08T00:00:00": [0.0],
             "2026-07-08T03:00:00": [-1_080_000.0],

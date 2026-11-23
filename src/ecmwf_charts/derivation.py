@@ -370,7 +370,7 @@ def _ptype_variant(*, graupel: bool, hail: bool) -> Recipe:
     return pointwise("ptype", deps, compute, unless=unless)
 
 
-def _deaccumulate(out_key: str, src_key: str, *, per_second: bool):
+def _deaccumulate(out_key: str, src_key: str, *, per_second: bool, decreasing: bool = False):
     """Build a series recipe turning an accumulated-since-init field into its
     mean rate over each step: (src(vt) - src(prev)) / Δt, placed at vt. Reads
     the previous vt off the slice, so it needs both endpoints present and skips
@@ -380,7 +380,11 @@ def _deaccumulate(out_key: str, src_key: str, *, per_second: bool):
 
     ``per_second`` divides Δt in seconds (accumulated energy J/m² -> flux W/m²);
     otherwise in hours (accumulated precip mm -> rate mm/h). ``ctx`` is unused --
-    deaccumulation is point-agnostic."""
+    deaccumulation is point-agnostic. Quantization changes between steps can
+    make an accumulation step slightly against its own direction, turning the
+    difference into an out-of-sign rate; rates clamp to the accumulation's
+    direction, ceiling at zero when ``decreasing`` (net longwave, whose
+    accumulator only ever grows more negative)."""
     def compute(slice: "Slice", ctx: PointContext) -> dict[str, list[float | None]]:
         out, src = slice[out_key], slice[src_key]
         produced: dict[str, list[float | None]] = {}
@@ -391,7 +395,8 @@ def _deaccumulate(out_key: str, src_key: str, *, per_second: bool):
                 secs = (datetime.fromisoformat(vt) - datetime.fromisoformat(prev)).total_seconds()
                 dt = secs if per_second else secs / 3600.0
                 produced[vt] = [
-                    None if (a is None or b is None) else (b - a) / dt
+                    None if (a is None or b is None)
+                    else min((b - a) / dt, 0.0) if decreasing else max((b - a) / dt, 0.0)
                     for a, b in zip(src[prev], src[vt])
                 ]
             prev = vt
@@ -644,7 +649,7 @@ RECIPES: dict[str, list[Recipe]] = {
     # LW (ECMWF). Disjoint deps per model, so only one variant is ever servable.
     "str": [
         pointwise("str", ["strd", "skt"], _str_from_skin),
-        Recipe(deps=["str_acc"], compute=_deaccumulate("str", "str_acc", per_second=True)),
+        Recipe(deps=["str_acc"], compute=_deaccumulate("str", "str_acc", per_second=True, decreasing=True)),
     ],
     # Horizontal direct-beam shortwave: native for MOGREPS; Erbs decomposition
     # from ssrd + cossza where the feed strips it (ECMWF opendata). Native wins
