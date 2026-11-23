@@ -22,11 +22,18 @@ const DEFAULT_LON = 13.564
 // (or the default) replaces the centerpiece param, so the rest of the app
 // routes through the existing single-param paths with no variant awareness.
 function resolveConfig(cfg: ParamConfig, variant: Record<string, string>, precipMode: PrecipMode): ParamConfig {
-  // Precip rate/accumulated are two backend params (avg_tprate / tp); the mode
-  // selects which, so each resolves to its own fetch + cache entry.
+  // Precip rate/accumulated are twin backend params per quantity (tp /
+  // avg_tprate and the two snow twins); the mode selects which twin, so each
+  // resolves to its own fetch + cache entry.
   if (cfg.centerpiece.kind === 'precip') {
-    const param = precipMode === 'rate' ? cfg.centerpiece.rateParam : cfg.centerpiece.param
-    return { ...cfg, centerpiece: { ...cfg.centerpiece, param } }
+    const c = cfg.centerpiece
+    const rate = precipMode === 'rate'
+    return { ...cfg, centerpiece: {
+      ...c,
+      param: rate ? c.rateParam : c.param,
+      snowWeParam: rate ? c.snowWeRateParam : c.snowWeParam,
+      snowDepthParam: rate ? c.snowDepthRateParam : c.snowDepthParam,
+    } }
   }
   if (!cfg.variants || cfg.centerpiece.kind === 'filled-plume') return cfg
   const chosen = variant[cfg.variants.key] ?? cfg.centerpiece.param

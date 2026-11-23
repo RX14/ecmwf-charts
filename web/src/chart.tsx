@@ -57,6 +57,59 @@ function plasmaPixel(buf: Uint8ClampedArray, idx: number, d: number) {
   buf[idx + 3] = Math.min(Math.round(Math.pow(d, ALPHA_GAMMA) * 255), 255)
 }
 
+type RGB = [number, number, number]
+
+function plasmaHue(t: number): RGB {
+  const pos = Math.min(Math.floor(Math.pow(Math.min(Math.max(t, 0), 1), HUE_GAMMA) * 255), 255)
+  const o = pos * 3
+  return [PLASMA[o], PLASMA[o + 1], PLASMA[o + 2]]
+}
+
+// Oklab (Bjorn Ottosson): the perceptual space the rain/snow blend interpolates in.
+function srgbToOklab(rgb: RGB): [number, number, number] {
+  const enc = (v: number) => { v /= 255; return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4) }
+  const r = enc(rgb[0]), g = enc(rgb[1]), b = enc(rgb[2])
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+  return [
+    0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+  ]
+}
+
+function oklabToSrgb(lab: [number, number, number]): RGB {
+  const l_ = lab[0] + 0.3963377774 * lab[1] + 0.2158037573 * lab[2]
+  const m_ = lab[0] - 0.1055613458 * lab[1] - 0.0638541728 * lab[2]
+  const s_ = lab[0] - 0.0894841775 * lab[1] - 1.2914855480 * lab[2]
+  const l = l_ * l_ * l_, m = m_ * m_ * m_, s = s_ * s_ * s_
+  const enc = (v: number) => {
+    v = v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(Math.max(v, 0), 1 / 2.4) - 0.055
+    return Math.round(Math.min(Math.max(v, 0), 1) * 255)
+  }
+  return [
+    enc(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+    enc(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+    enc(-0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s),
+  ]
+}
+
+// Rain/snow hue at a pixel: the plasma ramp on the rain probability axis, a
+// perceptual gray ramp on the snow probability axis, blended per snow share
+// in Oklab. rainP and snowP are disjoint member fractions that sum to the
+// painted density.
+function rainSnowHue(rainP: number, snowP: number): RGB {
+  const rain = srgbToOklab(plasmaHue(rainP))
+  const snow: [number, number, number] = [snowP, 0, 0]
+  const w = (rainP + snowP) > 0 ? snowP / (rainP + snowP) : 0
+  return oklabToSrgb([
+    rain[0] + (snow[0] - rain[0]) * w,
+    rain[1] + (snow[1] - rain[1]) * w,
+    rain[2] + (snow[2] - rain[2]) * w,
+  ])
+}
+
 export function DensityScale() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   useEffect(() => {
@@ -1209,7 +1262,16 @@ function renderMemberStrip(
   ctx.putImageData(img, Math.round(dataLeft * dpr), 0)
 }
 
-function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData) {
+// A running total is a reading at its own instant and interpolates. A rate is
+// the mean over the interval ending at its instant, so the value covering
+// (times[si], times[si+1]] is the one filed at si+1, held flat.
+function readValue(trace: Trace, values: (number | null)[], si: number, time: number, stamping: Stamping): number | null {
+  return stamping === 'interval-end'
+    ? values[Math.min(si + 1, values.length - 1)]
+    : sampleAt(trace.times, values, si, time)
+}
+
+function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData, snowWe: ParamData | null) {
   const t0 = performance.now()
   if (!data.traces.length) return
 
@@ -1245,12 +1307,16 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
 
   const nX = dataW
   const nY = gridH
-  const buf = new Float32Array(nX * nY)    // ensemble
-  const fcBuf = new Float32Array(nX * nY)  // FC/CF
+
+  // Each member's bar splits at its snow water equivalent: the [0, sfwe]
+  // part counts toward the snow counter, [sfwe, tp] toward rain, so every
+  // member lands in at most one counter per pixel.
+  const snowBuf = new Float32Array(nX * nY)
+  const rainBuf = new Float32Array(nX * nY)
 
   // Per-column count of the ensemble members that reported at that column, so
   // each column's fill is normalized by its own members rather than the global
-  // count — keeps the precip fill density consistent as the time-lagged cycles
+  // count -- keeps the precip fill density consistent as the time-lagged cycles
   // drop out at staggered horizons toward the tail.
   //
   // Counted from readings that exist, tallied as the members are walked. Not
@@ -1258,10 +1324,13 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
   // that haven't arrived; and not from what actually painted either, since a
   // member reporting no rain still has to count toward the total.
   const colPf = new Float32Array(nX)
+  const snowMap = new Map<string, Trace>()
+  for (const t of snowWe?.traces ?? []) snowMap.set(`${t.run_id}:${t.member_type}:${t.member}`, t)
 
   for (const trace of allTraces) {
     const isFC = trace.member_type === 'fc' || trace.member_type === 'cf'
-    const target = isFC ? fcBuf : buf
+    const snowTrace = snowMap.get(`${trace.run_id}:${trace.member_type}:${trace.member}`)
+    const svals = snowTrace?.values
 
     const vals = trace.values
     let si = 0
@@ -1272,38 +1341,36 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
       while (si < trace.times.length - 1 && trace.times[si + 1] < dataTime) si++
       if (dataTime < trace.times[0] || dataTime > trace.times[trace.times.length - 1]) continue
 
-      // A running total is a reading at its own instant and interpolates. A rate
-      // is the mean over the interval ending at its instant, so the value
-      // covering (times[si], times[si+1]] is the one filed at si+1, held flat.
-      const val = data.stamping === 'interval-end'
-        ? vals[Math.min(si + 1, vals.length - 1)]
-        : sampleAt(trace.times, vals, si, dataTime)
+      // The snow twin shares the run's grid and stamping, so both read the
+      // same way through readValue.
+      const val = readValue(trace, vals, si, dataTime, data.stamping)
+      const snowVal = svals ? readValue(trace, svals, si, dataTime, data.stamping) : null
 
-      // A missing reading is not the same as no rain: it counts toward nothing,
-      // where a reported zero counts toward the column's total but draws no bar.
-      if (val === null) continue
+      // A missing reading on either twin is not the same as no rain: it counts
+      // toward nothing, where a reported zero counts toward the column's
+      // total but draws no bar.
+      if (val === null || snowVal === null) continue
       if (!isFC) colPf[xi] += 1
       if (val <= 0) continue
 
-      // Fill from 0 up to val
+      // Fill from 0 up to val, split at the snow reading
       const yTop = Math.max(Math.floor((yMax - val) / (yMax - yMin) * nY), 0)
       const yBot = Math.min(Math.ceil((yMax - 0) / (yMax - yMin) * nY), nY - 1)
-      for (let yi = yTop; yi <= yBot; yi++) {
-        target[yi * nX + xi] += 1
-      }
+      const ySplit = Math.min(Math.max(Math.floor((yMax - snowVal) / (yMax - yMin) * nY), yTop), yBot + 1)
+      for (let yi = ySplit; yi <= yBot; yi++) snowBuf[yi * nX + xi] += 1
+      for (let yi = yTop; yi < ySplit; yi++) rainBuf[yi * nX + xi] += 1
     }
     si = 0
   }
 
   // Scale each column to the members that reported there. fc/cf count as one
-  // member-equivalent against the ensemble, so both buffers take the same
+  // member-equivalent against the ensemble, so both counters take the same
   // divisor; the guard covers a column with no ensemble member at all.
   for (let xi = 0; xi < nX; xi++) {
     const n = Math.max(colPf[xi], 1)
     for (let yi = 0; yi < nY; yi++) {
-      const i = yi * nX + xi
-      buf[i] /= n
-      fcBuf[i] /= n
+      snowBuf[yi * nX + xi] /= n
+      rainBuf[yi * nX + xi] /= n
     }
   }
 
@@ -1316,9 +1383,12 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
   const pixels = img.data
 
   for (let i = 0; i < nX * nY; i++) {
-    const d = buf[i] + fcBuf[i]
+    const rainD = rainBuf[i], snowD = snowBuf[i]
+    const d = rainD + snowD
     if (d === 0) continue
-    plasmaPixel(pixels, i * 4, d)
+    const col = rainSnowHue(rainD, snowD)
+    pixels[i * 4] = col[0]; pixels[i * 4 + 1] = col[1]; pixels[i * 4 + 2] = col[2]
+    pixels[i * 4 + 3] = Math.min(Math.round(Math.pow(d, 0.5) * 255), 255)
   }
 
   ctx.putImageData(img, dataLeft, gridY)
@@ -1701,8 +1771,19 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
 
           const stats = ensembleStats(data.traces, axisTime)
           const unit = chartData.unit || ''
+          if (config.centerpiece.kind === 'precip') {
+            const lines = [time]
+            if (stats) lines.push(`Precipitation ${fmt(stats, unit)}`)
+            const snowData = allData[config.centerpiece.snowDepthParam]
+            const snowStats = snowData ? ensembleStats(snowData.traces, axisTime) : null
+            if (snowStats) {
+              const cm = (v: number) => v * 100
+              const snowUnit = unit.includes('/h') ? 'cm/h' : 'cm'
+              lines.push(`Snow ${fmt({ p10: cm(snowStats.p10), p50: cm(snowStats.p50), p90: cm(snowStats.p90) }, snowUnit)}`)
+            }
+            return lines.join('<br/>')
+          }
           if (stats) return `${time}<br/>${fmt(stats, unit)}`
-
           // Fallback: no ensemble — show first value
           const vals = ps.map(p => p.value?.[1]).filter(v => v != null)
           if (!vals.length) return time
@@ -1725,8 +1806,8 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
       renderDailyExtremes(densityRef.current, chartRef.current, chartData, pinTz)
     } else if (config.centerpiece.kind === 'filled-plume' && densityRef.current) {
       renderFilledPlume(densityRef.current, chartRef.current, allData, config.centerpiece.top, config.centerpiece.bot)
-    } else if (isPrecip && densityRef.current) {
-      renderPrecip(densityRef.current, chartRef.current, chartData)
+    } else if (config.centerpiece.kind === 'precip' && densityRef.current) {
+      renderPrecip(densityRef.current, chartRef.current, chartData, allData[config.centerpiece.snowWeParam] ?? null)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }

@@ -23,10 +23,12 @@ export type Stamping = 'instant' | 'interval-end'
 // Params served as a mean over the preceding interval rather than a sample.
 // Note ``tp`` is not one of them: it is a running total, so its value at a
 // valid time is a genuine reading at that instant.
-const INTERVAL_END_PARAMS: ReadonlySet<string> = new Set(['avg_tprate'])
+function isIntervalEnd(param: string): boolean {
+  return param.startsWith('avg_') && param.endsWith('rate')
+}
 
 export function stampingFor(param: string): Stamping {
-  return INTERVAL_END_PARAMS.has(param) ? 'interval-end' : 'instant'
+  return isIntervalEnd(param) ? 'interval-end' : 'instant'
 }
 
 export interface ParamData {
@@ -45,7 +47,7 @@ export interface ParamData {
 export type Centerpiece =
   | { kind: 'filled-plume'; top: string; bot: string }   // t/Td meteogram-style
   | { kind: 'plume'; param: string }                      // single-param ensemble plume
-  | { kind: 'precip'; param: string; rateParam: string }  // param = accumulated (mm), rateParam = rate (mm/h)
+  | { kind: 'precip'; param: string; rateParam: string; snowWeParam: string; snowWeRateParam: string; snowDepthParam: string; snowDepthRateParam: string }  // accum (mm) / rate (mm/h) twins: total, snow water equivalent, snow depth
 
 export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind' | 'wind-pl' | 'moisture'
 
@@ -146,7 +148,7 @@ export const PARAMS: ParamConfig[] = [
     centerpiece: { kind: 'plume', param: '10si' },
     strips: [{ kind: 'wind-rose', u: '10u', v: '10v' }],
   },
-  { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp', rateParam: 'avg_tprate' }, strips: [] },
+  { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp', rateParam: 'avg_tprate', snowWeParam: 'sfwe', snowWeRateParam: 'avg_sfwerate', snowDepthParam: 'sf', snowDepthRateParam: 'avg_sfrate' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
   { key: 'synoptic', label: '850 hPa', centerpiece: { kind: 'plume', param: 't@850hPa' }, strips: [] },
 ]
@@ -173,8 +175,13 @@ export function paramsToFetch(config: ParamConfig): string[] {
       params.add(config.centerpiece.bot)
       break
     case 'plume':
+      params.add(config.centerpiece.param)
+      break
     case 'precip':
       params.add(config.centerpiece.param)
+      params.add(config.centerpiece.snowWeParam)
+      params.add(config.centerpiece.snowDepthParam)
+      break
       break
   }
   for (const strip of config.strips) {
