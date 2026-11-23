@@ -50,29 +50,32 @@ TRANSPORT_RETRY_CODES = frozenset([429, 500, 502, 503, 504])
 # target is always meteorological display units (°C, mm, %, m/s).
 # The OM scale_factor is determined by the target unit.
 
-# Source unit → (display unit label, add, mul) to convert to meteorological
+# (Source unit, target display unit) → (add, mul) to convert to meteorological
 # units. Both eccodes-style (``m s**-1``) and CF/NetCDF-style (``m s-1``,
 # ``1``, ``degrees``) unit strings appear: GRIB messages report the former,
 # Met Office NetCDF the latter, so the same physical unit has two spellings.
-_UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
-    "K":          ("°C",      -273.15, 1.0),
-    "m":          ("mm",      0.0,     1000.0),
-    "(0 - 1)":    ("%",       0.0,     100.0),
-    "1":          ("%",       0.0,     100.0),
-    "m s**-1":    ("m/s",     0.0,     1.0),
-    "m s-1":      ("m/s",     0.0,     1.0),
-    "kg m**-2":   ("mm",      0.0,     1.0),
-    "m of water equivalent": ("mm", 0.0, 1000.0),
-    "kg m-2":       ("mm",      0.0,     1.0),
+# Keying by the target as well lets one source unit map per parameter: raw
+# ``m`` is water-equivalent for tp and geometric height for z.
+_UNIT_CONVERSIONS: dict[tuple[str, str], tuple[float, float]] = {
+    ("K", "°C"):                    (-273.15, 1.0),
+    ("m", "mm"):                    (0.0,     1000.0),
+    ("m", "m"):                     (0.0,     1.0),
+    ("(0 - 1)", "%"):               (0.0,     100.0),
+    ("1", "%"):                     (0.0,     100.0),
+    ("m s**-1", "m/s"):             (0.0,     1.0),
+    ("m s-1", "m/s"):               (0.0,     1.0),
+    ("kg m**-2", "mm"):             (0.0,     1.0),
+    ("m of water equivalent", "mm"): (0.0,    1000.0),
+    ("kg m-2", "mm"):               (0.0,     1.0),
     # eccodes units string for ptype (WMO code table 4.201).
-    "(Code table 4.201)":    ("",    0.0, 1.0),
-    "kg kg**-1":  ("g/kg",    0.0,     1000.0),
-    "%":          ("%",       0.0,     1.0),
-    "Pa":         ("hPa",     0.0,     0.01),
-    "m**2 s**-2": ("J/kg",    0.0,     1.0),
-    "degrees":    ("degrees", 0.0,     1.0),
-    "W m-2":      ("W/m²",    0.0,     1.0),
-    "J m**-2":    ("J/m²",    0.0,     1.0),
+    ("(Code table 4.201)", ""):     (0.0,     1.0),
+    ("kg kg**-1", "g/kg"):          (0.0,     1000.0),
+    ("%", "%"):                     (0.0,     1.0),
+    ("Pa", "hPa"):                  (0.0,     0.01),
+    ("m**2 s**-2", "J/kg"):         (0.0,     1.0),
+    ("degrees", "degrees"):         (0.0,     1.0),
+    ("W m-2", "W/m²"):              (0.0,     1.0),
+    ("J m**-2", "J/m²"):            (0.0,     1.0),
 }
 
 # Display unit → OM scale_factor (quantization precision in display units).
@@ -97,12 +100,12 @@ _OM_SCALE_FACTOR: dict[str, float] = {
 
 
 def _netcdf_unit_conversion(param: Param, units: str, nc_path: Path) -> tuple[str, float, float]:
-    if param.wmo_short == "z" and units == "m":
-        return "m", 0.0, 1.0
+    display_unit = param.display_unit
     try:
-        return _UNIT_CONVERSIONS[units]
+        add, mul = _UNIT_CONVERSIONS[units, display_unit]
     except KeyError:
         raise ValueError(f"Unknown NetCDF unit {units!r} in {nc_path}") from None
+    return display_unit, add, mul
 
 
 @dataclass(frozen=True)
@@ -274,15 +277,17 @@ def read_grib_fields(
                     continue
 
                 units = _grib_unit(msgid, raw_units)
-                if units not in _UNIT_CONVERSIONS:
+                display_unit = Param.from_code(param).display_unit
+                try:
+                    add, mul = _UNIT_CONVERSIONS[units, display_unit]
+                except KeyError:
                     raise ValueError(
                         f"Unknown GRIB unit '{units}' for param {param} in {grib_path}"
-                    )
+                    ) from None
 
                 if grid_id is None:
                     grid_id = _identify_grid(msgid)
 
-                display_unit, add, mul = _UNIT_CONVERSIONS[units]
                 vals = eccodes.codes_get_values(msgid).astype(np.float32)
                 vals[vals == 9999.0] = np.nan
                 vals = (vals + add) * mul
