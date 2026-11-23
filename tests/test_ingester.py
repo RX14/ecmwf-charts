@@ -168,6 +168,27 @@ class TestConvertToOm:
         reader.close()
         assert -50 < val < 60  # °C range, not 200-300 K range
 
+    def test_om_scale_factor_sets_the_quantum(self, tmp_path):
+        """scale_factor is per-file metadata: each file round-trips values on
+        its own quantum, regardless of what other files use."""
+        from ecmwf_charts.ingester import TargetFile, _write_om
+        from omfiles import OmFileReader
+        import numpy as np
+        arr = np.full((721, 1440), np.nan, dtype=np.float32)
+        arr[150, 774] = 6.1337
+        for step, scale in ((6, 10.0), (9, 100.0)):
+            tf = TargetFile(
+                param="tp", step=step, target_mt="fc",
+                grid_id="ecmwf_0.25_180", display_unit="mm",
+                scale_factor=scale, members={0: arr},
+            )
+            om_path = _write_om(tf, tmp_path)
+            reader = OmFileReader(str(om_path))
+            data = reader.get_child_by_name("data")
+            val = float(np.array(data[150:151, 774:775, 0:1]).flatten()[0])
+            reader.close()
+            assert val == pytest.approx(round(6.1337 * scale) / scale, abs=1e-4)
+
     def test_accumulated_radiation_converts_to_joule_om(self, tmp_path):
         """Full ingest->OM for the accumulated path: the large since-init J/m²
         values must survive the OM encoding at scale 1e-4, and the OM must carry

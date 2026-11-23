@@ -78,7 +78,7 @@ _UNIT_CONVERSIONS: dict[str, tuple[str, float, float]] = {
 # Display unit → OM scale_factor (quantization precision in display units).
 _OM_SCALE_FACTOR: dict[str, float] = {
     "°C":    20.0,    # 0.05°C
-    "mm":    10.0,    # 0.1 mm
+    "mm":    100.0,   # 0.01 mm
     "%":     1.0,     # 1%
     "m/s":   10.0,    # 0.1 m/s
     "hPa":   10.0,    # 0.1 hPa
