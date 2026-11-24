@@ -27,10 +27,10 @@ function resolveConfig(cfg: ParamConfig, variant: Record<string, string>, precip
   // resolves to its own fetch + cache entry.
   if (cfg.centerpiece.kind === 'precip') {
     const c = cfg.centerpiece
-    const rate = precipMode === 'rate'
+    const rate = precipMode === 'rate' && c.rateParam !== undefined
     return { ...cfg, centerpiece: {
       ...c,
-      param: rate ? c.rateParam : c.param,
+      param: rate ? c.rateParam! : c.param,
       snowWeParam: rate ? c.snowWeRateParam : c.snowWeParam,
       snowDepthParam: rate ? c.snowDepthRateParam : c.snowDepthParam,
     } }
@@ -685,7 +685,7 @@ function App() {
           >
             {WIND_UNITS.map(u => <option key={u.key} value={u.key}>{u.label}</option>)}
           </select>
-        ) : paramConfig.centerpiece.kind === 'precip' ? (
+        ) : paramConfig.centerpiece.kind === 'precip' && paramConfig.centerpiece.rateParam ? (
           <select
             className="label-select"
             value={state.precipMode}

@@ -47,8 +47,7 @@ export interface ParamData {
 export type Centerpiece =
   | { kind: 'filled-plume'; top: string; bot: string }   // t/Td meteogram-style
   | { kind: 'plume'; param: string }                      // single-param ensemble plume
-  | { kind: 'precip'; param: string; rateParam: string; snowWeParam: string; snowWeRateParam: string; snowDepthParam: string; snowDepthRateParam: string }  // accum (mm) / rate (mm/h) twins: total, snow water equivalent, snow depth
-
+  | { kind: 'precip'; param: string; rateParam?: string; snowWeParam?: string; snowWeRateParam?: string; snowDepthParam?: string; snowDepthRateParam?: string; densityParam?: string }  // terrain; twins optional where a tab is one series
 export type ScalarRamp = 'temp' | 'precip' | 'cloud' | 'wind' | 'wind-pl' | 'moisture'
 
 export type Strip =
@@ -149,6 +148,7 @@ export const PARAMS: ParamConfig[] = [
     strips: [{ kind: 'wind-rose', u: '10u', v: '10v' }],
   },
   { key: 'tp',  label: 'Total Precipitation', centerpiece: { kind: 'precip', param: 'tp', rateParam: 'avg_tprate', snowWeParam: 'sfwe', snowWeRateParam: 'avg_sfwerate', snowDepthParam: 'sf', snowDepthRateParam: 'avg_sfrate' }, strips: [] },
+  { key: 'sd',  label: 'Snow Depth', centerpiece: { kind: 'precip', param: 'sd', densityParam: 'sden' }, strips: [] },
   { key: 'tcc', label: 'Total Cloud Cover',   centerpiece: { kind: 'plume', param: 'tcc' }, strips: [] },
   { key: 'synoptic', label: '850 hPa', centerpiece: { kind: 'plume', param: 't@850hPa' }, strips: [] },
 ]
@@ -179,9 +179,9 @@ export function paramsToFetch(config: ParamConfig): string[] {
       break
     case 'precip':
       params.add(config.centerpiece.param)
-      params.add(config.centerpiece.snowWeParam)
-      params.add(config.centerpiece.snowDepthParam)
-      break
+      if (config.centerpiece.snowWeParam) params.add(config.centerpiece.snowWeParam)
+      if (config.centerpiece.snowDepthParam) params.add(config.centerpiece.snowDepthParam)
+      if (config.centerpiece.densityParam) params.add(config.centerpiece.densityParam)
       break
   }
   for (const strip of config.strips) {

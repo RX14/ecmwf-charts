@@ -1271,7 +1271,7 @@ function readValue(trace: Trace, values: (number | null)[], si: number, time: nu
     : sampleAt(trace.times, values, si, time)
 }
 
-function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData, snowWe: ParamData | null) {
+function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData, snowWe?: ParamData | null) {
   const t0 = performance.now()
   if (!data.traces.length) return
 
@@ -1310,7 +1310,8 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
 
   // Each member's bar splits at its snow water equivalent: the [0, sfwe]
   // part counts toward the snow counter, [sfwe, tp] toward rain, so every
-  // member lands in at most one counter per pixel.
+  // member lands in at most one counter per pixel. With no snow twin at all
+  // the whole fill lands in one counter: the same terrain, one series.
   const snowBuf = new Float32Array(nX * nY)
   const rainBuf = new Float32Array(nX * nY)
 
@@ -1344,7 +1345,7 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
       // The snow twin shares the run's grid and stamping, so both read the
       // same way through readValue.
       const val = readValue(trace, vals, si, dataTime, data.stamping)
-      const snowVal = svals ? readValue(trace, svals, si, dataTime, data.stamping) : null
+      const snowVal = snowWe === undefined ? 0 : (svals ? readValue(trace, svals, si, dataTime, data.stamping) : null)
 
       // A missing reading on either twin is not the same as no rain: it counts
       // toward nothing, where a reported zero counts toward the column's
@@ -1394,6 +1395,11 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
   ctx.putImageData(img, dataLeft, gridY)
   console.log(`Precip: ${(performance.now() - t0).toFixed(0)}ms (${nX}x${nY} pixels)`)
 }
+
+const TOOLTIP_LABELS: Record<string, string> = {
+  tp: 'Precipitation', sf: 'Snow', sd: 'Snow Depth', sden: 'Snow Density',
+}
+
 
 function applyWindUnit(data: ParamData, windUnit: WindUnit): ParamData {
   // Wind-speed params (``10si``, ``ws@<L>hPa``) arrive from the backend
@@ -1730,7 +1736,7 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
         ...stripHeights.map((_h, i) => ({ type: 'value' as const, gridIndex: i + 1, show: false })),
       ] : {
         type: 'value' as const,
-        name: isPrecip ? (precipMode === 'rate' ? 'mm/h' : 'mm') : chartData.unit,
+        name: config.centerpiece.kind === 'precip' && config.centerpiece.rateParam ? (precipMode === 'rate' ? 'mm/h' : 'mm') : chartData.unit,
         nameLocation: 'middle' as const,
         nameGap: 40,
         splitLine: { lineStyle: { color: (isPlume || isPrecip) ? 'rgba(0,0,0,0.06)' : '#eee' } },
@@ -1773,13 +1779,16 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
           const unit = chartData.unit || ''
           if (config.centerpiece.kind === 'precip') {
             const lines = [time]
-            if (stats) lines.push(`Precipitation ${fmt(stats, unit)}`)
-            const snowData = allData[config.centerpiece.snowDepthParam]
-            const snowStats = snowData ? ensembleStats(snowData.traces, axisTime) : null
-            if (snowStats) {
-              const snowUnit = unit.includes('/h') ? 'cm/h' : 'cm'
-              lines.push(`Snow ${fmt(snowStats, snowUnit)}`)
+            const label = (p: string) => TOOLTIP_LABELS[p] ?? p
+            const statLine = (l: string, d: ParamData | null) => {
+              if (!d) return
+              const s = ensembleStats(d.traces, axisTime)
+              if (s) lines.push(`${l} ${fmt(s, d.unit)}`)
             }
+            statLine(label(config.centerpiece.param), data)
+            const { snowDepthParam, densityParam } = config.centerpiece
+            if (snowDepthParam) statLine(label(snowDepthParam), allData[snowDepthParam] ?? null)
+            if (densityParam) statLine(label(densityParam), allData[densityParam] ?? null)
             return lines.join('<br/>')
           }
           if (stats) return `${time}<br/>${fmt(stats, unit)}`
@@ -1806,7 +1815,8 @@ export function Chart({ data, allData, config, shading, windUnit, precipMode, co
     } else if (config.centerpiece.kind === 'filled-plume' && densityRef.current) {
       renderFilledPlume(densityRef.current, chartRef.current, allData, config.centerpiece.top, config.centerpiece.bot)
     } else if (config.centerpiece.kind === 'precip' && densityRef.current) {
-      renderPrecip(densityRef.current, chartRef.current, chartData, allData[config.centerpiece.snowWeParam] ?? null)
+      renderPrecip(densityRef.current, chartRef.current, chartData,
+        config.centerpiece.snowWeParam ? allData[config.centerpiece.snowWeParam] ?? null : undefined)
     } else if (densityRef.current) {
       const dCtx = densityRef.current.getContext('2d')
       if (dCtx) { densityRef.current.width = 0; densityRef.current.height = 0 }
