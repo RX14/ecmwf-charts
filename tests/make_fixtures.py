@@ -539,6 +539,23 @@ def main():
         )
     print(f"wrote {dwd_precip_path} ({dwd_precip_path.stat().st_size} bytes)")
 
+    # Snowpack family under the identities real messages carry: W_SNOW
+    # publishes as the SDWE triplet (0, 1, 60), RHO_SNOW as rsn, and DWD's
+    # geometric snow depth H_SNOW as the SNOD triplet (0, 1, 11).
+    dwd_snow_path = FIXTURE_DIR / "dwd_snowpack_006.grib2"
+    with open(dwd_snow_path, "wb") as f:
+        write_wmo_triplet_message(f, 0, 1, 60, base=12.5, step=6)
+        write_message(f, "rsn", 150.0, 6)
+        write_wmo_triplet_message(f, 0, 1, 11, base=0.083, step=6)
+    print(f"wrote {dwd_snow_path} ({dwd_snow_path.stat().st_size} bytes)")
+
+    # ECMWF's sd under its local identity (m of water equivalent) + rsn.
+    ifs_snow_path = FIXTURE_DIR / "ifs_snowpack_006.grib2"
+    with open(ifs_snow_path, "wb") as f:
+        write_message(f, "sd", 0.0125, 6)
+        write_message(f, "rsn", 150.0, 6)
+    print(f"wrote {ifs_snow_path} ({ifs_snow_path.stat().st_size} bytes)")
+
     # eccodes indexes for steps 0 and 6 only — step 12 left without
     # so tests exercise both the index path and the scan path
     for step in [0, 6]:

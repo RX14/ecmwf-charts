@@ -356,7 +356,7 @@ _ECMWF_PARAMS = ["2t", "2d", "10u", "10v", "tp", "sfwe", "cp", "tcc", "t@850hPa"
 # from both IFS products. skt is not needed: IFS carries net longwave (str)
 # natively, so no skin-temperature reconstruction.
 # ptype is IFS-only: AIFS doesn't diagnose it.
-_IFS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "ssr_acc", "strd_acc", "str_acc", "ptype"]
+_IFS_PARAMS = _ECMWF_PARAMS + ["ssrd_acc", "ssr_acc", "strd_acc", "str_acc", "ptype", "sdwe", "sden"]
 
 # AIFS publishes accumulated down-shortwave and down-longwave and instantaneous
 # skin temperature, but no net shortwave (ssr) or net longwave (str). So it

@@ -332,6 +332,24 @@ def _snow_depth_rate(values: dict[str, list[float | None]]) -> list[float | None
     return out
 
 
+def _snowpack_depth(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Point op: snowpack water equivalent (mm = kg m-2) and density (kg m-3)
+    to snowpack depth (cm). Dividing kg m-2 by density lands in m, so the
+    factor 100 is m -> cm. Zero water equivalent is zero depth whatever the
+    density says (models publish rho = 0 over bare ground)."""
+    out: list[float | None] = []
+    for sdwe, sden in zip(values["sdwe"], values["sden"]):
+        if sdwe is None:
+            out.append(None)
+        elif sdwe == 0.0:
+            out.append(0.0)
+        elif sden is None or sden <= 0.0:
+            out.append(None)
+        else:
+            out.append(100.0 * sdwe / sden)
+    return out
+
+
 def _ptype_variant(*, graupel: bool, hail: bool) -> Recipe:
     """Precipitation type (WMO code table 4.201) from the step-mean rate
     shares and 2m temperature: 1 rain, 5 snow, 6 wet snow, 7 rain/snow
@@ -744,6 +762,9 @@ RECIPES: dict[str, list[Recipe]] = {
     ],
     "sf": [
         Recipe(deps=["avg_sfrate"], compute=_accumulate("sf", "avg_sfrate")),
+    ],
+    "sd": [
+        pointwise("sd", ["sdwe", "sden"], _snowpack_depth),
     ],
     "ptype": [
         _ptype_variant(graupel=True, hail=True),

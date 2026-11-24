@@ -1199,6 +1199,17 @@ class TestPrecipFamilyDerivations:
         assert out[vts[1]] == [pytest.approx(100.0 / rho_cold)]
         assert out[vts[2]] == [pytest.approx(100.0 * (1.0 / rho_cold + 1.0 / rho_warm))]
         assert out[vts[2]][0] > out[vts[1]][0]
+
+    def test_snowpack_depth_edges(self):
+        from ecmwf_charts.derivation import RECIPES
+        sl = self._slice({"sd": None, "sdwe": [10.0, 0.0, 10.0, 10.0],
+                          "sden": [150.0, 0.0, None, -1.0]})
+        out = RECIPES["sd"][0].compute(sl, _CTX)
+        assert out["v"][0] == pytest.approx(100.0 * 10.0 / 150.0)
+        # Zero water equivalent is zero depth whatever the density says.
+        assert out["v"][1] == 0.0
+        assert out["v"][2] is None
+        assert out["v"][3] is None
     def test_margin_sums(self):
         from ecmwf_charts.derivation import RECIPES
         sfwe = RECIPES["sfwe"][0].compute(self._slice(
@@ -1261,6 +1272,12 @@ class TestPrecipFamilyDerivations:
         sl2 = {"str": {"2026-05-01T03:00:00": None},
                "str_acc": {"2026-05-01T00:00:00": [-1000.0], "2026-05-01T03:00:00": [-900.0]}}
         assert dec(sl2, _CTX)["2026-05-01T03:00:00"] == [0.0]
+
+    def test_snowpack_servable_where_the_pair_or_native_depth_exists(self):
+        assert "sd" in servable_params("icon-d2", "fc")
+        assert "sd" in servable_params("icon-d2-ruc", "fc")
+        assert "sd" in servable_params("ifs", "fc")
+        assert "sd" not in servable_params("aifs", "fc")
 
 
 class TestAvgTprateCumulative:

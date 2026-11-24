@@ -1570,3 +1570,48 @@ class TestIngester:
             "2026-04-10T12:00:00",
             "2026-04-10T18:00:00",
         ]
+
+
+class TestSnowpackIngest:
+    def test_dwd_snowpack_identity_units_and_conversions(self):
+        import eccodes
+        from ecmwf_charts.ingester import read_grib_fields
+
+        raws = {}
+        with open(FIXTURES / "dwd_snowpack_006.grib2", "rb") as f:
+            while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
+                try:
+                    raws[eccodes.codes_get(msgid, "shortName")] = float(
+                        eccodes.codes_get_values(msgid)[0])
+                finally:
+                    eccodes.codes_release(msgid)
+
+        fields = {f.param: f for f in read_grib_fields(
+            FIXTURES / "dwd_snowpack_006.grib2", "fc", {"sdwe", "sden", "sd"})}
+        assert set(fields) == {"sdwe", "sden", "sd"}
+        # W_SNOW (shortName sd) arrives as water equivalent in kg m-2 -> mm,
+        # RHO_SNOW (rsn) as density, H_SNOW (sde) as geometric metres -> cm.
+        assert fields["sdwe"].display_unit == "mm"
+        assert fields["sden"].display_unit == "kg/m³"
+        assert fields["sd"].display_unit == "cm"
+        assert fields["sdwe"].vals[0] == pytest.approx(raws["sd"], rel=1e-6)
+        assert fields["sden"].vals[0] == pytest.approx(raws["rsn"], rel=1e-6)
+        assert fields["sd"].vals[0] == pytest.approx(raws["sde"] * 100.0, rel=1e-5)
+
+    def test_ecmwf_sd_arrives_as_water_equivalent(self):
+        import eccodes
+        from ecmwf_charts.ingester import read_grib_fields
+
+        with open(FIXTURES / "ifs_snowpack_006.grib2", "rb") as f:
+            msgid = eccodes.codes_grib_new_from_file(f)
+            try:
+                assert eccodes.codes_get(msgid, "shortName") == "sd"
+                raw = float(eccodes.codes_get_values(msgid)[0])
+            finally:
+                eccodes.codes_release(msgid)
+
+        fields = {f.param: f for f in read_grib_fields(
+            FIXTURES / "ifs_snowpack_006.grib2", "fc", {"sdwe", "sden"})}
+        # ECMWF's sd is m of water equivalent -> mm.
+        assert fields["sdwe"].display_unit == "mm"
+        assert fields["sdwe"].vals[0] == pytest.approx(raw * 1000.0, rel=1e-5)

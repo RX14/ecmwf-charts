@@ -73,6 +73,10 @@ _FLAT_PARAMS = {
     "gp":        ("surface",            0, "mm"),   # accumulated graupel
     "hailwe":    ("surface",            0, "mm"),   # accumulated hail water equivalent
     "sf":        ("surface",            0, "cm"),   # accumulated snowfall depth
+    # Snowpack state on the ground (WMO SNOD/SDWE/SDEN).
+    "sd":        ("surface",            0, "cm"),   # snowpack depth
+    "sdwe":      ("surface",            0, "mm"),   # snowpack water equivalent
+    "sden":      ("surface",            0, "kg/m³"), # snowpack density
     # ptype codes (WMO code table 4.201): 0 none, 1 rain, 3 freezing rain,
     # 5 snow, 6 wet snow, 7 rain/snow mixture, 8 ice pellets, 12 freezing
     # drizzle.
@@ -183,6 +187,9 @@ _SHORTNAME_ALIASES = {
     "crr":      "crrate",
     "tgrp":     "gp",
     "HAIL_GSP": "hailwe",
+    "sde":     "sd",
+    "sd":      "sdwe",
+    "rsn":     "sden",
 }
 
 # Codes whose time-accumulated form (GRIB stepType=accum) takes a distinct
@@ -201,6 +208,8 @@ _GRIB_ACCUMULATED_CODES = {
 _CODE_TO_GRIB_SHORT = {
     **{acc: short for short, acc in _GRIB_ACCUMULATED_CODES.items() if acc.endswith("_acc")},
     "sfwe": "sf",
+    "sdwe": "sd",
+    "sden": "rsn",
 }
 
 # WMO GRIB2 (discipline, parameterCategory, parameterNumber) triplets to

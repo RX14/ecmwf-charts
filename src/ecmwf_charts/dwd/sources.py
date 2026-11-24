@@ -76,6 +76,9 @@ _WMO_TO_DWD_PARAM = {
     "csfwe": "snow_con",
     "gp": "grau_gsp",
     "hailwe": "hail_gsp",
+    "sdwe": "w_snow",
+    "sden": "rho_snow",
+    "sd": "h_snow",
 }
 _DWD_TO_WMO_PARAM = {v: k for k, v in _WMO_TO_DWD_PARAM.items()}
 
