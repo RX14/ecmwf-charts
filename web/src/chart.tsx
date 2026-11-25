@@ -1397,7 +1397,9 @@ function renderPrecip(canvas: HTMLCanvasElement, chart: ECharts, data: ParamData
 }
 
 const TOOLTIP_LABELS: Record<string, string> = {
-  tp: 'Precipitation', sf: 'Snow', sd: 'Snow Depth', sden: 'Snow Density',
+  tp: 'Precipitation', avg_tprate: 'Precipitation',
+  sf: 'Snow', avg_sfrate: 'Snow',
+  sd: 'Snow Depth', sden: 'Snow Density',
 }
 
 
