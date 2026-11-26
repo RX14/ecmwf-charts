@@ -1,11 +1,15 @@
-"""CMC Datamart Sources -- CMCSource for the GDPS deterministic feed.
+"""CMC Datamart Sources: a base class plus one class per filename
+scheme.
 
 CMC publishes GRIB2 files at ``https://dd.weather.gc.ca/{YYYYMMDD}/WXO-DD/...``
-with per-(param, level, step) files. Internally the GRIBs use the WMO
-parameter encoding, but the URL paths use CMC's local short-name
-convention (``TMP_ISBL_850`` rather than ``t``); this module translates
-between the two and validates that the path matches a configured
-member type / pressure-level set before claiming it.
+with per-(param, level, step) files. Two schemes are live: the GDPS
+deterministic feed uses the MSC standardized nomenclature
+(``{ts}_MSC_GDPS_{var}_{level}_{grid}_PT{step}H.grib2``), the GEPS
+ensemble feed the CMC local one (``CMC_geps-raw_{token}_{grid}_{ts}_P{step}_allmbrs.grib2``).
+Internally the GRIBs use the WMO parameter encoding, but the URL paths
+use CMC's naming; each class translates its scheme's file tokens to
+canonical Param codes and validates that the path matches a configured
+member type / param set before claiming it.
 """
 
 import logging
@@ -60,6 +64,26 @@ _CMC_PL_PREFIX = {
     "TMP_ISBL":  "t",
 }
 
+# MSC standardized nomenclature tokens to canonical Param code, keyed on
+# the whole filename token (variable and level together). Authority: the
+# MSC legacy-vs-standard correspondence table.
+_GDPS_FIXED_PARAM = {
+    "AirTemp_AGL-2m":      "2t",
+    "DewPoint_AGL-2m":     "2d",
+    "WindU_AGL-10m":       "10u",
+    "WindV_AGL-10m":       "10v",
+    "TotalCloudCover_Sfc": "tcc",
+    "Precip-Accum_Sfc":    "tp",
+}
+
+# GDPS pressure-level prefixes: ``{PREFIX}-{level}`` after stripping the
+# trailing level integer (``AirTemp_IsbL-0850``). The level (in hPa) is
+# captured separately and combined into the canonical ``{short}@{level}hPa``
+# Param code.
+_GDPS_PL_PREFIX = {
+    "AirTemp_IsbL":  "t",
+}
+
 def _compile_path_re(endpoint: str, filename_prefix: str, grid_string: str,
                      filename_suffix: str) -> re.Pattern:
     """Build the path regex from the per-product knobs. The endpoint
@@ -78,25 +102,29 @@ def _compile_path_re(endpoint: str, filename_prefix: str, grid_string: str,
     )
 
 
-class CMCSource:
-    """Configurable source for any CMC MSC-Datamart product. One class
-    covers both GDPS (15 km deterministic) and GEPS (0.5° ensemble with
-    21 members per ``_allmbrs`` GRIB); the URL surroundings differ but
-    the filename token convention (``TMP_ISBL_850`` etc.) is shared,
-    and member-file shape (single vs allmbrs) is handled downstream in
-    the ingester rather than here.
 
-    Knobs:
+def _compile_gdps_path_re(endpoint: str) -> re.Pattern:
+    """Build the path regex for the MSC standardized GDPS nomenclature.
+    The init timestamp leads the filename, the token after ``MSC_GDPS_``
+    spans variable and level as one string, and the step is ISO
+    ``PT{hhh}H``; the directory cycle hour, step folder, filename
+    timestamp and filename step are extracted as named groups.
+    """
+    return re.compile(
+        r"^(?P<date>\d{8})/WXO-DD/" + re.escape(endpoint) + r"/"
+        r"(?P<hh>\d{2})/(?P<step>\d{3})/"
+        r"(?P<ts>\d{8}T\d{2})Z_MSC_GDPS_"
+        r"(?P<filename_param>[A-Za-z0-9_-]+)"
+        r"_LatLon0\.15_PT(?P<step2>\d{3})H\.grib2$"
+    )
 
-    * ``endpoint`` -- path segment under ``{date}/WXO-DD/`` (slash-
-      separated), e.g. ``model_gem_global/15km/grib2/lat_lon`` for GDPS
-      or ``ensemble/geps/grib2/raw`` for GEPS.
-    * ``filename_prefix`` -- ``CMC_glb`` (GDPS) or ``CMC_geps-raw`` (GEPS).
-    * ``grid_string`` -- the grid spec inside the filename:
-      ``latlon.15x.15`` for GDPS, ``latlon0p5x0p5`` for GEPS.
-    * ``filename_suffix`` -- trailing token before ``.grib2``: ``""``
-      for GDPS, ``_allmbrs`` for GEPS.
-    * ``binding_steps`` -- which step folders to bind AMQP topics on.
+class _CMCSourceBase:
+    """Shared machinery for CMC MSC Datamart sources.
+
+    Subclasses own the filename scheme: path regex, token-to-Param
+    translation, and ``path_to_remote_file``. Member handling (the GEPS
+    allmbrs split into cf/pf), slot enumeration, download and AMQP topic
+    bindings are common to every CMC product.
     """
 
     name = "cmc"
@@ -104,24 +132,17 @@ class CMCSource:
     def __init__(
         self, office, params: list[str], *,
         endpoint: str,
-        filename_prefix: str,
-        grid_string: str,
         binding_steps: list[int],
-        filename_suffix: str = "",
         member_type: str = "fc",
+        param_steps: dict[str, frozenset[int]] | None = None,
     ):
         self._office = office
         self.params = params
         self.member_types = [member_type]
         self.http: httpx.Client | None = None  # set by Office.run
         self._endpoint = endpoint
-        self._filename_prefix = filename_prefix
-        self._grid_string = grid_string
-        self._filename_suffix = filename_suffix
         self._binding_steps = binding_steps
-        self._path_re = _compile_path_re(
-            endpoint, filename_prefix, grid_string, filename_suffix,
-        )
+        self._param_steps = param_steps or {}
 
     @property
     def stored_member_types(self) -> list[str]:
@@ -144,16 +165,19 @@ class CMCSource:
     ) -> frozenset[tuple[str, str, int]]:
         """Every (member type, param, step) OM slot this run will produce.
 
-        CMC publishes one file per (param, level, step) with no step
-        sparsity, so this is a plain cross product. GEPS packs all
-        realizations in one file that the ingester splits into cf and pf,
-        which ``stored_member_types`` already reflects.
+        One file per (param, level, step). GEPS packs all realizations in
+        one file that the ingester splits into cf and pf, which
+        ``stored_member_types`` already reflects. Params listed in
+        ``param_steps`` publish only at those steps (a product can run
+        some params at a finer cadence than others); params absent from
+        it publish at every step.
         """
         return frozenset(
             (mt, param, step)
             for step in steps
             for mt in self.stored_member_types
             for param in self.params
+            if param not in self._param_steps or step in self._param_steps[param]
         )
 
     def download(self, file: RemoteFile, target: Path) -> None:
@@ -167,10 +191,8 @@ class CMCSource:
 
         Patterns wildcard the date segment (so day rollover doesn't
         require re-binding) and the cycle segment (we accept both 00
-        and 12). The step set comes from ``binding_steps`` -- GEPS uses
-        its extended-run union so Mon/Thu 00Z stepfolders > 384h are
-        also bound; on non-extended cycles those folders just don't
-        publish and the bindings sit idle.
+        and 12). The step set comes from ``binding_steps``; folders that
+        publish nothing we ingest just sit idle.
         """
         topic_endpoint = self._endpoint.replace("/", ".")
         return [
@@ -178,9 +200,53 @@ class CMCSource:
             for step in self._binding_steps
         ]
 
+    def _log_match(
+        self, init_time: datetime, path: str, param: Param, step: int,
+    ) -> LogMatch:
+        mt = self.member_types[0]
+        url = f"{CMC_BASE}/{path}"
+        ep = frozenset({param.code})
+        file = RemoteFile(
+            url=url,
+            relative_path=f"{mt}_{param.code}_{step:03d}.grib2",
+            member_type=mt,
+            dedup_key=url,
+            expected_params=ep,
+            expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
+        )
+        return LogMatch(init_time=init_time, file=file)
+
+
+class CMCGepsSource(_CMCSourceBase):
+    """CMC local filename scheme, used by the GEPS ensemble feed:
+    ``{prefix}_{token}_{grid}_{ts}_P{step}[_allmbrs].grib2``.
+
+    The filename token uses CMC's local short-name convention
+    (``TMP_ISBL_850`` rather than ``t``), which ``_CMC_FIXED_PARAM`` and
+    ``_CMC_PL_PREFIX`` translate to canonical Param codes.
+    """
+
+    def __init__(
+        self, office, params: list[str], *,
+        endpoint: str,
+        filename_prefix: str,
+        grid_string: str,
+        binding_steps: list[int],
+        filename_suffix: str = "",
+        member_type: str = "fc",
+    ):
+        super().__init__(office, params, endpoint=endpoint,
+                         binding_steps=binding_steps, member_type=member_type)
+        self._filename_prefix = filename_prefix
+        self._grid_string = grid_string
+        self._filename_suffix = filename_suffix
+        self._path_re = _compile_path_re(
+            endpoint, filename_prefix, grid_string, filename_suffix,
+        )
+
     def path_to_remote_file(self, path: str) -> LogMatch | None:
-        """Reverse-parse a datamart path into a LogMatch if it belongs
-        to this source. Returns None for non-matching schemes, params we
+        """Reverse-parse a datamart path into a LogMatch if it belongs to
+        this source. Returns None for non-matching schemes, params we
         don't ingest, pressure levels we don't care about, or malformed
         timestamps."""
         m = self._path_re.match(path)
@@ -225,16 +291,69 @@ class CMCSource:
         if init_time.hour != int(m["hh"]):
             return None
 
-        step = int(m["step"])
-        mt = self.member_types[0]
-        url = f"{CMC_BASE}/{path}"
-        ep = frozenset({param.code})
-        file = RemoteFile(
-            url=url,
-            relative_path=f"{mt}_{param.code}_{step:03d}.grib2",
-            member_type=mt,
-            dedup_key=url,
-            expected_params=ep,
-            expected_outputs=forecast_outputs(self.stored_member_types, ep, step),
-        )
-        return LogMatch(init_time=init_time, file=file)
+        return self._log_match(init_time, path, param, int(m["step"]))
+
+
+class CMCGdpsSource(_CMCSourceBase):
+    """MSC standardized GDPS nomenclature:
+    ``{YYYYMMDD}T{HH}Z_MSC_GDPS_{token}_LatLon0.15_PT{step}H.grib2``.
+
+    The init timestamp leads the filename and the step uses ISO period
+    form. ``token`` spans variable and level as one string
+    (``AirTemp_AGL-2m``, ``Precip-Accum_Sfc``), keyed whole in
+    ``_GDPS_FIXED_PARAM``; pressure levels vary per message and resolve
+    through ``_GDPS_PL_PREFIX`` (``AirTemp_IsbL-0850``).
+    """
+
+    def __init__(
+        self, office, params: list[str], *,
+        endpoint: str,
+        binding_steps: list[int],
+        member_type: str = "fc",
+        param_steps: dict[str, frozenset[int]] | None = None,
+    ):
+        super().__init__(office, params, endpoint=endpoint,
+                         binding_steps=binding_steps, member_type=member_type,
+                         param_steps=param_steps)
+        self._path_re = _compile_gdps_path_re(endpoint)
+
+    def path_to_remote_file(self, path: str) -> LogMatch | None:
+        """Reverse-parse a datamart path into a LogMatch if it belongs to
+        this source. Returns None for non-matching schemes, tokens we
+        don't ingest (including the rolling-window precip variants and
+        the JSON sidecars), pressure levels we don't care about, or
+        malformed timestamps."""
+        m = self._path_re.match(path)
+        if m is None:
+            return None
+        if m["step"] != m["step2"]:
+            return None
+
+        token = m["filename_param"]
+        if token in _GDPS_FIXED_PARAM:
+            try:
+                param = Param.from_code(_GDPS_FIXED_PARAM[token])
+            except ValueError:
+                return None
+        else:
+            prefix, _, level_str = token.rpartition("-")
+            if prefix not in _GDPS_PL_PREFIX:
+                return None
+            try:
+                param = Param.from_grib(
+                    _GDPS_PL_PREFIX[prefix], "isobaricInhPa", int(level_str),
+                )
+            except ValueError:
+                return None
+
+        if param.code not in self.params:
+            return None
+
+        try:
+            init_time = datetime.strptime(m["ts"], "%Y%m%dT%H")
+        except ValueError:
+            return None
+        if init_time.hour != int(m["hh"]):
+            return None
+
+        return self._log_match(init_time, path, param, int(m["step"]))

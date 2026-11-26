@@ -14,7 +14,7 @@ from typing import Callable
 import httpx
 
 from ecmwf_charts.cmc.events import CMCEventSource
-from ecmwf_charts.cmc.sources import CMCSource
+from ecmwf_charts.cmc.sources import CMCGdpsSource, CMCGepsSource, _CMCSourceBase
 from ecmwf_charts.products import Office, augment_with_analysis
 from ecmwf_charts.store import Store
 
@@ -42,7 +42,7 @@ class CMCProduct:
     model: str
     steps: list[int] | dict[int, list[int]] | Callable[[datetime], list[int]]
     run_hours: list[int]
-    source: CMCSource
+    source: _CMCSourceBase
     analysis: bool = False
 
     def steps_for(self, init_time: datetime) -> list[int]:
@@ -142,10 +142,18 @@ _GDPS_PARAMS = _GEM_PARAMS + ["2d"]
 # GEPS has no native 2m dewpoint; 2r feeds _bolton_2d to derive it.
 _GEPS_PARAMS = _GEM_PARAMS + ["2r"]
 
-# GDPS publishes 0..240h by 3h on both 00 and 12 cycles. The schedule
-# is uniform across cycles for the deterministic product, so a flat
-# list suffices (vs the dict-per-cycle shape DWD's ICON uses).
-_GDPS_STEPS = list(range(0, 241, 3))
+# GDPS publishes hourly steps to 84h then 3-hourly to 240h, and params
+# run at different cadences: the surface set at every published step,
+# t@850 only at 3-hourly steps, and tp not at step 0 (an accumulation
+# has no predecessor).
+_GDPS_HOURLY = list(range(0, 85))
+_GDPS_3HOURLY = list(range(3, 241, 3))
+_GDPS_STEPS = sorted(set(_GDPS_HOURLY) | set(_GDPS_3HOURLY))
+_GDPS_PARAM_STEPS = {
+    **{p: frozenset(_GDPS_STEPS) for p in ("2t", "2d", "10u", "10v", "tcc")},
+    "tp": frozenset(s for s in _GDPS_STEPS if s != 0),
+    "t@850hPa": frozenset(_GDPS_3HOURLY),
+}
 
 # GEPS publishes 0..240 by 3h + 246..384 by 6h on every cycle, and
 # extends on Monday/Thursday 00Z to 0..192 by 3h + 198..936 by 6h.
@@ -170,14 +178,13 @@ GEM_DET = CMCProduct(
     model="gem",
     steps=_GDPS_STEPS,
     run_hours=[0, 12],
-    source=CMCSource(
+    source=CMCGdpsSource(
         office=CMCOffice,
         params=_GDPS_PARAMS,
-        endpoint="model_gem_global/15km/grib2/lat_lon",
-        filename_prefix="CMC_glb",
-        grid_string="latlon.15x.15",
+        endpoint="model_gdps/15km",
         binding_steps=_GDPS_STEPS,
         member_type="fc",
+        param_steps=_GDPS_PARAM_STEPS,
     ),
     analysis=True,
 )
@@ -192,7 +199,7 @@ GEM_ENS = CMCProduct(
     model="gem",
     steps=_geps_steps,
     run_hours=[0, 12],
-    source=CMCSource(
+    source=CMCGepsSource(
         office=CMCOffice,
         params=_GEPS_PARAMS,
         endpoint="ensemble/geps/grib2/raw",

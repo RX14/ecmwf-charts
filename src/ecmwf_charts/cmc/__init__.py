@@ -7,6 +7,6 @@ naturally lives in: ``cmc.sources``, ``cmc.office``, ``cmc.events``.
 """
 
 from ecmwf_charts.cmc.office import CMCOffice, GEM_DET
-from ecmwf_charts.cmc.sources import CMCSource
+from ecmwf_charts.cmc.sources import CMCGdpsSource, CMCGepsSource
 
-__all__ = ["CMCOffice", "CMCSource", "GEM_DET"]
+__all__ = ["CMCOffice", "CMCGdpsSource", "CMCGepsSource", "GEM_DET"]

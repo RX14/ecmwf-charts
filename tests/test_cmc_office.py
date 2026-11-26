@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from ecmwf_charts.cmc import CMCSource
+from ecmwf_charts.cmc import CMCGdpsSource
 from ecmwf_charts.cmc.events import LogEvent
 from ecmwf_charts.cmc.office import CMCProduct, _CMCOffice
 from ecmwf_charts.store import MemberType, Store
@@ -18,19 +18,15 @@ _GEM_PARAMS = ["2t", "tp", "t@850hPa"]
 
 
 def _make_source(office, params, member_type="fc"):
-    """GDPS-shaped CMCSource for dispatch tests. The schedule + member
-    handling differ between products but the dispatch contract is the
-    same -- one source class with knobs, the dispatch loop doesn't care
-    which knobs are set."""
-    return CMCSource(
+    """GDPS-shaped CMCGdpsSource for dispatch tests. The schedule and
+    member handling differ between products but the dispatch contract is
+    the same; the dispatch loop doesn't care which knobs are set."""
+    return CMCGdpsSource(
         office, params,
-        endpoint="model_gem_global/15km/grib2/lat_lon",
-        filename_prefix="CMC_glb",
-        grid_string="latlon.15x.15",
-        binding_steps=list(range(0, 241, 3)),
+        endpoint="model_gdps/15km",
+        binding_steps=list(range(0, 85)) + list(range(87, 241, 3)),
         member_type=member_type,
     )
-
 
 def _make_cmc_office(source):
     office = _CMCOffice()
@@ -95,8 +91,8 @@ async def test_dispatch_submits_download_job_for_matching_path(tmp_path, mock_of
     fake_ingester = SimpleNamespace(submit=submitted.append)
 
     target_path = (
-        "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
-        "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P003.grib2"
+        "20260520/WXO-DD/model_gdps/15km/00/003/"
+        "20260520T00Z_MSC_GDPS_AirTemp_AGL-2m_LatLon0.15_PT003H.grib2"
     )
 
     async def fake_events():
@@ -125,12 +121,12 @@ async def test_dispatch_skips_already_registered_urls(tmp_path, mock_office):
     office = _make_cmc_office(source)
 
     already_path = (
-        "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/000/"
-        "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P000.grib2"
+        "20260520/WXO-DD/model_gdps/15km/00/000/"
+        "20260520T00Z_MSC_GDPS_AirTemp_AGL-2m_LatLon0.15_PT000H.grib2"
     )
     new_path = (
-        "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/003/"
-        "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P003.grib2"
+        "20260520/WXO-DD/model_gdps/15km/00/003/"
+        "20260520T00Z_MSC_GDPS_AirTemp_AGL-2m_LatLon0.15_PT003H.grib2"
     )
 
     # Pre-register the step-0 URL exactly as the source would produce it.
@@ -175,8 +171,8 @@ async def test_dispatch_adds_analysis_slots_to_submitted_file(tmp_path, mock_off
     submitted: list = []
     fake_ingester = SimpleNamespace(submit=submitted.append)
     path = (
-        "20260520/WXO-DD/model_gem_global/15km/grib2/lat_lon/00/000/"
-        "CMC_glb_TMP_TGL_2_latlon.15x.15_2026052000_P000.grib2"
+        "20260520/WXO-DD/model_gdps/15km/00/000/"
+        "20260520T00Z_MSC_GDPS_AirTemp_AGL-2m_LatLon0.15_PT000H.grib2"
     )
 
     async def fake_events():

@@ -275,7 +275,7 @@ class CMCEventSource:
     def add_bindings(self, routing_keys: list[str]) -> None:
         """Register the routing-key patterns this source should subscribe
         to. The CMCOffice calls this once per product at startup with
-        the patterns extracted from that product's CMCSource."""
+        the patterns extracted from that product's source."""
         self._routing_keys.extend(routing_keys)
 
     async def events(self) -> AsyncIterator[LogEvent]:

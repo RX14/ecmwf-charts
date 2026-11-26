@@ -316,6 +316,9 @@ GRID_REGISTRY: dict[str, Grid] = {
     # negative). lon0=180 (anti-meridian), so the grid wraps the date
     # line -- nearest() handles wrap via mod-360.
     "cmc_gem_0.15":           LatLonGrid(ni=2400, nj=1201, lat0=-90.0, lon0=180.0, dlat=-0.15, dlon=0.15),
+    # CMC GDPS 0.15° global lat-lon, 0..360 orientation. South-first scan;
+    # lon0=0 (prime meridian).
+    "cmc_gem_0.15_0":         LatLonGrid(ni=2400, nj=1201, lat0=-90.0, lon0=0.0, dlat=-0.15, dlon=0.15),
     # CMC GEPS 0.5° global lat-lon ensemble grid. South-first scan;
     # lon0=0 (prime meridian). Per-message _identify_grid in the
     # ingester routes each ensemble GRIB to this entry; the model
