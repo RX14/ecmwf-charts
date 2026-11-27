@@ -234,9 +234,11 @@ class CMCGepsSource(_CMCSourceBase):
         binding_steps: list[int],
         filename_suffix: str = "",
         member_type: str = "fc",
+        param_steps: dict[str, frozenset[int]] | None = None,
     ):
         super().__init__(office, params, endpoint=endpoint,
-                         binding_steps=binding_steps, member_type=member_type)
+                         binding_steps=binding_steps, member_type=member_type,
+                         param_steps=param_steps)
         self._filename_prefix = filename_prefix
         self._grid_string = grid_string
         self._filename_suffix = filename_suffix

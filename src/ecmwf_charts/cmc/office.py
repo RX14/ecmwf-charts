@@ -155,13 +155,20 @@ _GDPS_PARAM_STEPS = {
     "t@850hPa": frozenset(_GDPS_3HOURLY),
 }
 
-# GEPS publishes 0..240 by 3h + 246..384 by 6h on every cycle, and
-# extends on Monday/Thursday 00Z to 0..192 by 3h + 198..936 by 6h.
-# Bindings target the extended union so all step folders that might
-# publish are subscribed; the schedule callable picks the right list
-# per init_time for the Reader's expected-set calculation.
-_GEPS_STD_STEPS = list(range(0, 241, 3)) + list(range(246, 385, 6))
+# GEPS publishes 0..192 by 3h then 198..384 by 6h on every cycle, and
+# extends on Monday/Thursday 00Z with the same shape out to 936h. Bindings
+# target the extended union so all step folders that might publish are
+# subscribed; the schedule callable picks the right list per init_time for
+# the Reader's expected-set calculation.
+_GEPS_STD_STEPS = list(range(0, 193, 3)) + list(range(198, 385, 6))
 _GEPS_EXT_STEPS = list(range(0, 193, 3)) + list(range(198, 937, 6))
+
+# Accumulations skip step 0 -- an accumulation has no predecessor.
+_GEPS_ACCUM_PARAMS = ("tp",)
+_GEPS_PARAM_STEPS = {
+    p: frozenset(s for s in _GEPS_EXT_STEPS if s != 0)
+    for p in _GEPS_ACCUM_PARAMS
+}
 
 
 def _geps_steps(init_time):
@@ -208,6 +215,7 @@ GEM_ENS = CMCProduct(
         binding_steps=_GEPS_EXT_STEPS,
         filename_suffix="_allmbrs",
         member_type="ef",
+        param_steps=_GEPS_PARAM_STEPS,
     ),
 )
 
