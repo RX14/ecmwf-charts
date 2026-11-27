@@ -556,6 +556,23 @@ def main():
         write_message(f, "rsn", 150.0, 6)
     print(f"wrote {ifs_snow_path} ({ifs_snow_path.stat().st_size} bytes)")
 
+    # GEM family under the identities real messages carry: the phase
+    # accumulations resolve to integral shortNames (tirf, tsnowp, fzrawe),
+    # and ice pellets keep their rate name under accumulation metadata
+    # (iprate).
+    gem_family_path = FIXTURE_DIR / "gem_family_006.grib2"
+    with open(gem_family_path, "wb") as f:
+        write_accumulated_message(f, "acpcp", base=0.9, end_step=6)   # cp
+        write_accumulated_message(f, "tirf", base=1.6, end_step=6)    # arain
+        write_accumulated_message(f, "tsnowp", base=0.8, end_step=6)  # sfwe
+        write_accumulated_message(f, "fzrawe", base=0.3, end_step=6)  # fp
+        write_accumulated_message(f, "iprate", base=0.2, end_step=6)  # ip
+        write_message(f, "sde", 0.083, 6)                            # sd
+        write_message(f, "rsn", 150.0, 6)                            # sden
+        write_message(f, "sdwe", 12.5, 6)                            # sdwe
+        write_message(f, "ptype", 5.0, 6)                            # ptype
+    print(f"wrote {gem_family_path} ({gem_family_path.stat().st_size} bytes)")
+
     # eccodes indexes for steps 0 and 6 only — step 12 left without
     # so tests exercise both the index path and the scan path
     for step in [0, 6]:

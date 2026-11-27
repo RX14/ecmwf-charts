@@ -1100,9 +1100,8 @@ class TestPrecipSplits:
         assert {"arain", "lsp"} <= servable_params("aifs", "pf")
 
     def test_splits_not_servable_without_both_deps(self):
-        assert "arain" not in servable_params("gem", "fc")
-        assert "lsp" not in servable_params("gem", "fc")
         assert "arain" not in servable_params("ukmo-global", "fc")
+        assert "lsp" not in servable_params("ukmo-global", "fc")
 
     def test_avg_rate_family_follows_its_accumulation(self):
         assert {"avg_tprate", "avg_sfwerate", "avg_lsprate", "avg_cprate", "avg_arainrate"} <= servable_params("ifs", "fc")
@@ -1219,6 +1218,9 @@ class TestPrecipFamilyDerivations:
             {"tp": None, "arain": [5.0], "sfwe": [4.0], "gp": [1.0],
              "hailwe": [0.5]}), _CTX)
         assert tp["v"] == [pytest.approx(10.5)]
+        gem_tp = RECIPES["tp"][2].compute(self._slice(
+            {"tp": None, "arain": [3.0], "sfwe": [1.5], "fp": [0.5], "ip": [0.25]}), _CTX)
+        assert gem_tp["v"] == [pytest.approx(5.25)]
         arain = RECIPES["arain"][2].compute(self._slice(
             {"arain": None, "tp": [10.0], "sfwe": [4.0]}), _CTX)
         assert arain["v"] == [pytest.approx(6.0)]
@@ -1229,7 +1231,10 @@ class TestPrecipFamilyDerivations:
         assert RECIPES["sfwe"][1].compute(gated, _CTX) == {}
         open_ = self._slice({"sfwe": None, "lsfwe": [2.0]})
         assert RECIPES["sfwe"][1].compute(open_, _CTX)["v"] == [pytest.approx(2.0)]
-
+        gated_tp = self._slice({"tp": None, "arain": [2.0], "sfwe": [1.0], "fp": [0.5]})
+        assert RECIPES["tp"][3].compute(gated_tp, _CTX) == {}
+        open_tp = self._slice({"tp": None, "arain": [2.0], "sfwe": [1.0]})
+        assert RECIPES["tp"][3].compute(open_tp, _CTX)["v"] == [pytest.approx(3.0)]
     def test_ptype_tree(self):
         from ecmwf_charts.derivation import RECIPES
 
@@ -1279,6 +1284,33 @@ class TestPrecipFamilyDerivations:
         assert "sd" in servable_params("ifs", "fc")
         assert "sd" not in servable_params("aifs", "fc")
 
+
+    def test_snowpack_trio_closes(self):
+        from ecmwf_charts.derivation import RECIPES
+        # Depth and density close to water, water and depth back to density.
+        water = RECIPES["sdwe"][0].compute(self._slice(
+            {"sdwe": None, "sd": [8.0, 0.0, 10.0, 10.0],
+             "sden": [150.0, 250.0, 0.0, None]}), _CTX)
+        assert water["v"][0] == pytest.approx(12.0)
+        assert water["v"][1] == 0.0
+        assert water["v"][2] is None
+        assert water["v"][3] is None
+        dens = RECIPES["sden"][0].compute(self._slice(
+            {"sden": None, "sdwe": [12.0, 12.0, 0.0], "sd": [8.0, 0.0, 5.0]}), _CTX)
+        assert dens["v"][0] == pytest.approx(150.0)
+        assert dens["v"][1] is None
+        assert dens["v"][2] == 0.0
+
+    def test_gem_family_servable_per_bucket(self):
+        fc = servable_params("gem", "fc")
+        assert {"tp", "cp", "arain", "lsp", "sfwe", "fp", "ip", "ptype",
+                "sd", "sdwe", "sden", "avg_fprate", "avg_iprate"} <= fc
+        pf = servable_params("gem", "pf")
+        assert {"tp", "arain", "sfwe", "fp", "ip", "sd", "sdwe", "sden",
+                "ptype", "avg_fprate", "avg_iprate"} <= pf
+        # GEPS has no convective split; lsp there would include convection.
+        assert "cp" not in pf
+        assert "lsp" not in pf
 
 class TestAvgTprateCumulative:
     """Cumulative-since-init models (IFS/AIFS/GEM native tp) give the rate by

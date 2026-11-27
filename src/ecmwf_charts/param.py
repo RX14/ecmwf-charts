@@ -72,6 +72,8 @@ _FLAT_PARAMS = {
     "csfwe":     ("surface",            0, "mm"),   # accumulated convective snowfall water equivalent
     "gp":        ("surface",            0, "mm"),   # accumulated graupel
     "hailwe":    ("surface",            0, "mm"),   # accumulated hail water equivalent
+    "fp":        ("surface",            0, "mm"),   # accumulated freezing rain water equivalent
+    "ip":        ("surface",            0, "mm"),   # accumulated ice pellets water equivalent
     "sf":        ("surface",            0, "cm"),   # accumulated snowfall depth
     # Snowpack state on the ground (WMO SNOD/SDWE/SDEN).
     "sd":        ("surface",            0, "cm"),   # snowpack depth
@@ -94,6 +96,8 @@ _FLAT_PARAMS = {
     "avg_csfwerate":   ("surface",       0, "mm/h"),
     "avg_gprate":      ("surface",       0, "mm/h"),
     "avg_hailwerate":  ("surface",       0, "mm/h"),
+    "avg_fprate":      ("surface",       0, "mm/h"),
+    "avg_iprate":      ("surface",       0, "mm/h"),
     "avg_sfrate":      ("surface",       0, "cm/h"),
 
     "tcc":       ("entireAtmosphere",   0, "%"),
@@ -190,6 +194,10 @@ _SHORTNAME_ALIASES = {
     "sde":     "sd",
     "sd":      "sdwe",
     "rsn":     "sden",
+    "tirf":     "arain",
+    "tsnowp":   "sfwe",
+    "fzrawe":   "fp",
+    "acpcp":    "cp",
 }
 
 # Codes whose time-accumulated form (GRIB stepType=accum) takes a distinct
@@ -204,6 +212,7 @@ _GRIB_ACCUMULATED_CODES = {
     "str":  "str_acc",
     "lsrrate":    "lsr",
     "crrate":     "cr",
+    "iprate":     "ip",
 }
 _CODE_TO_GRIB_SHORT = {
     **{acc: short for short, acc in _GRIB_ACCUMULATED_CODES.items() if acc.endswith("_acc")},

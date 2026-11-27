@@ -461,6 +461,39 @@ class TestReadGribFields:
         for code, expected in {"lsr": 5.0, "cr": 2.5, "lsfwe": 1.25,
                                "csfwe": 0.75, "gp": 0.5, "hailwe": 0.25}.items():
             assert float(fields[code].vals.flatten()[0]) == pytest.approx(expected)
+
+    def test_gem_family_messages_map_to_canonical_codes(self):
+        import eccodes
+        from ecmwf_charts.ingester import read_grib_fields
+
+        raws = {}
+        with open(FIXTURES / "gem_family_006.grib2", "rb") as f:
+            while (msgid := eccodes.codes_grib_new_from_file(f)) is not None:
+                try:
+                    raws[eccodes.codes_get(msgid, "shortName")] = float(
+                        eccodes.codes_get_values(msgid)[0])
+                finally:
+                    eccodes.codes_release(msgid)
+
+        codes = {"cp", "arain", "sfwe", "fp", "ip", "sd", "sden", "sdwe", "ptype"}
+        fields = {f.param: f for f in read_grib_fields(
+            FIXTURES / "gem_family_006.grib2", "fc", codes)}
+        assert set(fields) == codes
+        # The accumulated phase family arrives in mm: the integral shortNames
+        # carry kg m-2 directly, and ip under its rate name with rate units
+        # corrected by the accumulation rule.
+        for code, val in [("cp", 0.9), ("arain", 1.6),
+                          ("sfwe", 0.8), ("fp", 0.3), ("ip", 0.2)]:
+            assert fields[code].display_unit == "mm"
+            assert fields[code].vals[0] == pytest.approx(val)
+        assert fields["sd"].display_unit == "cm"
+        assert fields["sd"].vals[0] == pytest.approx(raws["sde"] * 100.0, rel=1e-5)
+        assert fields["sden"].display_unit == "kg/m³"
+        assert fields["sden"].vals[0] == pytest.approx(raws["rsn"], rel=1e-6)
+        assert fields["sdwe"].display_unit == "mm"
+        assert fields["sdwe"].vals[0] == pytest.approx(raws["sdwe"], rel=1e-6)
+        assert fields["ptype"].display_unit == ""
+        assert fields["ptype"].vals[0] == pytest.approx(raws["ptype"], abs=1.0)
     def test_grid_id_identifies_ecmwf_quarter_degree(self, tmp_path):
         from ecmwf_charts.ingester import read_grib_fields, GRID_REGISTRY
         fields = list(read_grib_fields(FIXTURES / "cf_000.grib2", "cf", {"2t"}))

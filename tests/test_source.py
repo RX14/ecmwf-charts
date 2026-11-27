@@ -843,13 +843,37 @@ class TestCMCSourcePathToRemoteFile:
 
     def test_returns_none_for_unconfigured_param(self, mock_office):
         """A source configured with our param list must not match tokens
-        GDPS publishes but we don't ingest, such as Snow-Accum_Sfc."""
+        outside that list, such as Snow-Accum_Sfc."""
         source = _make_gdps_source(mock_office(), self._GDPS_PARAMS)
         path = (
             "20260520/WXO-DD/model_gdps/15km/00/003/"
             "20260520T00Z_MSC_GDPS_Snow-Accum_Sfc_LatLon0.15_PT003H.grib2"
         )
         assert source.path_to_remote_file(path) is None
+
+    def test_parses_the_precip_family_tokens(self, mock_office):
+        source = _make_gdps_source(mock_office(), [
+            "tp", "cp", "arain", "sfwe", "fp", "ip", "sd", "sden", "ptype",
+        ])
+        cases = {
+            "Precip-Accum_Sfc": "tp",
+            "ConvectivePrecip-Accum_Sfc": "cp",
+            "Rain-Accum_Sfc": "arain",
+            "Snow-Accum_Sfc": "sfwe",
+            "FreezingRain-Accum_Sfc": "fp",
+            "IcePellets-Accum_Sfc": "ip",
+            "SnowDepth_Sfc": "sd",
+            "SnowDensity_Sfc": "sden",
+            "PrecipType-Instant_Sfc": "ptype",
+        }
+        for token, code in cases.items():
+            path = (
+                "20260520/WXO-DD/model_gdps/15km/00/003/"
+                f"20260520T00Z_MSC_GDPS_{token}_LatLon0.15_PT003H.grib2"
+            )
+            match = source.path_to_remote_file(path)
+            assert match is not None
+            assert match.file.relative_path == f"fc_{code}_003.grib2"
 
     def test_returns_none_for_geps_path_on_det_source(self, mock_office):
         """The GDPS source must not claim GEPS ensemble paths, even though
@@ -1058,6 +1082,52 @@ class TestCMCEnsSourcePathToRemoteFile:
         assert patterns[-1].endswith(".936")
         assert any(p.endswith(".192") for p in patterns)
         assert any(p.endswith(".198") for p in patterns)
+
+    def test_parses_the_precip_family_tokens(self, mock_office):
+        source = _make_geps_source(mock_office(), [
+            "tp", "arain", "sfwe", "fp", "ip", "sd", "sdwe",
+        ])
+        cases = {
+            "APCP_SFC_0": "tp",
+            "ARAIN_SFC_0": "arain",
+            "ASNOW_SFC_0": "sfwe",
+            "AFRAIN_SFC_0": "fp",
+            "AICEP_SFC_0": "ip",
+            "SNOD_SFC_0": "sd",
+            "WEASD_SFC_0": "sdwe",
+        }
+        for token, code in cases.items():
+            path = (
+                "20260520/WXO-DD/ensemble/geps/grib2/raw/00/003/"
+                f"CMC_geps-raw_{token}_latlon0p5x0p5_2026052000_P003_allmbrs.grib2"
+            )
+            match = source.path_to_remote_file(path)
+            assert match is not None
+            assert match.file.relative_path == f"ef_{code}_003.grib2"
+
+
+class TestCMCEnsPublishedSlots:
+    """The accumulation family skips step 0 on GEPS; everything else
+    publishes at every step of the run."""
+
+    def test_accumulations_skip_step_zero(self, mock_office):
+        source = CMCGepsSource(
+            mock_office(), ["2t", "tp", "fp"],
+            endpoint="ensemble/geps/grib2/raw",
+            filename_prefix="CMC_geps-raw",
+            grid_string="latlon0p5x0p5",
+            binding_steps=[0, 3],
+            filename_suffix="_allmbrs",
+            member_type="ef",
+            param_steps={"tp": frozenset({3}), "fp": frozenset({3})},
+        )
+        slots = source.published_slots(datetime(2026, 5, 20, 0), [0, 3])
+        assert slots == frozenset({
+            ("cf", "2t", 0), ("pf", "2t", 0),
+            ("cf", "2t", 3), ("pf", "2t", 3),
+            ("cf", "tp", 3), ("pf", "tp", 3),
+            ("cf", "fp", 3), ("pf", "fp", 3),
+        })
 
 
 # -- _fetch_bz2 --

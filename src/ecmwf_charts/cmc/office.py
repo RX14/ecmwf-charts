@@ -132,26 +132,33 @@ CMCOffice = _CMCOffice()
 # -- CMCProducts --
 
 # Params both GDPS and GEPS use AND publish identically: surface plus
-# t@850 (the single-plume 850 tab). Each product extends this base with
-# what its surface-dewpoint path needs.
-_GEM_PARAMS = ["2t", "10u", "10v", "tp", "tcc", "t@850hPa"]
+# t@850 (the single-plume 850 tab) and the precip phase family. Each
+# product extends this base with what its own paths need.
+_GEM_PARAMS = ["2t", "10u", "10v", "tcc", "t@850hPa",
+               "arain", "sfwe", "fp", "ip", "sd"]
 
-# GDPS publishes native 2m dewpoint.
-_GDPS_PARAMS = _GEM_PARAMS + ["2d"]
+# GDPS publishes native 2m dewpoint, convective precipitation,
+# precipitation type, and the snowpack pair.
+_GDPS_PARAMS = _GEM_PARAMS + ["2d", "cp", "ptype", "sden"]
 
-# GEPS has no native 2m dewpoint; 2r feeds _bolton_2d to derive it.
-_GEPS_PARAMS = _GEM_PARAMS + ["2r"]
+# GEPS has no native 2m dewpoint; 2r feeds _bolton_2d to derive it. It
+# publishes snowpack water equivalent rather than density.
+_GEPS_PARAMS = _GEM_PARAMS + ["2r", "sdwe"]
 
 # GDPS publishes hourly steps to 84h then 3-hourly to 240h, and params
 # run at different cadences: the surface set at every published step,
-# t@850 only at 3-hourly steps, and tp not at step 0 (an accumulation
-# has no predecessor).
+# t@850 only at 3-hourly steps, accumulations not at step 0 (an
+# accumulation has no predecessor), sden at 3-hourly steps thinning to
+# 6-hourly past 144h, and ptype likewise past 168h.
 _GDPS_HOURLY = list(range(0, 85))
 _GDPS_3HOURLY = list(range(3, 241, 3))
 _GDPS_STEPS = sorted(set(_GDPS_HOURLY) | set(_GDPS_3HOURLY))
 _GDPS_PARAM_STEPS = {
-    **{p: frozenset(_GDPS_STEPS) for p in ("2t", "2d", "10u", "10v", "tcc")},
-    "tp": frozenset(s for s in _GDPS_STEPS if s != 0),
+    **{p: frozenset(_GDPS_STEPS) for p in ("2t", "2d", "10u", "10v", "tcc", "cp", "sd")},
+    **{p: frozenset(s for s in _GDPS_STEPS if s != 0)
+       for p in ("arain", "sfwe", "fp", "ip")},
+    "sden": frozenset(range(0, 145, 3)) | frozenset(range(150, 241, 6)),
+    "ptype": frozenset(range(0, 169, 3)) | frozenset(range(174, 241, 6)),
     "t@850hPa": frozenset(_GDPS_3HOURLY),
 }
 
@@ -164,7 +171,7 @@ _GEPS_STD_STEPS = list(range(0, 193, 3)) + list(range(198, 385, 6))
 _GEPS_EXT_STEPS = list(range(0, 193, 3)) + list(range(198, 937, 6))
 
 # Accumulations skip step 0 -- an accumulation has no predecessor.
-_GEPS_ACCUM_PARAMS = ("tp",)
+_GEPS_ACCUM_PARAMS = ("arain", "sfwe", "fp", "ip")
 _GEPS_PARAM_STEPS = {
     p: frozenset(s for s in _GEPS_EXT_STEPS if s != 0)
     for p in _GEPS_ACCUM_PARAMS

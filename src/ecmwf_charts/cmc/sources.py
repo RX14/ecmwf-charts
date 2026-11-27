@@ -55,6 +55,12 @@ _CMC_FIXED_PARAM = {
     "RH_TGL_2":      "2r",
     "APCP_SFC_0":    "tp",
     "TCDC_SFC_0":    "tcc",
+    "ARAIN_SFC_0":   "arain",
+    "ASNOW_SFC_0":   "sfwe",
+    "AFRAIN_SFC_0":  "fp",
+    "AICEP_SFC_0":   "ip",
+    "WEASD_SFC_0":   "sdwe",
+    "SNOD_SFC_0":    "sd",
 }
 
 # CMC pressure-level prefixes -- ``{PREFIX}_{level}`` after stripping
@@ -68,12 +74,20 @@ _CMC_PL_PREFIX = {
 # the whole filename token (variable and level together). Authority: the
 # MSC legacy-vs-standard correspondence table.
 _GDPS_FIXED_PARAM = {
-    "AirTemp_AGL-2m":      "2t",
-    "DewPoint_AGL-2m":     "2d",
-    "WindU_AGL-10m":       "10u",
-    "WindV_AGL-10m":       "10v",
-    "TotalCloudCover_Sfc": "tcc",
-    "Precip-Accum_Sfc":    "tp",
+    "AirTemp_AGL-2m":             "2t",
+    "DewPoint_AGL-2m":            "2d",
+    "WindU_AGL-10m":              "10u",
+    "WindV_AGL-10m":              "10v",
+    "TotalCloudCover_Sfc":        "tcc",
+    "Precip-Accum_Sfc":           "tp",
+    "ConvectivePrecip-Accum_Sfc": "cp",
+    "Rain-Accum_Sfc":             "arain",
+    "Snow-Accum_Sfc":             "sfwe",
+    "FreezingRain-Accum_Sfc":     "fp",
+    "IcePellets-Accum_Sfc":       "ip",
+    "SnowDepth_Sfc":              "sd",
+    "SnowDensity_Sfc":            "sden",
+    "PrecipType-Instant_Sfc":     "ptype",
 }
 
 # GDPS pressure-level prefixes: ``{PREFIX}-{level}`` after stripping the

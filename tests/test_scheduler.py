@@ -655,8 +655,8 @@ class TestNativeParams:
         assert "2d" in fc and "2d" not in pf
         assert "2r" in pf and "2r" not in fc
         # Shared params present in both buckets.
-        assert {"2t", "10u", "10v", "tp", "tcc", "t@850hPa"} <= fc
-        assert {"2t", "10u", "10v", "tp", "tcc", "t@850hPa"} <= pf
+        assert {"2t", "10u", "10v", "tcc", "t@850hPa"} <= fc
+        assert {"2t", "10u", "10v", "tcc", "t@850hPa"} <= pf
 
     def test_returns_empty_for_unserved_mt(self):
         """A model that has no product serving a given mt returns empty —

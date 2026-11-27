@@ -350,6 +350,40 @@ def _snowpack_depth(values: dict[str, list[float | None]]) -> list[float | None]
     return out
 
 
+def _snowpack_water(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Point op: snowpack depth (cm) and density (kg m-3) to snowpack water
+    equivalent (mm = kg m-2). Multiplying depth in cm by density lands in
+    0.01 kg m-2, so the factor 100 is cm -> m. Zero depth is zero water
+    whatever the density says (models publish rho = 0 over bare ground)."""
+    out: list[float | None] = []
+    for sd, sden in zip(values["sd"], values["sden"]):
+        if sd is None:
+            out.append(None)
+        elif sd == 0.0:
+            out.append(0.0)
+        elif sden is None or sden <= 0.0:
+            out.append(None)
+        else:
+            out.append(sd * sden / 100.0)
+    return out
+
+
+def _snowpack_density(values: dict[str, list[float | None]]) -> list[float | None]:
+    """Point op: snowpack water equivalent (mm = kg m-2) and depth (cm) to
+    snowpack density (kg m-3). Dividing kg m-2 by depth in cm lands one
+    hundredth of kg m-3, so the factor 100 is cm -> m. A pack without depth
+    has no meaningful density."""
+    out: list[float | None] = []
+    for sdwe, sd in zip(values["sdwe"], values["sd"]):
+        if sdwe is None or sd is None:
+            out.append(None)
+        elif sd <= 0.0:
+            out.append(None)
+        else:
+            out.append(100.0 * sdwe / sd)
+    return out
+
+
 def _ptype_variant(*, graupel: bool, hail: bool) -> Recipe:
     """Precipitation type (WMO code table 4.201) from the step-mean rate
     shares and 2m temperature: 1 rain, 5 snow, 6 wet snow, 7 rain/snow
@@ -755,7 +789,8 @@ RECIPES: dict[str, list[Recipe]] = {
     "tp": [
         pointwise("tp", ["arain", "sfwe", "gp", "hailwe"], _sum_of("arain", "sfwe", "gp", "hailwe")),
         pointwise("tp", ["arain", "sfwe", "gp"], _sum_of("arain", "sfwe", "gp"), unless=["hailwe"]),
-        pointwise("tp", ["arain", "sfwe"], _sum_of("arain", "sfwe"), unless=["gp", "hailwe"]),
+        pointwise("tp", ["arain", "sfwe", "fp", "ip"], _sum_of("arain", "sfwe", "fp", "ip")),
+        pointwise("tp", ["arain", "sfwe"], _sum_of("arain", "sfwe"), unless=["gp", "hailwe", "fp", "ip"]),
     ],
     "avg_sfrate": [
         pointwise("avg_sfrate", ["avg_sfwerate", "2t"], _snow_depth_rate),
@@ -766,6 +801,12 @@ RECIPES: dict[str, list[Recipe]] = {
     "sd": [
         pointwise("sd", ["sdwe", "sden"], _snowpack_depth),
     ],
+    "sdwe": [
+        pointwise("sdwe", ["sd", "sden"], _snowpack_water),
+    ],
+    "sden": [
+        pointwise("sden", ["sdwe", "sd"], _snowpack_density),
+    ],
     "ptype": [
         _ptype_variant(graupel=True, hail=True),
         _ptype_variant(graupel=True, hail=False),
@@ -774,7 +815,7 @@ RECIPES: dict[str, list[Recipe]] = {
 }
 
 
-for _accum in ("lsp", "cp", "arain", "sfwe", "lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe"):
+for _accum in ("lsp", "cp", "arain", "sfwe", "lsr", "cr", "lsfwe", "csfwe", "gp", "hailwe", "fp", "ip"):
     _avg = f"avg_{_accum}rate"
     RECIPES[_avg] = [Recipe(deps=[_accum], compute=_deaccumulate(_avg, _accum, per_second=False))]
 
