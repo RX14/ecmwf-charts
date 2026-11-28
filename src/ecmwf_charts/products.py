@@ -19,6 +19,7 @@ import asyncio
 import dataclasses
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+import threading
 
 import httpx
 from httpx_retries import Retry, RetryTransport
@@ -117,6 +118,7 @@ class Office:
 
     def __init__(self):
         self._http: httpx.Client | None = None
+        self._http_lock = threading.Lock()
         self.products: list[ProductConfig] = []
 
     def handles(self, model: str) -> bool:
@@ -192,15 +194,16 @@ class Office:
 
     @property
     def http(self) -> httpx.Client:
-        if self._http is None:
-            self._http = httpx.Client(
-                transport=RetryTransport(
-                    transport=httpx.HTTPTransport(limits=self.downloader_limits),
-                    retry=self.downloader_retry,
-                ),
-                timeout=self.downloader_timeout,
-            )
-        return self._http
+        with self._http_lock:
+            if self._http is None:
+                self._http = httpx.Client(
+                    transport=RetryTransport(
+                        transport=httpx.HTTPTransport(limits=self.downloader_limits),
+                        retry=self.downloader_retry,
+                    ),
+                    timeout=self.downloader_timeout,
+                )
+            return self._http
 
     async def run(self, store: Store) -> None:
         # Lazy imports — Ingester/Scheduler pull in reader.py which imports
